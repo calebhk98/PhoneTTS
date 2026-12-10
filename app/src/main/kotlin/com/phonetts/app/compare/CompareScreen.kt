@@ -55,6 +55,7 @@ import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.store.ErrorLogEntry
 import java.text.DateFormat
 import java.util.Date
 
@@ -326,7 +327,11 @@ private fun TournamentSection(
 ) {
     val t = state.tournament
     val controller = viewModel.tournamentController
-    var showErrorLog by remember { mutableStateOf(false) }
+    val log by controller.errors.collectAsState()
+    val errors = remember(log, t.operationId, t.complete) {
+        if (t.complete) log.filter { it.source == "tournament" && it.operationId == t.operationId } else emptyList()
+    }
+    var showErrorLog by remember(t.operationId) { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
         Text(
@@ -337,13 +342,19 @@ private fun TournamentSection(
 
         when {
             t.complete -> {
-                RankingTable(
-                    rows = t.revealedRanking,
-                    favoriteModelIds = t.favoriteModelIds,
-                    onReplay = controller::replayEntry,
-                    onSave = onSaveEntry,
-                    onToggleFavorite = controller::toggleFavoriteResultModel,
-                )
+                if (t.revealedRanking.isNotEmpty()) {
+                    RankingTable(
+                        rows = t.revealedRanking,
+                        favoriteModelIds = t.favoriteModelIds,
+                        onReplay = controller::replayEntry,
+                        onSave = onSaveEntry,
+                        onToggleFavorite = controller::toggleFavoriteResultModel,
+                    )
+                }
+                if (t.disqualified.isNotEmpty()) {
+                    Text("Disqualified voices", style = MaterialTheme.typography.titleMedium)
+                    t.disqualified.forEach { Text(it) }
+                }
                 if (t.flaggedReview.isNotEmpty()) {
                     FlaggedReviewSection(t.flaggedReview, onDelete = controller::deleteFlaggedModel)
                 }
@@ -373,10 +384,8 @@ private fun TournamentSection(
             }
         }
 
-        // A failing voice auto-fails (its opponent advances without a pick) rather than blocking the
-        // whole tournament - every such failure lands here, copyable, so it can be reported/debugged.
-        if (t.errors.isNotEmpty()) {
-            TextButton(onClick = { showErrorLog = true }) { Text("Errors (${t.errors.size})") }
+        if (errors.isNotEmpty()) {
+            TextButton(onClick = { showErrorLog = true }) { Text("Errors (${errors.size})") }
         }
 
         if (t.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -384,7 +393,7 @@ private fun TournamentSection(
     }
 
     if (showErrorLog) {
-        TournamentErrorLogDialog(errors = t.errors, onDismiss = { showErrorLog = false })
+        TournamentErrorLogDialog(errors = errors, onDismiss = { showErrorLog = false })
     }
 }
 
@@ -392,7 +401,7 @@ private fun TournamentSection(
  * log"): selectable text plus a "Copy all" button, mirroring Browse's `ErrorLogDialog`. */
 @Composable
 private fun TournamentErrorLogDialog(
-    errors: List<CompareViewModel.TournamentError>,
+    errors: List<ErrorLogEntry>,
     onDismiss: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -421,11 +430,11 @@ private fun TournamentErrorLogDialog(
 }
 
 private fun formatTournamentErrorLine(
-    error: CompareViewModel.TournamentError,
+    error: ErrorLogEntry,
     formatter: DateFormat,
 ): String {
     val time = formatter.format(Date(error.atMs))
-    return "[$time] ${error.label} - ${error.message}"
+    return "[$time] ${error.formatted()}"
 }
 
 @Composable
@@ -599,11 +608,8 @@ private fun RankingTable(
     onToggleFavorite: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Final ranking - identities revealed", style = MaterialTheme.typography.titleMedium)
+        if (rows.size > 1) Text("Final ranking", style = MaterialTheme.typography.titleMedium)
         rows.sortedBy { it.place }.forEach { row ->
-            // A row with no RTF never got a real synthesis result (a same-pairing double-failure -
-            // see TournamentController.advance()'s kdoc), so there is no cached audio to replay/save.
-            val hasAudio = row.realTimeFactor != null
             val isFavorite = row.modelId in favoriteModelIds
             Column {
                 // mergeDescendants = true (issue #141 rule 3): place/label, RTF, and judged-wins
@@ -613,17 +619,17 @@ private fun RankingTable(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("#${row.place} - ${row.label}", modifier = Modifier.weight(1f))
-                        Text(row.realTimeFactor?.let { "RTF %.2fx".format(it) } ?: "RTF -")
+                        Text(if (rows.size == 1) row.label else "#${row.place} - ${row.label}", modifier = Modifier.weight(1f))
+                        Text("RTF %.2fx".format(row.realTimeFactor))
                     }
                     Text("Judged wins: ${row.winsRecorded}", style = MaterialTheme.typography.bodySmall)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onReplay(row.entryId) }, enabled = hasAudio) { Text("Replay") }
+                    OutlinedButton(onClick = { onReplay(row.entryId) }) { Text("Replay") }
                     // "Export WAV", not "Save": this writes the clip to a .wav file via the system
                     // file picker - it is not "save as my favorite" (that's the Favorite button beside
                     // it). The old "Save" label read as favoriting and confused which button did what.
-                    OutlinedButton(onClick = { onSave(row.entryId) }, enabled = hasAudio) { Text("Export WAV") }
+                    OutlinedButton(onClick = { onSave(row.entryId) }) { Text("Export WAV") }
                     OutlinedButton(onClick = { onToggleFavorite(row.modelId) }) {
                         Text(if (isFavorite) "Favorited" else "Favorite")
                     }

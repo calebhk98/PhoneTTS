@@ -3,6 +3,8 @@ package com.phonetts.app.ui
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.diagnostics.persistFailure
+import com.phonetts.app.diagnostics.recordFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.playback.GenerationNotifier
 import com.phonetts.app.speech.AppUpdateController
@@ -25,7 +27,6 @@ import com.phonetts.core.audio.transform.SilenceTrim
 import com.phonetts.core.audio.transform.TempoStretch
 import com.phonetts.core.audio.transform.TransformChain
 import com.phonetts.core.diagnostics.FailureContext
-import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.engine.BlendedVoiceCatalog
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.Voice
@@ -685,7 +686,7 @@ class TtsViewModel(
                     }
                 }
                 .onFailure { e ->
-                    val status = FailureExplainer.explain(e, FailureContext.LOADING_MODEL)
+                    val status = graph.durableErrorLog.persistFailure("reader", e, FailureContext.LOADING_MODEL, descriptor.displayName)
                     mutableState.update { it.copy(busy = false, status = status) }
                 }
         }
@@ -818,7 +819,10 @@ class TtsViewModel(
         // around a sink failure, so this is what turns a hardware AudioTrack error back into the
         // friendly "Playback failed: …" status every screen used to show, instead of an uncaught
         // exception in viewModelScope.
-        return ReportingSink(raw) { e -> mutableState.update { it.copy(status = FailureExplainer.explain(e, FailureContext.PLAYING)) } }
+        return ReportingSink(raw) { e ->
+            val status = graph.durableErrorLog.recordFailure("reader", e, FailureContext.PLAYING, s.selected?.displayName)
+            mutableState.update { it.copy(status = status) }
+        }
     }
 
     /** Pause audio playback; generation keeps running and filling the buffer. */
@@ -886,7 +890,7 @@ class TtsViewModel(
                     mutableState.update { it.copy(busy = false, status = "Voice sample: ${rtf}x real-time") }
                 }
                 .onFailure { e ->
-                    val status = FailureExplainer.explain(e, FailureContext.GENERATING)
+                    val status = graph.durableErrorLog.persistFailure("voice sample", e, FailureContext.GENERATING, "${descriptor.displayName}, voice=$voiceId")
                     mutableState.update { it.copy(busy = false, status = status) }
                 }
         }
@@ -996,7 +1000,7 @@ class TtsViewModel(
                     mutableState.update { it.copy(busy = false, status = "Imported text") }
                 }
                 .onFailure { e ->
-                    val status = FailureExplainer.explain(e, FailureContext.IMPORTING)
+                    val status = graph.durableErrorLog.persistFailure("text import", e, FailureContext.IMPORTING)
                     mutableState.update { it.copy(busy = false, status = status) }
                 }
         }

@@ -1,5 +1,6 @@
 package com.phonetts.engines.common
 
+import com.phonetts.core.audio.requireFinitePcm
 import com.phonetts.core.engine.EngineContext
 import com.phonetts.core.engine.EngineMatch
 import com.phonetts.core.engine.SynthesisParams
@@ -77,7 +78,9 @@ class PackagedSpeechEngine(
         val model = synchronized(stateLock) { checkNotNull(loaded) { "$displayName is not loaded" } }
         require(params.speed in model.descriptor.speedRange) { "$displayName has no native speed control" }
         val voice = requireNotNull(model.descriptor.voices.find { it.id == voiceId }) { "Unknown voice '$voiceId'" }
-        val locale = spec.language?.let { it.choices[params.choiceIndex(it)] } ?: voice.language
+        // The runtime resolves the selected voice's native locale unless the descriptor
+        // exposes a separate language choice (independent of the speaker).
+        val locale = spec.language?.let { it.choices[params.choiceIndex(it)] }
         return flow {
             // PhoneTTS uses one PCM chunk per sentence for seek, resume and export progress.
             for (sentence in TextChunker.intoSentences(text)) {
@@ -91,7 +94,11 @@ class PackagedSpeechEngine(
                         session.synthesize(sentence, voice.id, locale)
                     }
                 check(audio.samples.isNotEmpty()) { "$displayName generated no audio" }
-                check(audio.sampleRate == model.descriptor.sampleRate) { "Unexpected $displayName output sample rate" }
+                check(audio.sampleRate == model.descriptor.sampleRate) {
+                    "$displayName returned ${audio.samples.size} samples at ${audio.sampleRate} Hz " +
+                        "for voice ${voice.id}. Expected ${model.descriptor.sampleRate} Hz."
+                }
+                audio.samples.requireFinitePcm()
                 emit(audio.samples)
             }
         }.flowOn(Dispatchers.Default)
@@ -142,7 +149,10 @@ class PackagedSpeechEngine(
             val opened = runtime.open(requireAssetPath(descriptor, MODEL_ASSET, descriptor.displayName), delegate)
             return try {
                 val availableVoices = opened.voiceIds
-                check(descriptor.voices.all { it.id in availableVoices }) { "The bundle is missing expected voices" }
+                val missingVoices = descriptor.voices.map { it.id }.filterNot(availableVoices::contains)
+                check(missingVoices.isEmpty()) {
+                    "The bundle is missing embedded voices: ${missingVoices.joinToString()}"
+                }
                 currentDelegate = delegate
                 session = opened
                 opened

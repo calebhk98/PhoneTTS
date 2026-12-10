@@ -4,9 +4,12 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
+import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.PhoneTtsApplication
+import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.audio.export.AudioEncoder
+import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.automation.AutomationPlanner
 import com.phonetts.core.automation.AutomationRequest
 import com.phonetts.core.automation.AutomationResult
@@ -36,7 +39,10 @@ class TtsAutomationActivity : ComponentActivity() {
         lifecycleScope.launch {
             val outcome =
                 runCatching { synthesizeToFile(graph, request) }
-                    .getOrElse { Outcome(success = false, outputUri = null, error = it.message ?: "synthesis failed") }
+                    .getOrElse {
+                        val message = graph.durableErrorLog.persistFailure("automation", it, FailureContext.EXPORTING)
+                        Outcome(success = false, outputUri = null, error = message)
+                    }
             report(outcome)
         }
     }
@@ -52,15 +58,15 @@ class TtsAutomationActivity : ComponentActivity() {
         val plan = (planned as AutomationResult.Planned).plan
 
         val uri = Uri.parse(request.outputUri)
-        val stream = contentResolver.openOutputStream(uri) ?: return Outcome(false, null, "cannot open outputUri '$uri'")
+        val stream = contentResolver.openOutputStream(uri) ?: error("Cannot open the requested audio output")
         val encoder = encoderFor(graph, uri)
 
-        withContext(Dispatchers.IO) {
-            graph.engineManager.switchTo(plan.descriptor.engineId, plan.descriptor)
-            val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-            stream.use { out ->
+        stream.use { out ->
+            withContext(Dispatchers.IO) {
+                graph.engineManager.switchTo(plan.descriptor.engineId, plan.descriptor)
+                val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
                 encoder.encode(
-                    engine.synthesize(request.text, plan.voiceId, plan.params),
+                    engine.synthesize(request.text, plan.voiceId, plan.params).requireSpeechPcm(),
                     plan.descriptor.sampleRate,
                     out,
                 )

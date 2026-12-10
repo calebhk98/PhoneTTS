@@ -2,6 +2,7 @@ package com.phonetts.app.hf
 
 import android.os.StatFs
 import com.phonetts.app.ModelStorage
+import com.phonetts.app.store.FilesDurableStore
 import com.phonetts.core.download.DownloadStorageCap
 import com.phonetts.core.download.SafePath
 import com.phonetts.core.download.Sha256Verifier
@@ -16,12 +17,15 @@ import com.phonetts.core.download.hf.OfflineErrorHint
 import com.phonetts.core.download.hf.ResumeAction
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.sideload.ModelImporter
+import com.phonetts.core.store.DurableErrorLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.EOFException
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -71,15 +75,14 @@ class HfDownloader(
     // weights file) must download whenever it actually fits, only failing when it genuinely won't.
     // Injectable so the guard stays deterministic in tests.
     private val freeBytes: () -> Long = { StatFs(filesDir.path).availableBytes },
-    /** Persistent, user-viewable record of download failures and "downloaded, no engine yet"
-     * imports (see [DownloadDiagnosticsLog]). Defaults to a small file under [filesDir] so callers
-     * that already construct an [HfDownloader] with just a base dir + importer (the common case)
-     * get it for free; the Browse screen reads/records through this same instance. */
-    val diagnosticsLog: DownloadDiagnosticsLog = DownloadDiagnosticsLog(File(filesDir, DIAGNOSTICS_LOG_FILENAME)),
-    // Injectable so a skipped-file diagnostics entry's timestamp is deterministic in tests, same
-    // reasoning as [freeBytes] above.
+    val errorLog: DurableErrorLog = DurableErrorLog(FilesDurableStore(File(filesDir, FilesDurableStore.DIRECTORY_NAME))),
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    val diagnosticsLog = DownloadDiagnosticsLog(errorLog)
+
+    internal fun migrateDiagnostics(baseDir: File = filesDir) =
+        diagnosticsLog.migrateFrom(File(baseDir, DIAGNOSTICS_LOG_FILENAME))
+
     /**
      * @param onBytesProgress cumulative bytes written across ALL of [items] so far, plus the
      * plan's total size in bytes - or `null` for the total when any item's size wasn't advertised
@@ -104,10 +107,9 @@ class HfDownloader(
     ): ModelDescriptor =
         withContext(Dispatchers.IO) {
             val destination = ModelStorage.modelDir(filesDir, modelId)
-            destination.mkdirs()
             val bytesTotal = totalBytesOrNull(items)
             var priorBytes = 0L
-            val missingEssentialFiles = mutableListOf<String>()
+            val missingEssentialFiles = linkedMapOf<String, IOException>()
             items.forEachIndexed { index, item ->
                 // Defense-in-depth against path traversal (HfDownloadPlan already validates).
                 SafePath.require(item.relativePath)
@@ -118,7 +120,8 @@ class HfDownloader(
                 if (failure != null) handleItemFailure(modelId, item, failure, missingEssentialFiles)
                 onProgress(index + 1, items.size)
             }
-            if (missingEssentialFiles.isNotEmpty()) throw missingRequiredFilesException(missingEssentialFiles)
+            if (missingEssentialFiles.isNotEmpty()) throw RequiredFileMissingException(missingEssentialFiles)
+            coroutineContext.ensureActive()
             importer.import(destination.absolutePath)
         }
 
@@ -162,34 +165,17 @@ class HfDownloader(
             e
         }
 
-    // A companion file's failure is recorded (never silent - rule: no silent no-ops) and the
-    // download keeps going; a weight file's failure is collected so [downloadAndImport] can refuse
-    // the whole import once every item has been attempted, naming exactly which weight(s) are missing.
     private fun handleItemFailure(
         modelId: String,
         item: HfDownloadItem,
         failure: IOException,
-        missingEssentialFiles: MutableList<String>,
+        missingEssentialFiles: MutableMap<String, IOException>,
     ) {
-        if (HfDownloadPlan.isEssentialPayload(item.relativePath)) {
-            missingEssentialFiles += item.relativePath
-            return
-        }
+        val essential = HfDownloadPlan.isEssentialPayload(item.relativePath)
+        if (essential) missingEssentialFiles[item.relativePath] = failure
+        val detail = if (essential) failure.message.orEmpty() else "Skipped optional file. ${failure.message}"
         diagnosticsLog.record(
-            DiagnosticsEntry(
-                atMs = clock(),
-                modelId = modelId,
-                kind = DiagnosticsKind.FAILURE,
-                detail = "Skipped ${item.relativePath} (not required to run the model): " +
-                    (failure.message?.takeIf { it.isNotBlank() } ?: failure::class.simpleName ?: "unknown error"),
-            ),
-        )
-    }
-
-    private fun missingRequiredFilesException(missing: List<String>): IOException {
-        val plural = if (missing.size > 1) "files" else "file"
-        return RequiredFileMissingException(
-            "Can't install this model: required $plural failed to download: ${missing.joinToString(", ")}",
+            DiagnosticsEntry(clock(), modelId, DiagnosticsKind.FAILURE, detail, failure.stackTraceToString()),
         )
     }
 
@@ -223,118 +209,156 @@ class HfDownloader(
         target: File,
         reportWithinFile: (Long) -> Unit,
     ) {
-        var attempt = 1
+        val failures = mutableListOf<IOException>()
+        var networkAttempts = 0
+        var restart = false
         while (true) {
-            val onDisk = if (target.isFile) target.length() else 0L
-            val decision = HfResume.decide(onDisk, item.sizeBytes)
-            if (decision.action == ResumeAction.SKIP) {
-                reportWithinFile(onDisk)
-                verifyOrReject(item, target)
+            val onDisk = actualSizeOnDisk(target)
+            val decision = HfResume.decide(if (restart) 0L else onDisk, item.sizeBytes)
+            val alreadyComplete = decision.action == ResumeAction.SKIP
+            val attempt = DownloadAttempt(item, decision.offsetBytes, networkAttempts)
+            try {
+                if (!alreadyComplete) {
+                    checkStorage(item.sizeBytes?.minus(onDisk)?.coerceAtLeast(0L), attempt)
+                    networkAttempts++
+                    attempt.number = networkAttempts
+                    downloadFile(item, target, decision.offsetBytes, attempt, reportWithinFile)
+                }
+                attempt.actualBytes = actualSizeOnDisk(target)
+                reportWithinFile(attempt.actualBytes)
+                verifyOrReject(item, target, attempt)
+                coroutineContext.ensureActive()
                 return
+            } catch (failure: IOException) {
+                attempt.actualBytes = attempt.actualBytes.takeIf { it > 0L } ?: actualSizeOnDisk(target)
+                val described = describedFailure(item, failure, attempt)
+                restart = decision.offsetBytes > 0L && resumeRejected(failure)
+                if (alreadyComplete || networkAttempts >= MAX_ATTEMPTS || (!restart && !isRetryable(failure))) {
+                    failures.forEach(described::addSuppressed)
+                    throw described
+                }
+                failures += described
             }
-            val resumeFrom = if (decision.action == ResumeAction.RESUME) decision.offsetBytes else 0L
-            requireFitsStorage(item, resumeFrom)
-            reportWithinFile(resumeFrom)
-            val failure = attemptDownload(item, target, resumeFrom, reportWithinFile)
-            if (failure == null) {
-                verifyOrReject(item, target)
-                return
-            }
-            val giveUp = attempt >= MAX_ATTEMPTS || !isRetryable(failure)
-            if (giveUp) throw describedFailure(item, failure, attempt)
-            delay(RETRY_BACKOFF_MS[attempt - 1])
-            attempt++
+            delay(RETRY_BACKOFF_MS[networkAttempts - 1])
         }
     }
 
-    // Rule 4/#7: a file is only trusted once its hash matches a pinned expectation. Runs whenever
-    // [target] is complete - whether it was just downloaded or already sat on disk from an earlier
-    // (possibly interrupted-after-this-file) attempt, since a SKIP never re-verified before. A
-    // `null` expectedSha256 (every browsed-repo item, and any curated file whose real hash wasn't
-    // obtainable - see [HfDownloadItem.expectedSha256]) has nothing to check against and is left
-    // alone: that is an honest "not verified", not a silent pass dressed up as one.
-    private fun verifyOrReject(
-        item: HfDownloadItem,
-        target: File,
-    ) {
+    private fun verifyOrReject(item: HfDownloadItem, target: File, attempt: DownloadAttempt) {
         val expected = item.expectedSha256 ?: return
+        attempt.stage = "verifying checksum"
+        attempt.checksum = "could not read downloaded file"
         val actual = target.inputStream().use { Sha256Verifier.hashHex(it) }
-        if (Sha256Verifier.matches(actual, expected)) return
-        target.delete()
-        throw describedFailure(
-            item,
-            Sha256MismatchException(
-                "downloaded file does not match the pinned checksum (expected $expected, got $actual) - deleted",
-            ),
-            attempts = 1,
-        )
+        attempt.checksum = if (Sha256Verifier.matches(actual, expected)) "matched" else "mismatch"
+        attempt.actualSha256 = actual
+        if (attempt.checksum == "matched") return
+        val removed = target.delete()
+        val failure = DownloadVerificationException("file does not match the pinned SHA-256")
+        if (!removed) failure.addSuppressed(StorageException("could not remove rejected file: ${target.path}"))
+        throw failure
     }
 
-    // Fail fast (before spending bandwidth) when a file's advertised size can't fit free storage -
-    // an upfront, clearer version of copyCapped's streaming guard. Unknown sizes fall through to it.
-    private fun requireFitsStorage(item: HfDownloadItem, resumeFrom: Long) {
-        val remaining = item.sizeBytes?.minus(resumeFrom)
-        if (!DownloadStorageCap.exceedsFreeStorage(remaining, freeBytes())) return
-        throw describedFailure(
-            item,
-            DownloadCapExceededException("not enough free storage (needs $remaining more bytes, ${freeBytes()} free)"),
-            attempts = 1,
-        )
-    }
-
-    // Runs one download attempt and returns the [IOException] it failed with, or null on success -
-    // a return value rather than a caught-and-rethrown exception so [fetch]'s retry loop stays a
-    // flat while-loop instead of nesting a try/catch inside it (never-nesting).
-    private suspend fun attemptDownload(
-        item: HfDownloadItem,
-        target: File,
-        resumeFrom: Long,
-        reportWithinFile: (Long) -> Unit,
-    ): IOException? =
-        try {
-            downloadFile(item.url, target, resumeFrom, reportWithinFile)
-            null
-        } catch (e: IOException) {
-            e
+    private fun checkStorage(remainingBytes: Long?, attempt: DownloadAttempt): Long {
+        attempt.stage = "checking free storage"
+        val free = try {
+            freeBytes()
+        } catch (error: RuntimeException) {
+            throw StorageException("could not determine available storage at ${filesDir.path}", error)
         }
+        attempt.freeBytes = free
+        val budget = DownloadStorageCap.capFor(free)
+        if (DownloadStorageCap.exceedsFreeStorage(remainingBytes, free)) {
+            throw StorageException("not enough free storage (needs ${remainingBytes} more bytes, $budget available for downloads)")
+        }
+        return budget
+    }
 
     private suspend fun downloadFile(
-        url: String,
+        item: HfDownloadItem,
         target: File,
         resumeFrom: Long,
+        attempt: DownloadAttempt,
         reportWithinFile: (Long) -> Unit,
     ) {
-        target.parentFile?.mkdirs()
-        val connection = openConnection(url, resumeFrom)
+        attempt.stage = "creating download directory"
+        val parent = checkNotNull(target.parentFile)
+        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+            throw StorageException("could not create download directory: ${parent.path}")
+        }
+        attempt.stage = "opening HTTP connection"
+        val connection = openConnection(item.url, resumeFrom)
         try {
             val responseCode = connection.responseCode
-            if (responseCode !in HTTP_SUCCESS_RANGE) {
+            attempt.httpStatus = responseCode
+            if (responseCode != HttpURLConnection.HTTP_OK && responseCode != HttpURLConnection.HTTP_PARTIAL) {
                 throw HttpStatusException(responseCode, connection.responseMessage)
             }
-            // If we asked to resume but the server sent a full body (200, not 206 Partial Content),
-            // it ignored the Range header - so overwrite from the start rather than append onto a
-            // prefix that would then be duplicated.
-            val serverResumed = resumeFrom > 0L && responseCode == HttpURLConnection.HTTP_PARTIAL
-            val startOffset = if (serverResumed) resumeFrom else 0L
+            val offset = if (responseCode == HttpURLConnection.HTTP_PARTIAL) resumeFrom else 0L
+            attempt.expectedBytes = responseSize(connection, item.sizeBytes, offset, attempt)
+            // A 200 response to Range restarts the transfer. Overwriting reclaims the old file,
+            // so count only the additional storage this attempt needs before opening the output.
+            checkStorage(attempt.expectedBytes?.minus(actualSizeOnDisk(target)), attempt)
+            attempt.stage = "opening HTTP body"
             connection.inputStream.use { input ->
-                java.io.FileOutputStream(target, serverResumed).use { output ->
-                    copyCapped(input, output, startOffset, startOffset + DownloadStorageCap.capFor(freeBytes()), reportWithinFile)
+                attempt.stage = "opening destination file"
+                openOutput(target, offset).use { output ->
+                    val cap = checkStorage(attempt.expectedBytes?.minus(offset), attempt)
+                    attempt.actualBytes = offset
+                    copyCapped(input, output, attempt, cap, reportWithinFile)
+                    attempt.stage = "closing destination file"
                 }
+            }
+            attempt.stage = "validating byte count"
+            val emptyRequiredFile = attempt.actualBytes == 0L && HfDownloadPlan.isEssentialPayload(item.relativePath)
+            if (emptyRequiredFile || attempt.expectedBytes?.let { it != attempt.actualBytes } == true) {
+                throw EOFException("incomplete HTTP body: expected ${attempt.expectedBytes} bytes, received ${attempt.actualBytes}")
             }
         } finally {
             connection.disconnect()
         }
     }
 
-    // A permanent client error (404 the file doesn't exist, 403 access denied) is never worth
-    // retrying - nothing about waiting and asking again will change the answer. Everything else
-    // (a 5xx from an overloaded/flaky edge, or a connection-level IOException such as "Software
-    // caused connection abort" / "unexpected end of stream" / a socket reset / a premature EOF) is
-    // treated as transient. [DownloadCapExceededException] is likewise permanent: retrying a file
-    // that is genuinely larger than the cap cannot succeed.
+    private fun responseSize(
+        connection: HttpURLConnection,
+        expected: Long?,
+        offset: Long,
+        attempt: DownloadAttempt,
+    ): Long? {
+        attempt.stage = "validating HTTP headers"
+        val contentLength = connection.getHeaderField("Content-Length")?.toLongOrNull()
+        attempt.contentLength = contentLength
+        if (attempt.httpStatus == HttpURLConnection.HTTP_PARTIAL) {
+            val range = connection.getHeaderField("Content-Range")
+            attempt.contentRange = range
+            val values = range?.let { CONTENT_RANGE.matchEntire(it)?.groupValues }
+            val start = values?.get(1)?.toLongOrNull()
+            val end = values?.get(2)?.toLongOrNull()
+            val total = values?.get(3)?.toLongOrNull()
+            if (start != offset || total == null || end != total - 1 ||
+                (contentLength != null && contentLength != total - offset) || (expected != null && expected != total)
+            ) {
+                throw InvalidRangeException("unexpected Content-Range for the requested offset $offset")
+            }
+            return total
+        }
+        if (expected != null && contentLength != null && expected != contentLength) {
+            throw DownloadVerificationException("HTTP body length $contentLength does not match expected length $expected")
+        }
+        return expected ?: contentLength
+    }
+
+    private fun openOutput(target: File, offset: Long): FileOutputStream =
+        try {
+            FileOutputStream(target, offset > 0L)
+        } catch (error: IOException) {
+            throw StorageException("could not open the download destination", error)
+        }
+
+    private fun resumeRejected(error: IOException): Boolean =
+        error is InvalidRangeException || (error is HttpStatusException && error.code == HTTP_RANGE_NOT_SATISFIABLE)
+
     private fun isRetryable(e: IOException): Boolean =
         when (e) {
-            is DownloadCapExceededException -> false
+            is StorageException, is DownloadVerificationException, is InvalidRangeException -> false
             is HttpStatusException -> e.code !in NON_RETRYABLE_HTTP_CODES
             else -> true
         }
@@ -344,15 +368,17 @@ class HfDownloader(
     private fun describedFailure(
         item: HfDownloadItem,
         cause: IOException,
-        attempts: Int,
+        attempt: DownloadAttempt,
     ): IOException {
         val raw = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.simpleName ?: "unknown error"
         // A DNS/no-route failure (e.g. "Unable to resolve host …") reads as a plain "No internet
         // connection" line rather than the raw resolver text - a user drops off Wi-Fi far more often
         // than a repo file genuinely vanishes. A specific server/file error is left untouched.
         val reason = OfflineErrorHint.humanize(raw)
-        val attemptsNote = if (attempts > 1) " (gave up after $attempts attempts)" else ""
-        return IOException("Couldn't download ${item.relativePath}: $reason$attemptsNote", cause)
+        val attemptsNote = if (attempt.number > 1) " (after ${attempt.number} attempts)" else ""
+        return IOException("Couldn't download ${item.relativePath}: $reason$attemptsNote", cause).also {
+            it.addSuppressed(IOException(attempt.toString()))
+        }
     }
 
     private fun openConnection(
@@ -361,9 +387,11 @@ class HfDownloader(
     ): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true // resolve URLs redirect to the CDN
+            useCaches = false // request a fresh signed redirect on every retry
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             userAgent.forEach { (key, value) -> setRequestProperty(key, value) }
+            setRequestProperty("Accept-Encoding", "identity")
             if (resumeFrom > 0L) setRequestProperty("Range", "bytes=$resumeFrom-")
         }
 
@@ -375,27 +403,37 @@ class HfDownloader(
     private suspend fun copyCapped(
         input: java.io.InputStream,
         output: java.io.OutputStream,
-        startOffset: Long,
+        attempt: DownloadAttempt,
         cap: Long,
         reportWithinFile: (Long) -> Unit,
     ) {
         val buffer = ByteArray(BUFFER_SIZE)
-        var total = startOffset
+        var capRemaining = cap
         var sinceReport = 0L
-        var read = input.read(buffer)
-        while (read >= 0) {
+        while (true) {
             coroutineContext.ensureActive()
-            total += read
+            attempt.stage = "reading HTTP body"
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (read > capRemaining) throw StorageException("not enough free storage to finish this download")
+            if (attempt.expectedBytes?.let { attempt.actualBytes + read > it } == true) {
+                throw DownloadVerificationException("HTTP body exceeds the expected byte count")
+            }
+            attempt.stage = "writing destination file"
+            try {
+                output.write(buffer, 0, read)
+            } catch (error: IOException) {
+                throw StorageException("could not write download to disk", error)
+            }
+            attempt.actualBytes += read
+            capRemaining -= read
             sinceReport += read
-            if (total > cap) throw DownloadCapExceededException("not enough free storage to finish this download")
-            output.write(buffer, 0, read)
             if (sinceReport >= BYTES_PROGRESS_STEP) {
-                reportWithinFile(total)
+                reportWithinFile(attempt.actualBytes)
+                capRemaining = checkStorage(null, attempt)
                 sinceReport = 0L
             }
-            read = input.read(buffer)
         }
-        reportWithinFile(total) // final flush: the caller must see the fully-written size, not a stale throttled one
     }
 
     companion object {
@@ -408,12 +446,13 @@ class HfDownloader(
         // partial file has time for a flaky connection/CDN edge to recover before trying again.
         private const val MAX_ATTEMPTS = 4
         private val RETRY_BACKOFF_MS = longArrayOf(1_000L, 2_000L, 4_000L)
-        private val HTTP_SUCCESS_RANGE = HttpURLConnection.HTTP_OK..HttpURLConnection.HTTP_PARTIAL
+        private val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""")
 
         // 404 the file genuinely doesn't exist, 403 access is denied - waiting and retrying changes
         // neither answer. Any other status (a 5xx from an overloaded/flaky edge, 429 rate limiting,
         // ...) is treated as transient and retried.
-        private val NON_RETRYABLE_HTTP_CODES = setOf(HttpURLConnection.HTTP_NOT_FOUND, HttpURLConnection.HTTP_FORBIDDEN)
+        private const val HTTP_RANGE_NOT_SATISFIABLE = 416
+        private val NON_RETRYABLE_HTTP_CODES = setOf(401, 403, 404, HTTP_RANGE_NOT_SATISFIABLE)
     }
 }
 
@@ -422,16 +461,40 @@ class HfDownloader(
 private class HttpStatusException(val code: Int, statusMessage: String?) :
     IOException("HTTP $code${statusMessage?.let { " $it" } ?: ""}")
 
-/** The download can't fit in free storage. Distinct from a generic [IOException] so it is never
- * retried - the file won't fit no matter how many times it's fetched. */
-private class DownloadCapExceededException(message: String) : IOException(message)
+private class StorageException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-/** A completed file's SHA-256 didn't match its pinned expectation (rule 4: fail closed). The file
- * is already deleted by the time this is thrown - see [HfDownloader.verifyOrReject]. */
-private class Sha256MismatchException(message: String) : IOException(message)
+private class DownloadVerificationException(message: String) : IOException(message)
 
-/** One or more actual model-weight files ([HfDownloadPlan.isEssentialPayload]) could not be
- * downloaded (issue #102) - the model would be unusable, so the whole import is refused rather
- * than silently proceeding without them. Never thrown for a companion file's failure - see
- * [HfDownloader.handleItemFailure]. */
-private class RequiredFileMissingException(message: String) : IOException(message)
+private class InvalidRangeException(message: String) : IOException(message)
+
+internal class RequiredFileMissingException(failures: Map<String, IOException>) : IOException(
+    failures.values.joinToString("\n") { it.message.orEmpty() },
+    failures.values.first(),
+) {
+    init {
+        failures.values.drop(1).forEach(::addSuppressed)
+    }
+}
+
+private class DownloadAttempt(
+    item: HfDownloadItem,
+    private val requestedOffset: Long,
+    var number: Int,
+) {
+    var stage = "checking existing file"
+    var httpStatus: Int? = null
+    var expectedBytes = item.sizeBytes
+    var actualBytes = 0L
+    var freeBytes: Long? = null
+    var contentLength: Long? = null
+    var contentRange: String? = null
+    private val expectedSha256 = item.expectedSha256
+    var actualSha256: String? = null
+    var checksum = if (expectedSha256 == null) "unpinned" else "not reached"
+
+    override fun toString(): String =
+        "attempt=$number stage=$stage HTTP=${httpStatus ?: "no response"} requestedOffset=$requestedOffset " +
+            "expectedBytes=$expectedBytes actualBytes=$actualBytes freeBytes=$freeBytes " +
+            "contentLength=$contentLength contentRange=$contentRange " +
+            "checksum=$checksum expectedSHA256=$expectedSha256 actualSHA256=$actualSha256"
+}

@@ -2,6 +2,7 @@ package com.phonetts.app.store
 
 import com.phonetts.core.store.DurableStore
 import java.io.File
+import java.io.IOException
 
 /**
  * The `:app` `filesDir`-backed [DurableStore] (issue #114): each named document is one small
@@ -19,7 +20,7 @@ import java.io.File
  * happens in the `:core` helpers).
  *
  * Every method is best-effort and fails closed, matching the [DurableStore] contract: a read error
- * yields `null`, a write/delete error is swallowed. Callers should invoke it off the main thread.
+ * yields `null`, a write/delete error is swallowed. Writes replace files atomically.
  */
 class FilesDurableStore(private val baseDir: File) : DurableStore {
     override fun read(name: String): String? {
@@ -34,7 +35,13 @@ class FilesDurableStore(private val baseDir: File) : DurableStore {
     ) {
         runCatching {
             baseDir.mkdirs()
-            fileFor(name).writeText(contents)
+            val temporary = File.createTempFile("durable-", ".tmp", baseDir)
+            try {
+                temporary.writeText(contents)
+                if (!temporary.renameTo(fileFor(name))) throw IOException("Could not replace durable document $name")
+            } finally {
+                temporary.delete()
+            }
         }
     }
 

@@ -157,7 +157,6 @@ private fun BrowseTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
                     benchmarkHistory = graph.benchmarkHistory,
                     knownEngineIds = graph.engineRegistry.list().map { it.id },
                     totalRamBytes = { DeviceInfo.totalRamBytes(graph.appContext) },
-                    durableErrorLog = graph.durableErrorLog,
                 )
             }
         },

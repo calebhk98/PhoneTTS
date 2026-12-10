@@ -1,5 +1,6 @@
 package com.phonetts.core.metrics
 
+import com.phonetts.core.audio.requireFinitePcm
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.VoiceEngine
 import kotlinx.coroutines.flow.collect
@@ -99,7 +100,8 @@ object RtfEstimator {
         var firstChunkNanos: Long? = null
 
         engine.synthesize(calibrationText, voiceId, params).collect { chunk ->
-            if (firstChunkNanos == null) firstChunkNanos = now()
+            chunk.requireFinitePcm()
+            if (firstChunkNanos == null && chunk.isNotEmpty()) firstChunkNanos = now()
             samplesProduced += chunk.size
             chunksProduced++
         }

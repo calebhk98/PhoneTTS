@@ -1,10 +1,11 @@
 package com.phonetts.app.speech
 
+import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.core.audio.export.AudioEncoder
 import com.phonetts.core.audio.transform.TransformChain
+import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.diagnostics.FailureContext
-import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.metrics.RtfEstimator
 import com.phonetts.core.metrics.RtfResult
@@ -63,7 +64,7 @@ class ExportController(
                 output.use {
                     withContext(Dispatchers.IO) { graph.engineManager.switchTo(descriptor.engineId, descriptor) }
                     val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-                    val tracked = engine.synthesize(text, voiceId, params).onEach { chunksDone++ }
+                    val tracked = engine.synthesize(text, voiceId, params).requireSpeechPcm().onEach { chunksDone++ }
                     withContext(Dispatchers.IO) { format.encode(tracked, descriptor.sampleRate, it, transforms) }
                 }
             }
@@ -72,10 +73,13 @@ class ExportController(
                 graph.documentMemory.forget(documentId)
                 onResult(ExportResult.Success)
             }.onFailure { e ->
+                val status = graph.durableErrorLog.persistFailure(
+                    "export", e, FailureContext.EXPORTING, "${descriptor.displayName} (${descriptor.modelId}), voice=$voiceId",
+                )
                 graph.documentMemory.record(
                     DocumentPosition(documentId, descriptor.engineId, voiceId, params.speed, chunksDone, descriptor.modelId),
                 )
-                onResult(ExportResult.Failure(FailureExplainer.explain(e, FailureContext.EXPORTING), chunksDone))
+                onResult(ExportResult.Failure(status, chunksDone))
             }
     }
 
@@ -89,7 +93,9 @@ class ExportController(
             withContext(Dispatchers.IO) {
                 graph.engineManager.switchTo(descriptor.engineId, descriptor)
                 val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-                RtfEstimator.estimate(engine, voiceId, params, VOICE_SAMPLE_PHRASE, descriptor.sampleRate)
+                RtfEstimator.estimate(engine, voiceId, params, VOICE_SAMPLE_PHRASE, descriptor.sampleRate).also {
+                    check(it.isPlausibleSpeech) { "The voice generated only ${it.audioSecondsProduced} seconds of audio" }
+                }
             }
         }
 
@@ -125,8 +131,14 @@ class ExportController(
             val voiceId = descriptor.defaultVoiceId
             val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
             val output = sink.create(sampleBaseName(descriptor)) ?: error("could not create file")
-            val audio = engine.synthesize(VOICE_SAMPLE_PHRASE, voiceId, params)
-            withContext(Dispatchers.IO) { output.use { format.encode(audio, descriptor.sampleRate, it) } }
+            output.use {
+                withContext(Dispatchers.IO) {
+                    val audio = engine.synthesize(VOICE_SAMPLE_PHRASE, voiceId, params).requireSpeechPcm()
+                    format.encode(audio, descriptor.sampleRate, it)
+                }
+            }
+        }.onFailure {
+            graph.durableErrorLog.persistFailure("export", it, FailureContext.EXPORTING, descriptor.displayName)
         }.isSuccess
 
     private fun sampleBaseName(descriptor: ModelDescriptor): String =

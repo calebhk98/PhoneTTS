@@ -22,14 +22,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
 
-/**
- * Issue #88: a search/size/download error must survive a restart, not just live in the in-memory
- * `HfBrowseUiState.errorLog` (issue #3's session log, which dies with the process). [HfBrowseViewModel.logError]
- * is the one funnel every one of those failures goes through (see its kdoc), so this exercises it via
- * a failing [search] and checks the durable mirror - reusing the SAME [DurableErrorLog] `:core` seam
- * [com.phonetts.app.AppGraph.durableErrorLog] already persists crash rows through, rather than a new
- * storage mechanism.
- */
+/** Browse failures are available from the same durable log read by Help. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HfBrowseErrorLogPersistenceTest {
     @get:Rule
@@ -53,14 +46,15 @@ class HfBrowseErrorLogPersistenceTest {
                 Resolver(engines = emptyList(), overrideStore = InMemoryOverrideStore()) { bundle -> bundle.id },
                 modelCatalog,
             )
-        val downloader = HfDownloader(tmp.newFolder("models-${System.nanoTime()}"), importer)
+        val files = tmp.newFolder("models-${System.nanoTime()}")
+        val downloader = if (durableErrorLog == null) HfDownloader(files, importer)
+        else HfDownloader(files, importer, errorLog = durableErrorLog)
         val failingHttp = FakeHttpClient { throw IOException("simulated offline search failure") }
         val hfCatalog = HfCatalog(failingHttp)
         return HfBrowseViewModel(
             catalog = hfCatalog,
             downloader = downloader,
             modelCatalog = modelCatalog,
-            durableErrorLog = durableErrorLog,
         )
     }
 
@@ -80,7 +74,7 @@ class HfBrowseErrorLogPersistenceTest {
     }
 
     @Test
-    fun `a search failure is mirrored into the durable error log when one is wired`() {
+    fun `a search failure is recorded once in the shared durable log`() {
         val durableErrorLog = DurableErrorLog(InMemoryDurableStore())
         // HfBrowseViewModel's own init block already runs one search() as soon as it's constructed
         // (see its `init { runCatching { search() } ... }`) - the failing HTTP client means THAT
@@ -101,14 +95,12 @@ class HfBrowseErrorLogPersistenceTest {
     }
 
     @Test
-    fun `a search failure with no durable error log wired behaves exactly as before - no crash, session log still works`() {
-        // No durableErrorLog passed - defaults to null, same fail-closed shape as [notifier] elsewhere
-        // in this class (a test/build that wires nothing up must not need real Android storage).
-        // Same reasoning as above: the constructor's own init-triggered search() is what fails here.
-        val viewModel = newViewModel(durableErrorLog = null)
+    fun `a downloader using its default store still exposes search failures`() {
+        val viewModel = newViewModel()
 
         val state = awaitState(viewModel) { !it.loading }
 
-        assertTrue("the session error banner must still show even with no durable sink wired", state.error != null)
+        assertTrue(state.error != null)
+        assertEquals("browse", viewModel.errors.value.single().source)
     }
 }

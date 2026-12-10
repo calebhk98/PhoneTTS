@@ -2,12 +2,14 @@ package com.phonetts.app.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.diagnostics.persistFailure
+import com.phonetts.app.diagnostics.recordFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.speech.ReportingSink
 import com.phonetts.app.speech.SpeechPlayer
 import com.phonetts.core.audio.buffer.GeneratedAudio
+import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.diagnostics.FailureContext
-import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.engine.BlendableVoices
 import com.phonetts.core.engine.BlendedVoiceSpec
 import com.phonetts.core.engine.SynthesisParams
@@ -158,7 +160,8 @@ class MixVoicesViewModel(
             }
         val reportingSink =
             ReportingSink(player.sink) { e ->
-                mutableState.update { it.copy(status = FailureExplainer.explain(e, FailureContext.PLAYING)) }
+                val status = graph.durableErrorLog.recordFailure("voice mix", e, FailureContext.PLAYING)
+                mutableState.update { it.copy(status = status) }
             }
         player.play(fresh, reportingSink)
     }
@@ -189,10 +192,10 @@ class MixVoicesViewModel(
                 val blend = engine as? BlendableVoices ?: error("this model can't blend voices")
                 val voice = blend.addBlendedVoice(spec) ?: error("pick two of this model's voices")
                 engine.synthesize(phrase, voice.id, SynthesisParams(model.parameters.associate { it.id to it.default }))
-                    .collect(audio::append)
+                    .requireSpeechPcm().collect(audio::append)
             }
                 .onFailure { e ->
-                    val status = FailureExplainer.explain(e, FailureContext.GENERATING)
+                    val status = graph.durableErrorLog.persistFailure("voice mix", e, FailureContext.GENERATING, model.displayName)
                     mutableState.update { it.copy(status = status) }
                 }
         audio.markComplete()

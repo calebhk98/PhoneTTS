@@ -152,6 +152,7 @@ class SpeechSession(
     private val dispatcher: CoroutineDispatcher,
     private val sampleRate: Int,
     audio: GeneratedAudio = GeneratedAudio(),
+    ownsAudio: Boolean = true,
 ) : Closeable {
     // A session owns its collectors as well as generation/playback. Closing it must release all
     // of them without cancelling the caller's (usually ViewModel-wide) scope.
@@ -196,7 +197,7 @@ class SpeechSession(
 
     init {
         // Wait for cancelled producers/consumers to finish before deleting their spill file.
-        sessionJob.invokeOnCompletion { producer.audio.close() }
+        if (ownsAudio) sessionJob.invokeOnCompletion { producer.audio.close() }
     }
 
     /**
@@ -253,6 +254,11 @@ class SpeechSession(
         sink: AudioSink,
         index: Int,
     ) = play(sink, index)
+
+    /** Wait for the current consumer to drain or be stopped. */
+    suspend fun awaitPlaybackCompletion() {
+        playJob?.join()
+    }
 
     /** Pause the CURRENT consumer run. The producer (if still running) keeps filling the buffer. */
     fun pause() {

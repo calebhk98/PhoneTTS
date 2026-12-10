@@ -16,6 +16,8 @@ import com.phonetts.core.resolver.InMemoryOverrideStore
 import com.phonetts.core.resolver.Resolver
 import com.phonetts.core.sideload.DirectoryBundleReader
 import com.phonetts.core.sideload.ModelImporter
+import com.phonetts.core.store.DurableErrorLog
+import com.phonetts.core.store.InMemoryDurableStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -97,26 +99,27 @@ class HfDownloaderPartialFailureTest {
 
     // See HfDownloaderSha256Test's identical note: StatFs is unstubbed off-Robolectric, so freeBytes
     // is stubbed to a generous fixed value here to isolate these tests from that.
-    private fun downloader(diagnosticsLog: DownloadDiagnosticsLog): HfDownloader =
+    private fun downloader(): HfDownloader =
         HfDownloader(
             filesDir = tmp.newFolder("private"),
             importer = claimingImporter(),
             freeBytes = { 1_000_000_000L },
-            diagnosticsLog = diagnosticsLog,
+            errorLog = DurableErrorLog(InMemoryDurableStore()),
         )
 
     @Test
     fun `every file succeeding imports normally`() =
         runBlocking {
             server = RoutedHttpServer(mapOf("model.onnx" to "weights".toByteArray(), "config.json" to "{}".toByteArray()))
-            val diagnosticsLog = DownloadDiagnosticsLog(File(tmp.newFolder("diag-ok"), "log.json"))
+            val downloader = downloader()
+            val diagnosticsLog = downloader.diagnosticsLog
             val items =
                 listOf(
                     HfDownloadItem(url = url("model.onnx"), relativePath = "model.onnx", sizeBytes = null),
                     HfDownloadItem(url = url("config.json"), relativePath = "config.json", sizeBytes = null),
                 )
 
-            val descriptor = downloader(diagnosticsLog).downloadAndImport("good-model", items)
+            val descriptor = downloader.downloadAndImport("good-model", items)
 
             assertEquals("good-model", descriptor.modelId)
             assertTrue(diagnosticsLog.entries().isEmpty())
@@ -128,14 +131,15 @@ class HfDownloaderPartialFailureTest {
             // config.json 404s (permanent, non-retryable - keeps the test fast); the weight file is
             // fine.
             server = RoutedHttpServer(mapOf("model.onnx" to "weights".toByteArray()))
-            val diagnosticsLog = DownloadDiagnosticsLog(File(tmp.newFolder("diag-skip"), "log.json"))
+            val downloader = downloader()
+            val diagnosticsLog = downloader.diagnosticsLog
             val items =
                 listOf(
                     HfDownloadItem(url = url("model.onnx"), relativePath = "model.onnx", sizeBytes = null),
                     HfDownloadItem(url = url("config.json"), relativePath = "config.json", sizeBytes = null),
                 )
 
-            val descriptor = downloader(diagnosticsLog).downloadAndImport("partial-model", items)
+            val descriptor = downloader.downloadAndImport("partial-model", items)
 
             assertEquals("import must proceed when only a companion file failed", "partial-model", descriptor.modelId)
             val target = File(tmp.root, "private/models/partial-model")
@@ -156,7 +160,8 @@ class HfDownloaderPartialFailureTest {
         runBlocking {
             // model.onnx 404s; config.json is fine - but a model with no weights is not usable.
             server = RoutedHttpServer(mapOf("config.json" to "{}".toByteArray()))
-            val diagnosticsLog = DownloadDiagnosticsLog(File(tmp.newFolder("diag-fail"), "log.json"))
+            val downloader = downloader()
+            val diagnosticsLog = downloader.diagnosticsLog
             val items =
                 listOf(
                     HfDownloadItem(url = url("model.onnx"), relativePath = "model.onnx", sizeBytes = null),
@@ -165,13 +170,21 @@ class HfDownloaderPartialFailureTest {
 
             val error =
                 try {
-                    downloader(diagnosticsLog).downloadAndImport("broken-model", items)
+                    downloader.downloadAndImport("broken-model", items)
                     null
                 } catch (e: IOException) {
                     e
                 }
 
             assertTrue("a missing essential weight file must refuse the import", error != null)
+            val recorded = diagnosticsLog.entries().single()
+            assertTrue(recorded.detail.contains("HTTP 404"))
+            val trace = recorded.technicalDetail.orEmpty()
+            assertTrue(trace.contains("HttpStatusException"))
+            assertTrue(trace.contains("HTTP=404"))
+            assertTrue(trace.contains("attempt=1"))
+            assertTrue(trace.contains("actualBytes=0"))
+            assertTrue(error?.cause?.cause is IOException)
             assertTrue(
                 "the failure must name the missing weight file, never a bare/blank message",
                 error!!.message?.contains("model.onnx") == true,

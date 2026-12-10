@@ -71,6 +71,7 @@ android {
 
     defaultConfig {
         applicationId = "com.phonetts"
+        buildConfigField("String", "MEDIAPIPE_AUDIO_VERSION", "\"${libs.versions.mediapipe.tasks.audio.get()}\"")
         minSdk = 24
         targetSdk = 35
         versionCode = autoVersionCode

@@ -1,0 +1,169 @@
+package com.phonetts.app.compare
+
+import com.phonetts.core.audio.buffer.GeneratedAudio
+import com.phonetts.core.store.DurableErrorLog
+import com.phonetts.core.store.FavoritesStore
+import com.phonetts.core.store.InMemoryDurableStore
+import com.phonetts.core.testing.testDescriptor
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TournamentControllerTest {
+    @Test
+    fun allFailuresIncludingAnUntestedByeProduceNoChampion() = runTest {
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 3) {
+            when (it) {
+                "a" -> emptyFlow()
+                "b" -> flowOf(floatArrayOf(Float.NaN))
+                else -> flow { throw IllegalStateException("native failure", IllegalArgumentException("root cause")) }
+            }
+        }
+        run.controller.start()
+        runCurrent()
+
+        assertTrue(run.state.complete)
+        assertTrue(run.state.revealedRanking.isEmpty())
+        assertEquals(run.state.roster.map { it.label }.toSet(), run.state.disqualified.toSet())
+        assertTrue(run.state.status.orEmpty().contains("No champion"))
+        val errors = DurableErrorLog(run.store).entries()
+        assertEquals(3, errors.size)
+        assertTrue(errors.all { it.operationId == run.state.operationId })
+        assertTrue(errors.any { it.detail.orEmpty().contains("root cause") })
+    }
+
+    @Test
+    fun soleSuccessfulVoiceAdvancesWithoutAJudgedWin() = runTest {
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 5) { if (it == "c") validAudio() else flowOf(floatArrayOf()) }
+        run.controller.start()
+        runCurrent()
+
+        assertTrue(run.state.complete)
+        val sole = run.state.revealedRanking.single()
+        assertEquals("c", sole.modelId)
+        assertEquals(0, sole.winsRecorded)
+        assertEquals(4, run.state.disqualified.size)
+        assertTrue(run.state.status.orEmpty().startsWith("Only successful contender"))
+    }
+
+    @Test
+    fun partiallyFailedTournamentRanksOnlyVoicesWithValidAudio() = runTest {
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 5) { if (it in setOf("a", "e")) validAudio() else emptyFlow() }
+        run.controller.start()
+        runCurrent()
+
+        assertTrue(run.state.canPick)
+        run.controller.pickWinner(1)
+        runCurrent()
+
+        assertTrue(run.state.complete)
+        assertEquals(setOf("a", "e"), run.state.revealedRanking.map { it.modelId }.toSet())
+        assertEquals(listOf(1, 0), run.state.revealedRanking.map { it.winsRecorded })
+        assertEquals(3, run.state.disqualified.size)
+    }
+
+    @Test
+    fun newTournamentClearsResultsReleasesAudioAndStartsAgain() = runTest {
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 4) { validAudio() }
+        run.controller.start()
+        runCurrent()
+        repeat(3) {
+            assertTrue(run.state.canPick)
+            run.controller.pickWinner(1)
+            runCurrent()
+        }
+        assertTrue(run.state.complete)
+        assertEquals(listOf(2, 1, 0, 0), run.state.revealedRanking.map { it.winsRecorded })
+        val firstRun = run.state.operationId
+        val oldAudio = run.played.toList()
+
+        run.controller.stop()
+        runCurrent()
+        assertEquals(CompareViewModel.TournamentUiState(roster = run.state.roster), run.state)
+        assertTrue(oldAudio.all { it.count.value == 0 })
+        run.controller.removeEntry(run.state.roster.last().id)
+        run.controller.start()
+        runCurrent()
+
+        assertNotEquals(firstRun, run.state.operationId)
+        assertTrue(run.state.canPick)
+        assertFalse(run.state.complete)
+        assertEquals(3, run.state.roster.size)
+        repeat(2) {
+            run.controller.pickWinner(1)
+            runCurrent()
+        }
+        assertTrue(run.state.complete)
+        assertEquals(3, run.state.revealedRanking.size)
+    }
+
+    @Test
+    fun stoppingCancelsOutstandingGenerationWithoutRecordingAFailure() = runTest {
+        var cancelled = false
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 2) {
+            flow {
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled = true
+                }
+            }
+        }
+        run.controller.start()
+        runCurrent()
+        run.controller.stop()
+        runCurrent()
+
+        assertTrue(cancelled)
+        assertFalse(run.state.running)
+        assertTrue(DurableErrorLog(run.store).entries().isEmpty())
+    }
+
+    private class Fixture(
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher,
+        count: Int,
+        audio: (String) -> Flow<FloatArray>,
+    ) {
+        val store = InMemoryDurableStore()
+        val played = mutableListOf<GeneratedAudio>()
+        var state = CompareViewModel.TournamentUiState()
+            private set
+        val controller = TournamentController(
+            scope = scope,
+            generate = { descriptor, _, _ -> audio(descriptor.modelId) },
+            play = { generated, _ -> played += generated },
+            save = { _, _, _ -> error("unexpected save") },
+            currentText = { "Tournament example." },
+            currentState = { state },
+            update = { state = it(state) },
+            errorLog = DurableErrorLog(store),
+            favorites = FavoritesStore(store),
+            modelLabel = { it },
+            deleteModel = { error("unexpected delete") },
+            random = Random(0),
+            ioDispatcher = ioDispatcher,
+        )
+
+        init {
+            controller.addAllModels(('a' until ('a' + count)).map { testDescriptor(it.toString(), "test") })
+        }
+    }
+
+    private fun validAudio() = flowOf(floatArrayOf(0.25f, -0.25f))
+}
