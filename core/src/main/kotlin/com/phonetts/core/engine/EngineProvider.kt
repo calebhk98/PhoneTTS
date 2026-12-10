@@ -1,5 +1,6 @@
 package com.phonetts.core.engine
 
+import com.phonetts.core.download.builtin.BuiltInModel
 import com.phonetts.core.model.ModelDescriptor
 
 /**
@@ -15,6 +16,9 @@ interface EngineProvider {
     val engineId: String
 
     fun create(context: EngineContext): VoiceEngine
+
+    /** Verified downloads contributed by this module. Imported files still pass through the resolver. */
+    fun downloadableModels(): List<BuiltInModel> = emptyList()
 
     /**
      * Descriptors this provider's engine makes available WITHOUT going through the normal

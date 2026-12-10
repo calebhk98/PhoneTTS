@@ -39,6 +39,6 @@ class DirectoryBundleReader(
 
     companion object {
         const val DEFAULT_MAX_SIDE_FILE_BYTES = 1_000_000L
-        private val WEIGHT_EXTENSIONS = setOf("onnx", "bin", "npz", "pt", "pth", "safetensors")
+        private val WEIGHT_EXTENSIONS = setOf("onnx", "bin", "npz", "pt", "pth", "safetensors", "litertlm")
     }
 }

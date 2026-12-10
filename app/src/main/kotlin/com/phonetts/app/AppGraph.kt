@@ -7,6 +7,7 @@ import com.phonetts.app.hf.HfDownloader
 import com.phonetts.app.hf.HttpUrlConnectionClient
 import com.phonetts.app.runtime.ExecuTorchRuntime
 import com.phonetts.app.runtime.LiteRtRuntime
+import com.phonetts.app.runtime.MediaPipeSpeechRuntime
 import com.phonetts.app.runtime.NativeCosyVoiceRuntime
 import com.phonetts.app.runtime.NativeGgmlTtsRuntime
 import com.phonetts.app.runtime.OnnxRuntime
@@ -91,6 +92,7 @@ class AppGraph(context: Context) {
     val runtimeRegistry =
         RuntimeRegistry().apply {
             register(OnnxRuntime())
+            register(MediaPipeSpeechRuntime(appContext.cacheDir))
             register(NativeCosyVoiceRuntime())
             // Registered UNCONDITIONALLY (never hidden behind a flag): ExecuTorch ships in the APK
             // via its Maven AAR, and the ggml bridge is present too. Both report isAvailable()=false

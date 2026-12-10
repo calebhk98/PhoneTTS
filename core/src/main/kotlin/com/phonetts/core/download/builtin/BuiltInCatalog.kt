@@ -1,5 +1,7 @@
 package com.phonetts.core.download.builtin
 
+import com.phonetts.core.registry.EngineLoader
+
 // The curated set offered as one-tap "recommended" downloads, so a first-run user gets a working
 // model immediately instead of having to search Hugging Face. Only models that are BOTH proven to
 // produce valid audio (docs/MODEL-VERIFICATION.md) AND handled end-to-end by an engine's
@@ -200,5 +202,8 @@ object BuiltInCatalog {
         )
 
     /** Every recommended model, in display order (smallest-first is friendlier, but quality-first here). */
-    val ALL: List<BuiltInModel> = listOf(PIPER_LESSAC, KITTEN_NANO, KOKORO_82M, MELO_EN, COSYVOICE3_05B)
+    val ALL: List<BuiltInModel> by lazy {
+        listOf(PIPER_LESSAC, KITTEN_NANO, KOKORO_82M, MELO_EN, COSYVOICE3_05B) +
+            EngineLoader.discoverProviders().flatMap { it.downloadableModels() }
+    }
 }

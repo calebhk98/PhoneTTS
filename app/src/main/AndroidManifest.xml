@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- These libraries have no application components. MediaPipeSpeechRuntime guards their
+         Android 9 minimum before loading JNI or opening a speech task. -->
+    <uses-sdk tools:overrideLibrary="com.google.mediapipe.tasks.audio,com.google.mediapipe.tasks.core" />
+
     <!-- Speech is fully offline; INTERNET is used ONLY for the explicit, user-initiated model
          browse/download flow (Hugging Face). No network is touched during synthesis. -->
     <uses-permission android:name="android.permission.INTERNET" />

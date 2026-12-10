@@ -1,17 +1,35 @@
 package com.phonetts.engines.pockettts
 
-import com.phonetts.core.engine.EngineContext
-import com.phonetts.core.engine.EngineProvider
-import com.phonetts.core.engine.VoiceEngine
+import com.phonetts.core.engine.Voice
+import com.phonetts.engines.common.PackagedSpeechProvider
+import com.phonetts.engines.common.PackagedSpeechSpec
+import com.phonetts.engines.common.PackagedSpeechVariant
+import com.phonetts.engines.common.SpeechFilePin
 
-/**
- * Discovery seam for Pocket TTS (spec §5.4). Registered via
- * `META-INF/services/com.phonetts.core.engine.EngineProvider` in this module's resources so
- * [com.phonetts.core.registry.EngineLoader] finds it on the classpath with no shared code
- * naming this engine. Requires the public no-arg constructor `ServiceLoader` needs.
- */
-class PocketTtsEngineProvider : EngineProvider {
-    override val engineId: String = PocketTtsEngine.ENGINE_ID
+class PocketTtsEngineProvider : PackagedSpeechProvider(model)
 
-    override fun create(context: EngineContext): VoiceEngine = PocketTtsEngine(context)
-}
+private val model =
+    PackagedSpeechSpec(
+        id = "pockettts",
+        name = "Pocket TTS",
+        sampleRate = 24_000,
+        voices =
+            listOf("alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma")
+                .map { Voice(it, it, "en-US") },
+        variants =
+            listOf(
+                PackagedSpeechVariant(
+                    name = "English INT8",
+                    sizeBytes = 162_766_856,
+                    headerSha256 = "1d6b6841f6ca3a9ca174d4b8d33ed6395cc2f55f69b8fd25485aa9cd53bb312f",
+                    peakRamMebibytes = 730,
+                    download =
+                        SpeechFilePin(
+                            repoId = "litert-community/pocket-tts",
+                            revision = "00c866f2397788f514ab6bbcb931be22afc3b58f",
+                            filename = "pocket_tts_en_int8.litertlm",
+                            sha256 = "465e0083cd61188772aed76160b07af0dcf59057497d7659f43f3f2b13a174a1",
+                        ),
+                ),
+            ),
+    )

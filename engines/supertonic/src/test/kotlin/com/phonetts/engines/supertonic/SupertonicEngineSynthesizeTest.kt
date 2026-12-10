@@ -1,5 +1,6 @@
 package com.phonetts.engines.supertonic
 
+import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.runtime.Tensor
 import com.phonetts.core.testing.FakeSession
 import com.phonetts.engines.common.testing.engineContext
@@ -11,16 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/**
- * The four-graph orchestration (see [SupertonicEngine] KDoc): NOT a claim that this matches a real
- * ONNX graph byte-for-byte (nothing here was run against real weights), but a proof of the WIRING
- * this engine is responsible for - the right session gets the right named tensors, speed routes to
- * the duration predictor's output (never a resample of the vocoder's own output), the
- * flow-matching loop runs a fixed number of steps feeding its own output back in, and the vocoder's
- * output gets trimmed to the predicted duration. Every output is read positionally (this engine's
- * own [outputKey] below stands in for whatever real name the graph reports - see the class KDoc's
- * "OUTPUT TENSOR NAMES" note for why that is an explicit, documented assumption).
- */
+/** Verifies tensor routing, iteration counts, native speed, and PCM length with small test inputs. */
 class SupertonicEngineSynthesizeTest {
     private val outputKey = "output"
 
@@ -135,6 +127,27 @@ class SupertonicEngineSynthesizeTest {
                 assertEquals(step.toFloat(), call.getValue(SupertonicEngine.CURRENT_STEP_KEY).asFloats().single())
                 assertEquals(8f, call.getValue(SupertonicEngine.TOTAL_STEP_KEY).asFloats().single())
             }
+        }
+
+    @Test
+    fun `descriptor steps control the number of native denoising passes`() =
+        runTest {
+            val vectorCalls = mutableListOf<Map<String, Tensor>>()
+            val engine =
+                buildLoadedEngine(
+                    dpSessionReturning(0.5f),
+                    textEncSessionReturning(),
+                    vectorEstSession(vectorCalls),
+                    vocoderSession(FloatArray(30_000)),
+                )
+            val descriptor = engine.inspect(validBundle())!!.descriptor
+            val steps = descriptor.parameters.single { it.id == "steps" }
+            engine.load(descriptor)
+
+            engine.synthesize("Hi.", "F1", SynthesisParams(mapOf(steps.id to 12f))).toList()
+
+            assertEquals(12, vectorCalls.size)
+            assertTrue(vectorCalls.all { it.getValue(SupertonicEngine.TOTAL_STEP_KEY).asFloats().single() == 12f })
         }
 
     @Test

@@ -1,5 +1,6 @@
 package com.phonetts.integration
 
+import com.phonetts.core.download.builtin.BuiltInCatalog
 import com.phonetts.core.engine.EngineContext
 import com.phonetts.core.registry.EngineLoader
 import com.phonetts.core.registry.EngineRegistry
@@ -34,6 +35,15 @@ class AllEnginesDiscoveryTest {
         val ids = providers.map { it.engineId }
         assertEquals(ids.size, ids.toSet().size, "engine ids must be unique: $ids")
         assertTrue(ids.none { it.isBlank() }, "engine ids must be non-blank: $ids")
+    }
+
+    @Test
+    fun includesPinnedDownloadsFromDiscoveredProviders() {
+        val downloads = EngineLoader.discoverProviders().flatMap { it.downloadableModels() }
+        assertTrue(BuiltInCatalog.ALL.containsAll(downloads))
+        assertTrue(downloads.all { model -> model.files.all { it.sha256?.length == 64 && it.sizeBytes != null } })
+        val ids = BuiltInCatalog.ALL.map { it.id }
+        assertEquals(ids.toSet().size, ids.size)
     }
 
     @Test
