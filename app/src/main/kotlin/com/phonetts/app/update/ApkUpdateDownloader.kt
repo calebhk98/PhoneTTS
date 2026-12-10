@@ -1,5 +1,8 @@
 package com.phonetts.app.update
 
+import com.phonetts.app.diagnostics.recordFailure
+import com.phonetts.core.diagnostics.FailureContext
+import com.phonetts.core.store.DurableErrorLog
 import com.phonetts.core.download.Sha256Verifier
 import com.phonetts.core.update.ApkDownloadState
 import com.phonetts.core.update.ApkIntegrity
@@ -37,6 +40,7 @@ import kotlin.coroutines.coroutineContext
  */
 class ApkUpdateDownloader(
     cacheDir: File,
+    private val errorLog: DurableErrorLog,
     private val userAgent: Map<String, String> = UpdateHttp.USER_AGENT,
     private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
 ) {
@@ -54,14 +58,17 @@ class ApkUpdateDownloader(
         onState: (ApkDownloadState) -> Unit,
     ): ApkDownloadState =
         withContext(Dispatchers.IO) {
-            val url = status.apkDownloadUrl ?: return@withContext fail("This release has no downloadable APK", onState)
-            val target = File(updatesDir, fileNameFor(status))
-            runCatching { fetchAndVerify(url, target, status, onState) }
+            runCatching {
+                val url = checkNotNull(status.apkDownloadUrl) { "This release has no downloadable APK" }
+                val target = File(updatesDir, fileNameFor(status))
+                fetchAndVerify(url, target, status, onState)
+            }
                 .getOrElse { error ->
                     // Whether this was a failure or a cancellation, leave no half-written file behind
                     // (an abandoned 85 MB APK in the cache helps nobody).
                     discardPartials()
                     coroutineContext.ensureActive() // a cancellation is not a failure to report
+                    errorLog.recordFailure("app update", error, FailureContext.DOWNLOADING)
                     fail(reasonFor(error), onState)
                 }
         }

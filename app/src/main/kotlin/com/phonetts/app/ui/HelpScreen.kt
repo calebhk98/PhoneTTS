@@ -136,35 +136,29 @@ fun HelpScreen(
 // already newest-first (DurableErrorLog's contract), so a crash - always the freshest possible entry -
 // is the first line the user sees.
 //
-// [localEntries] mirrors [entries] but is re-seeded only when the CALLER's list actually changes
-// (`remember(entries)`); this lets "Clear log" hide the list immediately even though MainActivity
-// currently reads the durable store directly at composition time rather than from a recomposing
-// state, so it would otherwise take an unrelated recomposition to reflect the clear.
 @Composable
 private fun ErrorLogSection(
     entries: List<String>,
     onClear: () -> Unit,
 ) {
     var showLog by remember { mutableStateOf(false) }
-    var localEntries by remember(entries) { mutableStateOf(entries) }
     Section("Error log") {
-        if (localEntries.isEmpty()) {
+        if (entries.isEmpty()) {
             Body(
                 "No errors recorded yet, including app crashes. If a model fails to load/run, or the " +
                     "app crashes, the reason shows up here.",
             )
             return@Section
         }
-        Body("Recorded reasons the app crashed or a model failed to load/run - copy these when reporting a problem.")
-        OutlinedButton(onClick = { showLog = true }) { Text("View error log (${localEntries.size})") }
+        Body("Copy these details when reporting a crash or a problem with speech, playback, or downloads.")
+        OutlinedButton(onClick = { showLog = true }) { Text("View error log (${entries.size})") }
     }
     if (showLog) {
         ErrorLogDialog(
-            entries = localEntries,
+            entries = entries,
             onDismiss = { showLog = false },
             onClear = {
                 onClear()
-                localEntries = emptyList()
                 showLog = false
             },
         )

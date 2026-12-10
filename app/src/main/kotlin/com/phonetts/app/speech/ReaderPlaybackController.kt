@@ -1,12 +1,13 @@
 package com.phonetts.app.speech
 
+import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.playback.GenerationNotifier
 import com.phonetts.core.audio.AudioSink
 import com.phonetts.core.audio.buffer.ChunkSpill
 import com.phonetts.core.audio.buffer.GeneratedAudio
+import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.diagnostics.FailureContext
-import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.metrics.GenerationStats
 import com.phonetts.core.metrics.ListeningTimeEstimator
@@ -22,7 +23,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -315,7 +318,8 @@ class ReaderPlaybackController(
         val totalWords = WordCounter.count(effectiveText)
         notifier.start(totalSentencesHint)
         val flow =
-            engine.synthesize(effectiveText, voiceId, params)
+            flow { emitAll(engine.synthesize(effectiveText, voiceId, params)) }
+                .requireSpeechPcm()
                 .trackGeneration(descriptor.sampleRate, totalWords = totalWords, totalChunks = totalSentencesHint)
                 .onEach { (_, stats) ->
                     notifier.update(stats)
@@ -341,7 +345,7 @@ class ReaderPlaybackController(
     // original bug) - min(sentencesReady, currentSentence) is exactly that: currentSentence only
     // ever advances via the consumer actually delivering a chunk to the sink.
     @Suppress("LongParameterList")
-    private fun recordFailure(
+    private suspend fun recordFailure(
         attempt: Attempt,
         descriptor: ModelDescriptor,
         voiceId: String,
@@ -351,6 +355,9 @@ class ReaderPlaybackController(
         error: Throwable,
     ) {
         notifier.clear()
+        val status = graph.durableErrorLog.persistFailure(
+            "reader", error, FailureContext.GENERATING, "${descriptor.displayName} (${descriptor.modelId}), voice=$voiceId",
+        )
         val s = attempt.session.state.value
         val heard = minOf(s.sentencesReady, s.currentSentence)
         val resumeIndex = startSentenceIndex + heard
@@ -358,7 +365,7 @@ class ReaderPlaybackController(
         graph.documentMemory.record(DocumentPosition(documentId, descriptor.engineId, voiceId, speed, resumeIndex, descriptor.modelId))
         mutableState.update {
             it.copy(
-                status = FailureExplainer.explain(error, FailureContext.GENERATING),
+                status = status,
                 resumeSentenceIndex = resumeIndex.takeIf { idx -> idx > 0 },
             )
         }

@@ -1,5 +1,7 @@
 package com.phonetts.core.download.hf
 
+import com.phonetts.core.store.DurableErrorLog
+import com.phonetts.core.store.InMemoryDurableStore
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -14,13 +16,13 @@ class DownloadDiagnosticsLogTest {
 
     @Test
     fun startsEmptyWhenNoFileExistsYet() {
-        val log = DownloadDiagnosticsLog(tempLogFile())
+        val log = DownloadDiagnosticsLog(DurableErrorLog(InMemoryDurableStore()))
         assertTrue(log.entries().isEmpty())
     }
 
     @Test
     fun recordsAndPersistsEntriesNewestFirst() {
-        val log = DownloadDiagnosticsLog(tempLogFile())
+        val log = DownloadDiagnosticsLog(DurableErrorLog(InMemoryDurableStore()))
         log.record(
             DiagnosticsEntry(atMs = 1L, modelId = "owner/first", kind = DiagnosticsKind.FAILURE, detail = "boom"),
         )
@@ -41,8 +43,8 @@ class DownloadDiagnosticsLogTest {
 
     @Test
     fun survivesACleanReloadFromANewInstance() {
-        val file = tempLogFile()
-        DownloadDiagnosticsLog(file).record(
+        val store = InMemoryDurableStore()
+        DownloadDiagnosticsLog(DurableErrorLog(store)).record(
             DiagnosticsEntry(
                 atMs = 5L,
                 modelId = "owner/repo",
@@ -51,14 +53,31 @@ class DownloadDiagnosticsLogTest {
             ),
         )
 
-        val reloaded = DownloadDiagnosticsLog(file).entries()
+        val reloaded = DownloadDiagnosticsLog(DurableErrorLog(store)).entries()
         assertEquals(1, reloaded.size)
         assertEquals("connection abort", reloaded.single().detail)
     }
 
     @Test
+    fun migratesLegacyFileAndLeavesOtherErrorsIntactWhenCleared() {
+        val file = tempLogFile()
+        val store = DurableErrorLog(InMemoryDurableStore())
+        val log = DownloadDiagnosticsLog(store)
+        file.writeText("""[{"atMs":1,"modelId":"repo","kind":"FAILURE","detail":"HTTP 404"}]""")
+        store.record(2L, "reader", "generation failed")
+
+        log.migrateFrom(file)
+
+        assertTrue(!file.exists())
+        assertEquals("HTTP 404", log.entries().single().detail)
+        assertEquals(listOf("reader", "download"), store.entries().map { it.source })
+        log.clear()
+        assertEquals("reader", store.entries().single().source)
+    }
+
+    @Test
     fun clearRemovesEveryEntry() {
-        val log = DownloadDiagnosticsLog(tempLogFile())
+        val log = DownloadDiagnosticsLog(DurableErrorLog(InMemoryDurableStore()))
         log.record(DiagnosticsEntry(atMs = 1L, modelId = "owner/repo", kind = DiagnosticsKind.FAILURE, detail = "x"))
 
         log.clear()
@@ -68,7 +87,7 @@ class DownloadDiagnosticsLogTest {
 
     @Test
     fun boundsEntryCountSoTheLogCannotGrowUnbounded() {
-        val log = DownloadDiagnosticsLog(tempLogFile())
+        val log = DownloadDiagnosticsLog(DurableErrorLog(InMemoryDurableStore()))
         repeat(150) { i ->
             val entry =
                 DiagnosticsEntry(atMs = i.toLong(), modelId = "repo$i", kind = DiagnosticsKind.FAILURE, detail = "x")

@@ -112,6 +112,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.phonetts.app.Screen
 import com.phonetts.app.ui.nav.ScreenHeader
 import com.phonetts.app.ui.pickers.UnifiedVoicePicker
+import com.phonetts.app.ui.pickers.VoicePickerSheet
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
@@ -139,6 +140,7 @@ fun TtsScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
+    var showVoicePicker by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     val readerSentences = remember(state.text) { TextChunker.intoSentences(state.text) }
 
@@ -175,7 +177,12 @@ fun TtsScreen(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wideAndShort = maxWidth >= 480.dp && maxHeight < 400.dp
             val voiceRow: @Composable () -> Unit = {
-                ReaderVoiceRow(state, viewModel, onBrowse = { onNavigate(Screen.BROWSE) }) { panel = ReaderPanel.VOICE }
+                ReaderVoiceRow(
+                    state,
+                    onBrowse = { onNavigate(Screen.BROWSE) },
+                    onChooseVoice = { showVoicePicker = true },
+                    onAdjust = { panel = ReaderPanel.VOICE },
+                )
             }
             val header: @Composable () -> Unit = {
                 ScreenHeader("PhoneTTS") {
@@ -225,6 +232,12 @@ fun TtsScreen(
         }
     }
 
+    // The keyboard hides the reader controls. Keep the picker outside those controls so
+    // opening the IME for a search cannot remove the dialog from composition.
+    if (showVoicePicker) {
+        ReaderVoicePicker(state, viewModel, onDismiss = { showVoicePicker = false })
+    }
+
     val openPanel = panel
     if (openPanel != null) {
         ModalBottomSheet(
@@ -265,8 +278,8 @@ fun TtsScreen(
 @Composable
 private fun ReaderVoiceRow(
     state: TtsViewModel.UiState,
-    viewModel: TtsViewModel,
     onBrowse: () -> Unit,
+    onChooseVoice: () -> Unit,
     onAdjust: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -276,24 +289,11 @@ private fun ReaderVoiceRow(
                     Text("Browse voices")
                 }
             } else {
-                val voiceModels = remember(state.models, state.selected?.modelId, state.blendedVoices) {
-                    if (state.blendedVoices.isEmpty()) {
-                        state.models
-                    } else {
-                        state.models.map { model ->
-                            if (model.modelId == state.selected?.modelId) model.copy(voices = state.voices) else model
-                        }
-                    }
-                }
                 UnifiedVoicePicker(
-                    models = voiceModels,
-                    selectedModelId = state.selected?.modelId,
-                    selectedVoiceId = state.voiceId,
-                    favoritePairs = state.favoriteVoiceOptions.map { it.modelId to it.voiceId }.toSet(),
-                    onPick = viewModel::selectFavoriteVoice,
-                    onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
+                    selectedModel = state.selected,
+                    selectedVoice = state.voices.firstOrNull { it.id == state.voiceId },
+                    onOpen = onChooseVoice,
                     modifier = Modifier.weight(1f),
-                    currentVoice = state.voices.firstOrNull { it.id == state.voiceId },
                 )
                 val speed = formatSpeed(state.params.speed)
                 TextButton(
@@ -304,6 +304,32 @@ private fun ReaderVoiceRow(
             }
         }
     }
+}
+
+@Composable
+private fun ReaderVoicePicker(
+    state: TtsViewModel.UiState,
+    viewModel: TtsViewModel,
+    onDismiss: () -> Unit,
+) {
+    val voiceModels = remember(state.models, state.selected?.modelId, state.blendedVoices) {
+        if (state.blendedVoices.isEmpty()) {
+            state.models
+        } else {
+            state.models.map { model ->
+                if (model.modelId == state.selected?.modelId) model.copy(voices = state.voices) else model
+            }
+        }
+    }
+    VoicePickerSheet(
+        models = voiceModels,
+        selectedModelId = state.selected?.modelId,
+        selectedVoiceId = state.voiceId,
+        favoritePairs = state.favoriteVoiceOptions.map { it.modelId to it.voiceId }.toSet(),
+        onPick = viewModel::selectFavoriteVoice,
+        onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package com.phonetts.app.hf
 
+import com.phonetts.core.download.DownloadStorageCap
 import com.phonetts.core.download.Sha256Verifier
 import com.phonetts.core.download.hf.HfDownloadItem
 import com.phonetts.core.engine.EngineMatch
@@ -124,9 +125,10 @@ class HfDownloaderSha256Test {
             val items =
                 listOf(HfDownloadItem(url = url(), relativePath = "model.bin", sizeBytes = null, expectedSha256 = wrongHash))
 
+            val downloader = downloader()
             val error =
                 try {
-                    downloader().downloadAndImport("bad-model", items)
+                    downloader.downloadAndImport("bad-model", items)
                     null
                 } catch (e: IOException) {
                     e
@@ -135,7 +137,31 @@ class HfDownloaderSha256Test {
             assertTrue("a hash mismatch must throw, not silently import", error != null)
             val target = File(tmp.root, "private/models/bad-model/model.bin")
             assertFalse("the corrupted/mismatched file must be deleted, not left on disk", target.exists())
+            val diagnostic = downloader.errorLog.entries().single().formatted()
+            assertTrue(diagnostic.contains("HTTP=200"))
+            assertTrue(diagnostic.contains("expectedBytes=${fileBytes.size} actualBytes=${fileBytes.size}"))
+            assertTrue(diagnostic.contains("checksum=mismatch"))
+            assertTrue(diagnostic.contains("expectedSHA256=$wrongHash actualSHA256=$realHash"))
         }
+
+    @Test
+    fun `a resumed file only needs room for the remaining bytes`() = runBlocking {
+        val dir = tmp.newFolder("resume")
+        val target = File(dir, "models/resumed/model.bin")
+        requireNotNull(target.parentFile).mkdirs()
+        val offset = 20
+        target.writeBytes(fileBytes.copyOf(offset))
+        val downloader = HfDownloader(dir, claimingImporter(), freeBytes = {
+            DownloadStorageCap.DEFAULT_MARGIN_BYTES + fileBytes.size - target.length()
+        })
+        val item = HfDownloadItem(url(), "model.bin", fileBytes.size.toLong(), realHash)
+
+        val descriptor = downloader.downloadAndImport("resumed", listOf(item))
+
+        assertEquals("resumed", descriptor.modelId)
+        assertEquals(offset, server.resumeOffset)
+        assertTrue(target.readBytes().contentEquals(fileBytes))
+    }
 
     @Test
     fun `a null expected hash is tolerated - the download proceeds without pretending to verify`() =
@@ -152,12 +178,13 @@ class HfDownloaderSha256Test {
 
 /**
  * The smallest possible HTTP/1.1 server that can stand in for a Hugging Face file download in a
- * test: accepts one connection at a time, ignores the request entirely, and always answers with a
- * fixed 200 body. Deliberately built on a bare [ServerSocket] (`java.net`, always present) rather
+ * test: serves a fixed byte array with support for ranges. Deliberately built on a bare [ServerSocket] (`java.net`, always present) rather
  * than `com.sun.net.httpserver.HttpServer` (the `jdk.httpserver` module, not resolvable from this
  * module's unit-test compile classpath).
  */
 private class TinyHttpServer(private val bodyBytes: ByteArray) : AutoCloseable {
+    @Volatile var resumeOffset = 0
+        private set
     private val serverSocket = ServerSocket(0)
     private val thread =
         Thread {
@@ -175,17 +202,25 @@ private class TinyHttpServer(private val bodyBytes: ByteArray) : AutoCloseable {
     private fun acceptOrNull(): java.net.Socket? = try { serverSocket.accept() } catch (e: IOException) { null }
 
     private fun respond(socket: java.net.Socket) {
-        socket.getInputStream().bufferedReader().let { reader ->
-            // Drain the request line + headers up to the blank line; content doesn't matter here.
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (line.isEmpty()) break
+        val reader = socket.getInputStream().bufferedReader()
+        resumeOffset = 0
+        while (true) {
+            val line = reader.readLine()?.takeIf { it.isNotEmpty() } ?: break
+            if (line.startsWith("Range: bytes=", ignoreCase = true)) {
+                resumeOffset = line.substringAfter('=').substringBefore('-').toInt()
             }
         }
+        val body = bodyBytes.copyOfRange(resumeOffset, bodyBytes.size)
+        val status = if (resumeOffset > 0) "206 Partial Content" else "200 OK"
+        val range = if (resumeOffset > 0) {
+            "Content-Range: bytes $resumeOffset-${bodyBytes.lastIndex}/${bodyBytes.size}\r\n"
+        } else {
+            ""
+        }
         socket.getOutputStream().use { out ->
-            val header = "HTTP/1.1 200 OK\r\nContent-Length: ${bodyBytes.size}\r\nConnection: close\r\n\r\n"
+            val header = "HTTP/1.1 $status\r\n${range}Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
             out.write(header.toByteArray(Charsets.US_ASCII))
-            out.write(bodyBytes)
+            out.write(body)
             out.flush()
         }
     }

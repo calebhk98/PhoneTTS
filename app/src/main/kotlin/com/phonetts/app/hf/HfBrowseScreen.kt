@@ -62,7 +62,9 @@ import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
+import com.phonetts.core.store.ErrorLogEntry
 import com.phonetts.core.download.hf.DiagnosticsEntry
+import com.phonetts.core.download.hf.DownloadDiagnosticsLog
 import com.phonetts.core.download.hf.DiagnosticsKind
 import com.phonetts.core.download.hf.HfDownloadProgress
 import com.phonetts.core.download.hf.HfEndpoints
@@ -127,6 +129,9 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
     val state by viewModel.state.collectAsState()
     val catalogRevision by viewModel.modelCatalogRevision.collectAsState()
     val focusManager = LocalFocusManager.current
+    val log by viewModel.errors.collectAsState()
+    val errors = remember(log) { log.filter { it.source == HfBrowseViewModel.DURABLE_ERROR_SOURCE } }
+    val diagnostics = remember(log) { DownloadDiagnosticsLog.fromErrors(log) }
     val uriHandler = LocalUriHandler.current
     var showErrorLog by remember { mutableStateOf(false) }
     var showDiagnosticsLog by remember { mutableStateOf(false) }
@@ -252,11 +257,11 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
-                if (state.errorLog.isNotEmpty()) {
-                    TextButton(onClick = { showErrorLog = true }) { Text("Errors (${state.errorLog.size})") }
+                if (errors.isNotEmpty()) {
+                    TextButton(onClick = { showErrorLog = true }) { Text("Errors (${errors.size})") }
                 }
-                if (state.diagnostics.isNotEmpty()) {
-                    TextButton(onClick = { showDiagnosticsLog = true }) { Text("Download log (${state.diagnostics.size})") }
+                if (diagnostics.isNotEmpty()) {
+                    TextButton(onClick = { showDiagnosticsLog = true }) { Text("Download log (${diagnostics.size})") }
                 }
                 if (state.failedDownloadIds.isNotEmpty()) {
                     TextButton(onClick = viewModel::resumeFailedDownloads) {
@@ -434,12 +439,12 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
     }
 
     if (showErrorLog) {
-        ErrorLogDialog(errors = state.errorLog, onDismiss = { showErrorLog = false })
+        ErrorLogDialog(errors = errors, onDismiss = { showErrorLog = false })
     }
 
     if (showDiagnosticsLog) {
         DiagnosticsLogDialog(
-            entries = state.diagnostics,
+            entries = diagnostics,
             onClear = viewModel::clearDiagnostics,
             onDismiss = { showDiagnosticsLog = false },
         )
@@ -908,7 +913,7 @@ private fun mTextToParams(text: String): Long? =
  * button so the user can paste a full report rather than only screenshotting a toast. */
 @Composable
 private fun ErrorLogDialog(
-    errors: List<HfBrowseError>,
+    errors: List<ErrorLogEntry>,
     onDismiss: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -937,14 +942,11 @@ private fun ErrorLogDialog(
 }
 
 private fun formatErrorLine(
-    error: HfBrowseError,
+    error: ErrorLogEntry,
     formatter: DateFormat,
 ): String {
     val time = formatter.format(Date(error.atMs))
-    val prefix = error.modelId?.let { "$it - " } ?: ""
-    // Repeat-collapsed entries (issue #103) show "(xN)" so the reader sees how often it recurred.
-    val repeat = if (error.count > 1) " (x${error.count})" else ""
-    return "[$time] $prefix${error.message}$repeat"
+    return "[$time] ${error.formatted()}"
 }
 
 /** Persistent (survives an app restart - see [DownloadDiagnosticsLog]) record of Browse download
@@ -1000,7 +1002,7 @@ private fun formatDiagnosticsLine(
 ): String {
     val time = formatter.format(Date(entry.atMs))
     val kind = if (entry.kind == DiagnosticsKind.FAILURE) "FAILED" else "downloaded, $NO_ENGINE_YET_LABEL"
-    return "[$time] ${entry.modelId} - $kind: ${entry.detail}"
+    return "[$time] ${entry.modelId} - $kind: ${entry.detail}" + entry.technicalDetail?.let { "\n$it" }.orEmpty()
 }
 
 @Composable

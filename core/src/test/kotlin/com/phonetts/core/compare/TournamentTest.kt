@@ -174,6 +174,35 @@ class TournamentTest {
     }
 
     @Test
+    fun bothFailedContendersLeaveNeitherARankNorAChampion() {
+        val tournament = Tournament(contenders("a", "b", "c", "d"))
+
+        tournament.disqualifyPairing(setOf("a", "b"))
+        tournament.disqualifyPairing(setOf("c", "d"))
+
+        assertTrue(tournament.isComplete())
+        assertNull(tournament.finalist())
+        assertEquals(emptyList(), tournament.ranking())
+        assertEquals(contenders("a", "b", "c", "d"), tournament.disqualified())
+    }
+
+    @Test
+    fun disqualificationAdvancesWithoutAJudgedWin() {
+        val tournament = Tournament(contenders("a", "b", "c", "d", "e"))
+
+        tournament.disqualifyPairing(setOf("a", "b"))
+        tournament.disqualifyPairing(setOf("d"))
+        assertEquals(Pairing(2, contender("c"), contender("e")), tournament.nextPairing())
+        tournament.recordWinner("e")
+
+        assertEquals(
+            listOf(RankedEntry(contender("e"), 1, 1), RankedEntry(contender("c"), 2, 0)),
+            tournament.ranking(),
+        )
+        assertEquals(contenders("a", "b", "d"), tournament.disqualified())
+    }
+
+    @Test
     fun pairingOrderIsFullyDeterminedBySeedOrderNotByAnyHiddenRandomness() {
         val runOnce = { winner: String ->
             val t = Tournament(contenders("x", "y", "z", "w"))

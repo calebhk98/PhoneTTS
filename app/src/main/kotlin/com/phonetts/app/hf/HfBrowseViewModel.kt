@@ -41,7 +41,7 @@ import com.phonetts.core.download.hf.QuantizationVariant
 import com.phonetts.core.download.hf.needsEagerSizeFetch
 import com.phonetts.core.metrics.BenchmarkHistory
 import com.phonetts.core.registry.ModelCatalog
-import com.phonetts.core.store.DurableErrorLog
+import com.phonetts.core.store.ErrorLogEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,8 +59,7 @@ import kotlinx.coroutines.withContext
  * Drives the HF browse screen: live search of text-to-speech models, sort/filter over the results
  * (issue #6), download → import of a chosen repo with **multiple downloads running at once**
  * (issue #2), on-demand size lookups (issue #7), and a retained/copyable error log (issue #3) that
- * also mirrors into a durable, cross-restart store (issue #88, see [durableErrorLog]). All model
- * detection is delegated to the core resolver via [HfDownloader]; this class holds UI state only and
+ * is backed by the app-wide durable log. All model detection is delegated to the core resolver via [HfDownloader]; this class holds UI state only and
  * names no model family.
  */
 class HfBrowseViewModel(
@@ -80,19 +79,6 @@ class HfBrowseViewModel(
     // this file's ownership) passes a real DownloadNotifier(context) to turn it on. See
     // DownloadNotifier's kdoc.
     private val notifier: DownloadNotifier? = null,
-    // Issue #88: the session error log below (`HfBrowseUiState.errorLog`) is in-memory only and dies
-    // with the process - a user who hits a search/size/download error, backgrounds the app, and comes
-    // back has nothing left to copy. [logError] mirrors every entry into this durable, bounded sink
-    // too (see [DurableErrorLog], already the shared home [MainActivity]'s Help screen reads for
-    // crash rows) so the same error survives a restart. Null by default, exactly like [notifier]
-    // above - this class (and any test constructing it directly) needs no real Android storage; the
-    // caller wiring up the real dependency (AppGraph/MainActivity, outside this file's ownership)
-    // passes `graph.durableErrorLog` to turn it on.
-    // WIRED: VoicesHubScreen's BrowseTabContent passes `durableErrorLog = graph.durableErrorLog`.
-    // Stated as a fact rather than a to-do on purpose - a comment saying "still needs wiring" that
-    // outlives the wiring is how this repo ended up with several features that were built, tested,
-    // and never actually connected.
-    private val durableErrorLog: DurableErrorLog? = null,
     // The transport used ONLY to fetch upstream rhasspy/piper-voices' `voices.json` (issue: don't
     // check in a static Piper voice snapshot - see PiperVoicesIndex). Defaults to the same real
     // HTTP client [catalog] itself is built on elsewhere in the graph, so the caller wiring this up
@@ -124,6 +110,7 @@ class HfBrowseViewModel(
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(HfBrowseUiState())
     val state: StateFlow<HfBrowseUiState> = mutableState.asStateFlow()
+    val errors = downloader.errorLog.changes
 
     /** This device's TOTAL RAM in bytes, read once (it never changes for the life of the process) -
      * the one figure [com.phonetts.core.model.DeviceRamFit] checks to decide whether a browsed
@@ -190,7 +177,9 @@ class HfBrowseViewModel(
 
     private fun isRecommendedAvailable(model: BuiltInModel): Boolean {
         val runtimeId = model.requiresRuntimeId ?: return true
-        return runCatching { isRuntimeAvailable(runtimeId) }.getOrDefault(false)
+        return runCatching { isRuntimeAvailable(runtimeId) }
+            .onFailure { error -> viewModelScope.launch { logError(model.id, error) } }
+            .getOrDefault(false)
     }
 
     // Populate the list immediately so the screen isn't just the handful of recommended models until
@@ -201,7 +190,7 @@ class HfBrowseViewModel(
     // the whole screen down before it has rendered anything at all.
     init {
         runCatching { search() }
-        runCatching { loadDiagnostics() }
+
     }
 
     /** True for downloaded files whether or not a registered engine has claimed the bundle. */
@@ -411,8 +400,7 @@ class HfBrowseViewModel(
         if (sizeNeeded || advancedNeeded) ensureSizesLoaded(models)
     }
 
-    /** Clears the current inline error banner (issue #2). The full session log in [HfBrowseError]
-     * is untouched - dismissing only hides the one-line banner, it doesn't forget the error. */
+    /** Dismisses the inline banner. Retained errors are available in the log. */
     fun dismissError() = mutableState.update { it.copy(error = null) }
 
     /**
@@ -434,38 +422,23 @@ class HfBrowseViewModel(
         beginTracking(model.id)
         downloadJobs[model.id] =
             viewModelScope.launch {
-                // [sizedBuiltInItems] moved inside this runCatching (not just the network call) so
-                // ANY failure merging real tree sizes onto the curated file list - not only a network
-                // one - takes the same best-effort fallback below, consistent with this function's
-                // own "a failed size lookup must not block a known-good curated download" contract.
-                runCatching {
-                    val files = withContext(Dispatchers.IO) { catalog.listFiles(model.repoId, model.revision) }
-                    sizedBuiltInItems(model, files)
-                }
-                    .onSuccess { items -> runDownload(model.id, items, model.displayName) }
-                    .onFailure { e ->
-                        if (e is CancellationException) throw e
-                        // A failed size lookup is best-effort, not fatal - a known-good curated
-                        // download must not be blocked by it. Falls back to the old size-less items
-                        // (indeterminate bar, exactly this bug's pre-fix behavior) rather than losing
-                        // the download entirely.
-                        runDownload(model.id, model.downloadItems(), model.displayName)
-                    }
+                val items = runCatching { builtInItems(model) }
+                    .onFailure { failDownload(model.id, model.displayName, it) }
+                    .getOrNull() ?: return@launch
+                runDownload(model.id, items, model.displayName)
             }
     }
 
-    // Zips model.downloadItems() (the URLs/relative paths - unchanged) against model.files (the
-    // repo paths that name each file's real tree size) - both lists are the exact same size/order
-    // since downloadItems() maps 1:1 over files, so no repo-path matching by string is needed beyond
-    // this simple positional pairing.
-    private fun sizedBuiltInItems(
-        model: BuiltInModel,
-        files: List<HfTreeEntry>,
-    ): List<HfDownloadItem> {
-        val sizesByRepoPath = files.filter { it.isFile }.associate { it.path to it.size }
-        return model.downloadItems().zip(model.files) { item, file ->
-            item.copy(sizeBytes = sizesByRepoPath[file.repoPath])
-        }
+    private suspend fun builtInItems(model: BuiltInModel): List<HfDownloadItem> {
+        val pinned = model.downloadItems()
+        if (pinned.all { it.sizeBytes != null }) return pinned
+        return runCatching {
+            val files = withContext(Dispatchers.IO) { catalog.listFiles(model.repoId, model.revision) }
+            val sizesByRepoPath = files.filter { it.isFile }.associate { it.path to it.size }
+            pinned.zip(model.files) { item, file ->
+                item.copy(sizeBytes = item.sizeBytes ?: sizesByRepoPath[file.repoPath])
+            }
+        }.onFailure { logError(model.id, it) }.getOrDefault(pinned)
     }
 
     /** Toggles the collapsible "Piper voices" section (issue #71) - collapsed by default so
@@ -506,7 +479,7 @@ class HfBrowseViewModel(
             }
                 .onSuccess { unique -> mutableState.update { it.copy(piperVoicesLoading = false, piperVoices = unique) } }
                 .onFailure { e ->
-                    if (e is CancellationException) throw e
+                    logError(PiperVoicesIndex.REPO_ID, e)
                     mutableState.update {
                         it.copy(
                             piperVoicesLoading = false,
@@ -589,16 +562,13 @@ class HfBrowseViewModel(
     // A 429 is an expected, self-resolving cooldown, NOT a real error - route it to onRateLimited
     // (which shows a countdown and schedules one auto-retry) instead of the copyable error log, so a
     // throttle can't flood the log with identical lines (issue #103). Everything else logs as before.
-    private fun onSearchFailure(e: Throwable) {
+    private suspend fun onSearchFailure(e: Throwable) {
         if (e is CancellationException) throw e
         val rateLimit = e as? HfRateLimitedException
         if (rateLimit != null) {
             onRateLimited(rateLimit) { search() }
             return
         }
-        // logError does its own atomic state update, so it must NOT be called from inside an update{}
-        // block - MutableStateFlow.update retries its transform on a compare-and-set conflict, and a
-        // nested update() would re-run (and re-log) on every retry.
         val message = logError(null, e)
         mutableState.update { it.copy(loading = false, error = message, canLoadMore = false) }
     }
@@ -674,7 +644,7 @@ class HfBrowseViewModel(
     // Merges the (possibly partial) pages back into state - ALWAYS keeping what was merged - then
     // routes a mid-loop failure (issue #103): a 429 goes to the cooldown/auto-retry path, any other
     // error to the log, and a clean run resets the cooldown counter. Never discards fetched pages.
-    private fun applyLoadMoreOutcome(outcome: LoadMoreOutcome) {
+    private suspend fun applyLoadMoreOutcome(outcome: LoadMoreOutcome) {
         mutableState.update {
             it.copy(loadingMore = false, results = outcome.results, canLoadMore = outcome.canLoadMore)
         }
@@ -1025,7 +995,7 @@ class HfBrowseViewModel(
     // user can see which engine is worth adding next. isInstalled() already reflects it live via
     // ModelCatalog.isKnown(). The notification reads "downloaded" too - from the user's perspective
     // the bytes landed fine, which is what the notification is telling them about.
-    private fun completeUnresolvedDownload(
+    private suspend fun completeUnresolvedDownload(
         modelId: String,
         displayName: String,
         e: UserPickRequiredException,
@@ -1055,7 +1025,7 @@ class HfBrowseViewModel(
     // line AND join the retained/copyable log (issue #3) AND the persistent diagnostics log (bug:
     // user-tracked download log) AND the failure notification. A resolve failure (bug #6,
     // "downloaded, no engine yet") is a distinct, non-error outcome - see [completeUnresolvedDownload].
-    private fun failDownload(
+    private suspend fun failDownload(
         modelId: String,
         displayName: String,
         e: Throwable,
@@ -1066,10 +1036,13 @@ class HfBrowseViewModel(
             return
         }
         downloadJobs.remove(modelId)
-        val message = logError(modelId, e)
-        recordDiagnostics(
-            DiagnosticsEntry(atMs = clock(), modelId = modelId, kind = DiagnosticsKind.FAILURE, detail = message),
-        )
+        val message = failureMessage(e)
+        // Required-file failures are already recorded individually by the downloader.
+        if (e !is RequiredFileMissingException) {
+            recordDiagnostics(
+                DiagnosticsEntry(clock(), modelId, DiagnosticsKind.FAILURE, message, e.stackTraceToString()),
+            )
+        }
         // Mark it failed (its retry action stays registered) so the "Retry failed (N)" control can
         // re-run it; the partial file is left on disk, so the retry resumes rather than restarts.
         mutableState.update {
@@ -1108,79 +1081,26 @@ class HfBrowseViewModel(
         viewModelScope.launch { resumeFailedDownloads() }
     }
 
-    /** Appends [e] to the retained error log (issue #3), bounded to [MAX_HF_ERROR_LOG] entries, and
-     * returns a display message for the caller's own inline banner. Every search/size/download
-     * failure funnels through here (see the call sites above), so mirroring into [durableErrorLog]
-     * here (issue #88) covers all three without a second logging path. */
-    private fun logError(
-        modelId: String?,
-        e: Throwable,
-    ): String {
-        val raw = e.message ?: e::class.simpleName ?: "Unknown error"
-        // A bare "Unable to resolve host …" (a no-network DNS failure on a search/size fetch) reads
-        // as a plain connectivity line; a genuine, specific error is left untouched (OfflineErrorHint).
-        val message = OfflineErrorHint.humanize(raw)
-        mutableState.update { current ->
-            current.copy(errorLog = appendError(current.errorLog, HfBrowseError(clock(), modelId, message)))
+    private fun failureMessage(error: Throwable): String =
+        OfflineErrorHint.humanize(error.message ?: error::class.simpleName ?: "Unknown error")
+
+    private suspend fun logError(modelId: String?, error: Throwable): String {
+        if (error is CancellationException) throw error
+        val message = failureMessage(error)
+        withContext(Dispatchers.IO) {
+            downloader.errorLog.record(
+                ErrorLogEntry(clock(), DURABLE_ERROR_SOURCE, message, modelId, detail = error.stackTraceToString()),
+            )
         }
-        // Durable mirror (issue #88): a null durableErrorLog (no real store wired - see the
-        // constructor param's kdoc) makes this a no-op, same fail-closed shape as [notifier] elsewhere
-        // in this class. DurableErrorLog bounds/persists itself; nothing extra to do here.
-        durableErrorLog?.record(atMs = clock(), source = DURABLE_ERROR_SOURCE, message = durableMessage(modelId, message))
         return message
     }
 
-    // DurableErrorLog's entries carry a plain message string, no separate model-id field (unlike this
-    // screen's own HfBrowseError) - fold the model id in as a prefix so the Help screen's log (which
-    // renders "[source] message") still tells the two apart.
-    private fun durableMessage(
-        modelId: String?,
-        message: String,
-    ): String = if (modelId != null) "$modelId: $message" else message
-
-    // Collapses a repeat-identical newest entry into a single "(xN)" row rather than prepending a
-    // duplicate (issue #103) - a transient loop (or a 429 that slipped past the cooldown) can't flood
-    // the bounded 25-slot log with the same line 25 times. A genuinely different error still prepends.
-    private fun appendError(
-        log: List<HfBrowseError>,
-        entry: HfBrowseError,
-    ): List<HfBrowseError> {
-        val head = log.firstOrNull()
-        if (head != null && head.modelId == entry.modelId && head.message == entry.message) {
-            return listOf(head.copy(atMs = entry.atMs, count = head.count + 1)) + log.drop(1)
-        }
-        return (listOf(entry) + log).take(MAX_HF_ERROR_LOG)
-    }
-
-    /** Clear the persistent diagnostics log (mirrors [DownloadDiagnosticsLog.clear] into state). */
     fun clearDiagnostics() {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { downloader.diagnosticsLog.clear() }
-            mutableState.update { it.copy(diagnostics = emptyList()) }
-        }
+        viewModelScope.launch(Dispatchers.IO) { downloader.diagnosticsLog.clear() }
     }
 
-    // Reads the persistent log off the main thread and mirrors it into [state] so the Browse
-    // screen's dialog is driven by the same collectAsState() flow as everything else, rather than
-    // reaching into HfDownloader/DownloadDiagnosticsLog directly from Compose.
-    private fun loadDiagnostics() {
-        viewModelScope.launch {
-            val entries = withContext(Dispatchers.IO) { downloader.diagnosticsLog.entries() }
-            mutableState.update { it.copy(diagnostics = entries) }
-        }
-    }
-
-    // Persists [entry] then re-reads the log so [state] stays exactly what's on disk (rather than
-    // hand-maintaining a parallel in-memory copy that could drift from it).
-    private fun recordDiagnostics(entry: DiagnosticsEntry) {
-        viewModelScope.launch {
-            val entries =
-                withContext(Dispatchers.IO) {
-                    downloader.diagnosticsLog.record(entry)
-                    downloader.diagnosticsLog.entries()
-                }
-            mutableState.update { it.copy(diagnostics = entries) }
-        }
+    private suspend fun recordDiagnostics(entry: DiagnosticsEntry) {
+        withContext(Dispatchers.IO) { downloader.diagnosticsLog.record(entry) }
     }
 
     companion object {
@@ -1210,10 +1130,8 @@ class HfBrowseViewModel(
         // scroll from firing dozens of requests at the HF file-tree endpoint simultaneously.
         private const val MAX_CONCURRENT_SIZE_LOOKUPS = 3
 
-        // Issue #88: the [DurableErrorLog.record] "source" tag for every error this screen mirrors
-        // into the durable log, so the Help screen's shared log (which shows "[source] message") can
-        // tell a Browse-originated row apart from a crash row or any other subsystem's.
-        private const val DURABLE_ERROR_SOURCE = "browse"
+        // Identifies Hub search and metadata failures in the shared log.
+        internal const val DURABLE_ERROR_SOURCE = "browse"
     }
 }
 

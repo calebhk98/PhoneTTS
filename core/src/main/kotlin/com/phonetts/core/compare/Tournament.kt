@@ -65,7 +65,8 @@ class Tournament<T>(entries: List<Contender<T>>) {
     private var roundNumber = 1
     private var roundQueue: ArrayDeque<QueuedPairing<T>> = ArrayDeque()
     private var nextRoundSlots: MutableList<Contender<T>?> = mutableListOf()
-    private var championEntry: Contender<T>? = null
+    private val disqualifiedIds = mutableSetOf<String>()
+    private var finalistEntry: Contender<T>? = null
 
     init {
         startRound(seedOrder)
@@ -77,8 +78,15 @@ class Tournament<T>(entries: List<Contender<T>>) {
     /** The next unresolved matchup, or `null` once the bracket is [isComplete]. */
     fun nextPairing(): Pairing<T>? = roundQueue.firstOrNull()?.pairing
 
-    /** True once a single undefeated contender remains. */
-    fun isComplete(): Boolean = championEntry != null
+    /** True once all head-to-head pairings have been resolved. */
+    fun isComplete(): Boolean = roundQueue.isEmpty()
+
+    /** The last remaining contender, including a contender who advanced on a bye. */
+    fun finalist(): Contender<T>? = finalistEntry
+
+    fun disqualified(): List<Contender<T>> = seedOrder.filter { it.id in disqualifiedIds }
+
+    fun pairingsRemainingInRound(): Int = roundQueue.size
 
     /**
      * Record [winnerId] - which must be one of [nextPairing]'s two contenders - as the winner of
@@ -87,23 +95,41 @@ class Tournament<T>(entries: List<Contender<T>>) {
      * one contender remains).
      */
     fun recordWinner(winnerId: String) {
-        val queued =
-            roundQueue.removeFirstOrNull() ?: error("no pairing awaiting a winner - call nextPairing() first")
-        val pairing = queued.pairing
-        require(winnerId == pairing.a.id || winnerId == pairing.b.id) {
-            "winnerId '$winnerId' is not a contender in the current pairing"
-        }
-        val winner = if (winnerId == pairing.a.id) pairing.a else pairing.b
-        val loser = if (winner === pairing.a) pairing.b else pairing.a
-
+        val pairing = awaitingPairing()
+        val winner = listOf(pairing.a, pairing.b).firstOrNull { it.id == winnerId }
+        requireNotNull(winner) { "winnerId '$winnerId' is not a contender in the current pairing" }
+        val loser = if (winner.id == pairing.a.id) pairing.b else pairing.a
         eliminatedInRound[loser.id] = roundNumber
         winsById[winner.id] = (winsById[winner.id] ?: 0) + 1
-        nextRoundSlots[queued.slotIndex] = winner
+        advance(winner)
+    }
 
+    /** Remove one or both failures from the current pairing. A surviving opponent advances by default. */
+    fun disqualifyPairing(failedIds: Set<String>) {
+        val pairing = awaitingPairing()
+        val contenders = listOf(pairing.a, pairing.b)
+        require(failedIds.isNotEmpty() && failedIds.all { id -> contenders.any { it.id == id } }) {
+            "disqualified ids must belong to the current pairing"
+        }
+        disqualifiedIds += failedIds
+        advance(contenders.singleOrNull { it.id !in failedIds })
+    }
+
+    /** Resolve the last bye when its contender has never been compared and fails eligibility. */
+    fun disqualifyFinalist(id: String) {
+        require(finalistEntry?.id == id && id !in winsById) { "no unjudged finalist with id '$id'" }
+        disqualifiedIds += id
+        finalistEntry = null
+    }
+
+    private fun awaitingPairing(): Pairing<T> = checkNotNull(nextPairing()) { "no pairing awaiting a result" }
+
+    private fun advance(survivor: Contender<T>?) {
+        val queued = roundQueue.removeFirst()
+        nextRoundSlots[queued.slotIndex] = survivor
         if (roundQueue.isNotEmpty()) return
-        val survivors = nextRoundSlots.map { checkNotNull(it) { "unresolved slot at end of round" } }
         roundNumber++
-        startRound(survivors)
+        startRound(nextRoundSlots.filterNotNull())
     }
 
     /**
@@ -113,17 +139,18 @@ class Tournament<T>(entries: List<Contender<T>>) {
      * tier, since the bracket invents no further signal to separate them.
      */
     fun ranking(): List<RankedEntry<T>> {
-        val champion = checkNotNull(championEntry) { "tournament is not complete yet" }
+        check(isComplete()) { "tournament is not complete yet" }
+        val finalist = finalistEntry ?: return emptyList()
         val seedIndex = seedOrder.withIndex().associate { (index, contender) -> contender.id to index }
         val eliminated =
             seedOrder
-                .filter { it.id != champion.id }
+                .filter { it.id != finalist.id && it.id !in disqualifiedIds }
                 .sortedWith(
                     compareByDescending<Contender<T>> { eliminatedInRound.getValue(it.id) }
                         .thenBy { seedIndex.getValue(it.id) },
                 )
 
-        val ranked = mutableListOf(rankedEntry(champion, place = 1))
+        val ranked = mutableListOf(rankedEntry(finalist, place = 1))
         var place = 2
         var index = 0
         while (index < eliminated.size) {
@@ -146,8 +173,8 @@ class Tournament<T>(entries: List<Contender<T>>) {
     // is placed directly into next round's slots without a match. A single survivor crowns the
     // champion instead of starting another round.
     private fun startRound(alive: List<Contender<T>>) {
-        if (alive.size == 1) {
-            championEntry = alive.single()
+        if (alive.size <= 1) {
+            finalistEntry = alive.singleOrNull()
             return
         }
 

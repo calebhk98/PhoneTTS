@@ -4,28 +4,36 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.AppGraph
 import com.phonetts.app.benchmark.BenchmarkViewModel
+import com.phonetts.app.diagnostics.persistFailure
+import com.phonetts.app.diagnostics.recordFailure
+import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.app.speech.ReportingSink
 import com.phonetts.app.speech.SpeechPlayer
 import com.phonetts.core.audio.buffer.GeneratedAudio
 import com.phonetts.core.audio.export.WavEncoder
 import com.phonetts.core.compare.Contender
-import com.phonetts.core.compare.Pairing
 import com.phonetts.core.compare.Tournament
-import com.phonetts.core.compare.bracketRoundSizes
 import com.phonetts.core.compare.mergeUnique
 import com.phonetts.core.compare.prefetchAhead
 import com.phonetts.core.diagnostics.FailureContext
-import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.Voice
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.speech.SpeechSession
+import com.phonetts.core.store.DurableErrorLog
 import com.phonetts.core.store.FavoritesStore
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asFlow
@@ -36,13 +44,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
+import java.util.UUID
 import kotlin.random.Random
 
 private const val NANOS_PER_SECOND = 1_000_000_000.0
-
-/** How many recent tournament generation failures are kept for the copyable error log (issue:
- * "auto-fail a failing voice"), mirroring [com.phonetts.app.hf.MAX_HF_ERROR_LOG]'s bound. */
-private const val MAX_TOURNAMENT_ERROR_LOG = 25
 
 /** Look-ahead prefetch bounds (issue #112). Always keep at least the immediate next entry generating
  * ([MIN_PREFETCH_AHEAD]); never run more than [MAX_PREFETCH_AHEAD] ahead of the current pairing, so
@@ -116,8 +121,8 @@ class CompareViewModel(
         val place: Int,
         val label: String,
         val winsRecorded: Int,
-        /** Measured real-time factor for this entry (issue #11), or null if it never got to generate. */
-        val realTimeFactor: Double?,
+        /** Measured real-time factor for this successfully generated voice. */
+        val realTimeFactor: Double,
         /** The contender id, so the revealed row can still replay/save its cached audio (below). */
         val entryId: String,
         /** The model id behind this row, so the results page can favorite it (issue #113c). */
@@ -129,18 +134,6 @@ class CompareViewModel(
     data class FlaggedReviewRow(
         val modelId: String,
         val label: String,
-    )
-
-    /**
-     * One retained, copyable tournament generation failure: a voice that couldn't be synthesized
-     * mid-bracket, auto-failed (its opponent advances without a pick) rather than blocking the
-     * whole tournament. Mirrors [com.phonetts.app.hf.HfBrowseError]/`ErrorLogDialog`'s shape and
-     * UX so the "copy errors" affordance below is a familiar pattern, not a new one.
-     */
-    data class TournamentError(
-        val atMs: Long,
-        val label: String,
-        val message: String,
     )
 
     /**
@@ -179,9 +172,8 @@ class CompareViewModel(
         /** Models flagged/downvoted during THIS run, revealed for delete/export on the results page
          * (issue #113d). Empty until the tournament completes. */
         val flaggedReview: List<FlaggedReviewRow> = emptyList(),
-        /** Generation failures auto-failed during this tournament run, newest first, bounded to
-         * [MAX_TOURNAMENT_ERROR_LOG] - copyable via the screen's "copy errors" affordance. */
-        val errors: List<TournamentError> = emptyList(),
+        val disqualified: List<String> = emptyList(),
+        val operationId: String? = null,
     ) {
         val canPick: Boolean get() = running && !busy && slot1Ready && slot2Ready && !complete
     }
@@ -222,13 +214,13 @@ class CompareViewModel(
     val tournamentController: TournamentController =
         TournamentController(
             scope = viewModelScope,
-            generate = ::generateInto,
+            generate = ::speechFor,
             play = ::playAudio,
             save = ::saveAudio,
             currentText = { mutableState.value.text },
             currentState = { mutableState.value.tournament },
             update = { transform -> mutableState.update { it.copy(tournament = transform(it.tournament)) } },
-            errorMessage = { mutableState.value.status },
+            errorLog = graph.durableErrorLog,
             favorites = graph.favoritesStore,
             modelLabel = ::modelDisplayName,
             deleteModel = ::deleteModelFromDisk,
@@ -247,7 +239,7 @@ class CompareViewModel(
         val removal =
             runCatching { withContext(Dispatchers.IO) { graph.modelManager.remove(modelId) } }
                 .onFailure { e ->
-                    val status = FailureExplainer.explain(e, FailureContext.MANAGING_MODEL)
+                    val status = graph.durableErrorLog.persistFailure("compare", e, FailureContext.MANAGING_MODEL, modelId)
                     mutableState.update { it.copy(status = status) }
                 }
                 .getOrNull() ?: return false
@@ -383,31 +375,29 @@ class CompareViewModel(
             audioSeconds = audio.sampleCountUpTo(audio.count.value).toDouble() / sampleRate,
         )
 
-    // Load [descriptor]'s engine (unloading whatever was loaded before - one engine at a time, spec
-    // §5.5) and drain its synthesize() flow into [into]. Returns false (status already set) on failure.
+    private suspend fun speechFor(descriptor: ModelDescriptor, voiceId: String, text: String): Flow<FloatArray> {
+        withContext(Dispatchers.IO) { graph.engineManager.switchTo(descriptor.engineId, descriptor) }
+        val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
+        val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
+        return engine.synthesize(text, voiceId, params)
+    }
+
     private suspend fun generateInto(
         descriptor: ModelDescriptor,
         voiceId: String,
         text: String,
         into: GeneratedAudio,
-    ): Boolean {
-        val result =
-            runCatching {
-                // switchTo()/engine.load() blocks on synchronous weight loading (issue #18-4b) - off
-                // Main, same as every other generation call site (TtsViewModel/BenchmarkViewModel).
-                withContext(Dispatchers.IO) { graph.engineManager.switchTo(descriptor.engineId, descriptor) }
-                val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-                val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
-                // The engine's synthesize() flow already runs inference off the collecting thread
-                // (AbstractVoiceEngine.flowOn) - no extra withContext needed around collect itself.
-                engine.synthesize(text, voiceId, params).collect(into::append)
-            }.onFailure { e ->
-                val status = FailureExplainer.explain(e, FailureContext.GENERATING)
-                mutableState.update { it.copy(status = status) }
-            }
-        into.markComplete()
-        return result.isSuccess
-    }
+    ): Boolean =
+        runCatching {
+            speechFor(descriptor, voiceId, text).requireSpeechPcm().collect(into::append)
+            into.markComplete()
+        }.onFailure { e ->
+            into.close()
+            val status = graph.durableErrorLog.persistFailure(
+                "compare", e, FailureContext.GENERATING, "${descriptor.displayName} (${descriptor.modelId}), voice=$voiceId",
+            )
+            mutableState.update { it.copy(status = status) }
+        }.isSuccess
 
     private suspend fun playBuffer(slot: Slot) {
         val audio = bufferFor(slot) ?: return
@@ -430,17 +420,21 @@ class CompareViewModel(
     // race-free here specifically (this is always called on an ALREADY fully-generated buffer).
     private suspend fun playAudio(audio: GeneratedAudio, rate: Int) = coroutineScope {
         if (!playbackVisible) return@coroutineScope
-        val session = SpeechSession(viewModelScope, Dispatchers.IO, rate, audio)
+        val session = SpeechSession(this, Dispatchers.IO, rate, audio, ownsAudio = false)
         val reportingSink =
             ReportingSink(player.sink) { e ->
-                mutableState.update { it.copy(status = FailureExplainer.explain(e, FailureContext.PLAYING)) }
+                val status = graph.durableErrorLog.recordFailure("compare", e, FailureContext.PLAYING)
+                mutableState.update { it.copy(status = status) }
             }
-        val playback = launch {
+        val playback = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 player.playToCompletion(session, reportingSink)
             } catch (e: CancellationException) {
                 player.stop(session)
                 throw e
+            } finally {
+                player.release(session)
+                session.close()
             }
         }
         audition = playback
@@ -499,11 +493,9 @@ class CompareViewModel(
         output: OutputStream,
     ): Boolean =
         runCatching {
-            withContext(Dispatchers.IO) {
-                output.use { wavEncoder().encode(audio.snapshot().asFlow(), rate, it) }
-            }
+            output.use { withContext(Dispatchers.IO) { wavEncoder().encode(audio.snapshot().asFlow(), rate, it) } }
         }.onFailure { e ->
-            val status = FailureExplainer.explain(e, FailureContext.EXPORTING)
+            val status = graph.durableErrorLog.persistFailure("compare", e, FailureContext.EXPORTING)
             mutableState.update { it.copy(status = status) }
         }
             .isSuccess
@@ -544,7 +536,7 @@ class CompareViewModel(
     override fun onCleared() {
         stopPlayback()
         releaseBuffers()
-        tournamentController.releaseAudio()
+        tournamentController.stop()
         super.onCleared()
     }
 }
@@ -567,23 +559,26 @@ class CompareViewModel(
  */
 class TournamentController(
     private val scope: CoroutineScope,
-    private val generate: suspend (ModelDescriptor, String, String, GeneratedAudio) -> Boolean,
+    private val generate: suspend (ModelDescriptor, String, String) -> Flow<FloatArray>,
     private val play: suspend (GeneratedAudio, Int) -> Unit,
     private val save: suspend (GeneratedAudio, Int, OutputStream) -> Boolean,
     private val currentText: () -> String,
     private val currentState: () -> CompareViewModel.TournamentUiState,
     private val update: ((CompareViewModel.TournamentUiState) -> CompareViewModel.TournamentUiState) -> Unit,
-    private val errorMessage: () -> String?,
+    private val errorLog: DurableErrorLog,
     private val favorites: FavoritesStore,
     private val modelLabel: (String) -> String,
     private val deleteModel: suspend (String) -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
     private val random: Random = Random.Default,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private var entrySeq = 0
     private var job: Job? = null
     private var bracket: Tournament<CompareViewModel.TournamentEntry>? = null
-    private var currentPairing: Pairing<CompareViewModel.TournamentEntry>? = null
+    private var runScope: CoroutineScope? = null
+    private var runText = ""
+    val errors = errorLog.changes
     private val entryAudio = mutableMapOf<String, GeneratedAudio>()
     private val entrySampleRate = mutableMapOf<String, Int>()
     private val entryRtf = mutableMapOf<String, Double>()
@@ -613,9 +608,7 @@ class TournamentController(
     // reached as "ahead" inventory, so it keeps generating past what the user has already seen.
     private val presentedEntries = mutableSetOf<String>()
 
-    // Round progress (issue #113b): comparison sizes per round (from [bracketRoundSizes]) plus a
-    // running position within the current round.
-    private var roundSizes: List<Int> = emptyList()
+    // Round progress uses the current bracket size after disqualifications and byes.
     private var currentRoundNum = 0
     private var comparisonInRound = 0
 
@@ -687,9 +680,11 @@ class TournamentController(
      */
     fun start() {
         val state = currentState()
-        if (state.roster.size < 2 || currentText().isBlank() || state.running) return
+        if (state.roster.size < 2 || currentText().isBlank() || state.running || state.complete) return
 
-        releaseAudio()
+        stop()
+        runScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+        runText = currentText()
         // Seed the look-ahead bank (releaseAudio just zeroed it) so the FIRST pairing generates ahead
         // instead of on-demand: with an empty bank only one entry prefetches, leaving the user waiting
         // on slot 2. A few entries' worth of credit lets both first slots (and a little more) be ready
@@ -701,11 +696,9 @@ class TournamentController(
         val shuffled = state.roster.shuffled(random)
         bracket = Tournament(shuffled.map { Contender(it.id, it) })
         prefetchOrder = shuffled.map { it.id }
-        roundSizes = bracketRoundSizes(state.roster.size)
         currentRoundNum = 0
         comparisonInRound = 0
         flaggedThisRun.clear()
-        currentPairing = null
         update {
             it.copy(
                 running = true,
@@ -713,11 +706,11 @@ class TournamentController(
                 revealedRanking = emptyList(),
                 favoriteModelIds = favorites.favoriteModels().toSet(),
                 flaggedReview = emptyList(),
-                errors = emptyList(),
+                operationId = UUID.randomUUID().toString(),
                 status = "Starting tournament…",
             )
         }
-        job = scope.launch { advance() }
+        job = runScope?.launch { advance() }
         schedulePrefetch()
     }
 
@@ -728,35 +721,36 @@ class TournamentController(
         val winner = (if (slot == 1) slot1 else slot2) ?: return
         if (!currentState().canPick) return
         bracket.recordWinner(winner.id)
-        currentPairing = null
-        // canPick requires both slots merely READY (generated), not finished playing - so the user
-        // can legitimately pick while the other slot is still audibly playing. Cancel that in-flight
-        // presentation before starting the next one: without this, the old job's playSlot could still
-        // be suspended in playAudio when the new job's advance()/playSlot started, two genuinely
-        // concurrent (not superseded-but-still-running) coroutines racing the same `playingSlot` flag -
-        // which is what the removed token guard was really protecting against here (a plain
-        // cancel-before-replace makes that guard unnecessary rather than papering over it).
         job?.cancel()
-        update { it.copy(playingSlot = null) }
-        job = scope.launch { advance() }
+        update { it.copy(busy = true, playingSlot = null) }
+        job = runScope?.launch { advance() }
     }
 
     /** Abandon the current tournament run - releases generated audio and returns to roster editing. */
     fun stop() {
-        job?.cancel()
-        prefetchJob?.cancel()
-        releaseAudio()
+        val previousRun = runScope?.coroutineContext?.get(Job)
+        runScope?.cancel()
+        runScope = null
+        job = null
+        prefetchJob = null
+        releaseAudio(previousRun)
         bracket = null
-        currentPairing = null
         slot1 = null
         slot2 = null
-        update { it.copy(running = false, busy = false, status = null) }
+        runText = ""
+        prefetchOrder = emptyList()
+        flaggedThisRun.clear()
+        currentRoundNum = 0
+        comparisonInRound = 0
+        update { CompareViewModel.TournamentUiState(roster = it.roster) }
     }
 
     /** Release every cached entry's generated audio, reset the look-ahead scheduler, and forget any
      * recorded generation failures. Safe to call repeatedly / when nothing is cached. */
-    fun releaseAudio() {
-        entryAudio.values.forEach { it.close() }
+    private fun releaseAudio(previousRun: Job?) {
+        val oldAudio = entryAudio.values.toList()
+        if (previousRun == null) oldAudio.forEach(GeneratedAudio::close)
+        else previousRun.invokeOnCompletion { oldAudio.forEach(GeneratedAudio::close) }
         entryAudio.clear()
         entrySampleRate.clear()
         entryRtf.clear()
@@ -781,7 +775,7 @@ class TournamentController(
         // the look-ahead further ahead (issue #112: "when the user replays, generate further ahead").
         bankedSeconds += entryAudioSeconds[entryId] ?: 0.0
         schedulePrefetch()
-        scope.launch { play(audio, rate) }
+        runScope?.launch { play(audio, rate) }
     }
 
     /**
@@ -794,12 +788,13 @@ class TournamentController(
         output: OutputStream,
     ) {
         val audio = entryAudio[entryId]
-        if (audio == null) {
+        val activeRun = runScope
+        if (audio == null || activeRun == null) {
             runCatching { output.close() }
             return
         }
         val rate = entrySampleRate.getValue(entryId)
-        scope.launch {
+        activeRun.launch(start = CoroutineStart.UNDISPATCHED) {
             val ok = save(audio, rate, output)
             if (ok) update { it.copy(status = "Saved") }
         }
@@ -811,24 +806,25 @@ class TournamentController(
     // bracket has no more pairings, reveal the ranking.
     private suspend fun advance() {
         val bracket = this.bracket ?: return
-        val pairing = bracket.nextPairing()
-        if (pairing == null) {
-            finish(bracket)
-            return
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val pairing = bracket.nextPairing() ?: break
+            val swap = random.nextBoolean()
+            val first = if (swap) pairing.b else pairing.a
+            val second = if (swap) pairing.a else pairing.b
+            slot1 = first
+            slot2 = second
+            if (pairing.round != currentRoundNum) {
+                currentRoundNum = pairing.round
+                comparisonInRound = 0
+            }
+            comparisonInRound++
+            if (presentPairing(bracket, first, second, pairing.round)) return
         }
-        currentPairing = pairing
-        val swap = random.nextBoolean()
-        val s1 = if (swap) pairing.b else pairing.a
-        val s2 = if (swap) pairing.a else pairing.b
-        slot1 = s1
-        slot2 = s2
-        if (pairing.round != currentRoundNum) {
-            currentRoundNum = pairing.round
-            comparisonInRound = 1
-        } else {
-            comparisonInRound += 1
-        }
-        presentPairing(bracket, s1, s2, pairing.round)
+        val finalist = bracket.finalist()
+        // After a double disqualification an untested bye can be the last contender.
+        if (finalist != null && !ensureGenerated(finalist.payload)) bracket.disqualifyFinalist(finalist.id)
+        finish(bracket)
     }
 
     // Generate + play each side through the shared [generate]/[play] functions (each side may already
@@ -841,14 +837,13 @@ class TournamentController(
         s1: Contender<CompareViewModel.TournamentEntry>,
         s2: Contender<CompareViewModel.TournamentEntry>,
         round: Int,
-    ) {
-        val text = currentText()
+    ): Boolean {
         update {
             it.copy(
                 busy = true,
                 roundNumber = round,
                 comparisonInRound = comparisonInRound,
-                comparisonsInRound = roundSizes.getOrNull(round - 1),
+                comparisonsInRound = comparisonInRound - 1 + bracket.pairingsRemainingInRound(),
                 slot1Ready = false,
                 slot2Ready = false,
                 slot1Id = s1.id,
@@ -859,28 +854,29 @@ class TournamentController(
             )
         }
 
-        val aReady = ensureGenerated(s1.payload, text)
+        val aReady = ensureGenerated(s1.payload)
         if (aReady) {
             update { it.copy(slot1Ready = true, status = "Playing 1…") }
             playSlot(1, s1.id)
         }
 
         update { it.copy(status = "Generating 2…") }
-        val bReady = ensureGenerated(s2.payload, text)
+        val bReady = ensureGenerated(s2.payload)
         if (bReady) {
             update { it.copy(slot2Ready = true, status = "Playing 2…") }
             playSlot(2, s2.id)
         }
 
-        when {
-            aReady && bReady -> onBothReady(s1.id, s2.id, round)
-            aReady -> autoAdvance(bracket, s1.id, "Slot 2 failed to generate - auto-advancing Slot 1")
-            bReady -> autoAdvance(bracket, s2.id, "Slot 1 failed to generate - auto-advancing Slot 2")
-            // Both sides failed: the bracket engine still needs a winner to keep draining (there is
-            // no "double loss" concept), so the first side advances - but stays in [failedEntries],
-            // so it auto-loses its NEXT pairing too rather than riding a fluke all the way to champion.
-            else -> autoAdvance(bracket, s1.id, "Both sides failed to generate - advancing Slot 1 by default")
+        if (aReady && bReady) {
+            onBothReady(s1.id, s2.id, round)
+            return true
         }
+        val failed = setOfNotNull(s1.id.takeUnless { aReady }, s2.id.takeUnless { bReady })
+        bracket.disqualifyPairing(failed)
+        update {
+            it.copy(status = if (failed.size == 2) "Both voices were disqualified" else "The successful voice advanced")
+        }
+        return false
     }
 
     // Both slots are ready and awaiting the user's blind pick: mark both as presented, bank the time
@@ -900,8 +896,8 @@ class TournamentController(
     // Launch the background prefetch pump if it isn't already running (issue #112). Idempotent, so
     // any event that frees time (a pairing shown, a replay) can safely re-trigger it.
     private fun schedulePrefetch() {
-        if (prefetchJob?.isActive == true) return
-        prefetchJob = scope.launch { runPrefetch() }
+        if (!currentState().running || prefetchJob?.isActive == true) return
+        prefetchJob = runScope?.launch { runPrefetch() }
     }
 
     // Generate upcoming entries ahead of the pairing the user is judging, one at a time, until the
@@ -917,22 +913,9 @@ class TournamentController(
             val ahead = entryAudio.keys.count { it !in presentedEntries }
             if (ahead >= target) return
             val entry = currentState().roster.firstOrNull { it.id == nextId } ?: return
-            val ok = ensureGenerated(entry, currentText())
+            val ok = ensureGenerated(entry)
             if (ok) bankedSeconds -= lastGenerationSeconds
         }
-    }
-
-    // Records [winnerId] the bracket chose automatically (its opponent failed to generate) and keeps
-    // draining the bracket without waiting for a user pick.
-    private suspend fun autoAdvance(
-        bracket: Tournament<CompareViewModel.TournamentEntry>,
-        winnerId: String,
-        statusMsg: String,
-    ) {
-        bracket.recordWinner(winnerId)
-        currentPairing = null
-        update { it.copy(status = statusMsg) }
-        advance()
     }
 
     private suspend fun playSlot(
@@ -958,25 +941,34 @@ class TournamentController(
     // other path produced this same entry while this call was waiting.
     private suspend fun ensureGenerated(
         entry: CompareViewModel.TournamentEntry,
-        text: String,
     ): Boolean =
         generationLock.withLock {
             if (entryAudio.containsKey(entry.id)) return@withLock true
             if (entry.id in failedEntries) return@withLock false
             val audio = GeneratedAudio()
             val startNanos = System.nanoTime()
-            if (!generate(entry.descriptor, entry.voiceId, text, audio)) {
+            val result = runCatching {
+                check(entry.descriptor.sampleRate > 0) { "Invalid output sample rate" }
+                generate(entry.descriptor, entry.voiceId, runText).requireSpeechPcm().collect(audio::append)
+                currentCoroutineContext().ensureActive()
+                audio.markComplete()
+            }
+            val failure = result.exceptionOrNull()
+            if (failure != null) {
                 audio.close()
-                recordFailure(entry)
+                errorLog.persistFailure(
+                    "tournament", failure, FailureContext.GENERATING, entry.label, currentState().operationId, ioDispatcher,
+                )
+                failedEntries += entry.id
                 lastGenerationSeconds = 0.0
                 return@withLock false
             }
             val elapsedSeconds = (System.nanoTime() - startNanos) / NANOS_PER_SECOND
-            val audioSeconds = audio.snapshot().sumOf { it.size }.toDouble() / entry.descriptor.sampleRate
+            val audioSeconds = audio.sampleCountUpTo(audio.count.value).toDouble() / entry.descriptor.sampleRate
             entryAudio[entry.id] = audio
             entrySampleRate[entry.id] = entry.descriptor.sampleRate
             entryAudioSeconds[entry.id] = audioSeconds
-            entryRtf[entry.id] = if (audioSeconds > 0.0) elapsedSeconds / audioSeconds else 0.0
+            entryRtf[entry.id] = elapsedSeconds / audioSeconds
             lastGenerationSeconds = elapsedSeconds
             generationSecondsLog += elapsedSeconds
             if (generationSecondsLog.size > GEN_LOG_WINDOW) generationSecondsLog.removeAt(0)
@@ -1015,25 +1007,12 @@ class TournamentController(
     /** Delete a flagged model after the tournament (issue #113d), through the SAME delete path the
      * Manage screen uses (injected [deleteModel]). Un-flags it and drops it from the review list. */
     fun deleteFlaggedModel(modelId: String) {
-        scope.launch {
-            deleteModel(modelId)
+        runScope?.launch {
+            if (!deleteModel(modelId)) return@launch
             favorites.unflagModel(modelId)
             flaggedThisRun -= modelId
             update { it.copy(flaggedReview = it.flaggedReview.filterNot { row -> row.modelId == modelId }) }
         }
-    }
-
-    // Marks [entry] as auto-failed and appends a copyable log row (issue: "auto-fail a failing voice
-    // + copyable error log"), mirroring HfBrowseError/ErrorLogDialog's shape/UX, bounded the same way.
-    private fun recordFailure(entry: CompareViewModel.TournamentEntry) {
-        failedEntries += entry.id
-        val logged =
-            CompareViewModel.TournamentError(
-                atMs = clock(),
-                label = entry.label,
-                message = errorMessage() ?: "generation failed",
-            )
-        update { it.copy(errors = (listOf(logged) + it.errors).take(MAX_TOURNAMENT_ERROR_LOG)) }
     }
 
     // Reveal identities: the bracket's ranking() (place + judged win count, :core, unit-tested) is
@@ -1047,20 +1026,31 @@ class TournamentController(
                     place = ranked.place,
                     label = ranked.contender.payload.label,
                     winsRecorded = ranked.winsRecorded,
-                    realTimeFactor = entryRtf[ranked.contender.id],
+                    realTimeFactor = entryRtf.getValue(ranked.contender.id),
                     entryId = ranked.contender.id,
                     modelId = ranked.contender.payload.descriptor.modelId,
                 )
             }
-        val championLabel = rows.firstOrNull { it.place == 1 }?.label ?: "unknown"
+        val status = when (rows.size) {
+            0 -> "No voices generated valid audio. No champion."
+            1 -> "Only successful contender: ${rows.single().label}"
+            else -> "Champion: ${rows.first().label}"
+        }
         update {
             it.copy(
+                running = false,
                 busy = false,
                 complete = true,
+                slot1Id = null,
+                slot2Id = null,
+                slot1Ready = false,
+                slot2Ready = false,
+                playingSlot = null,
+                disqualified = bracket.disqualified().map { entry -> entry.payload.label },
                 revealedRanking = rows,
                 favoriteModelIds = favorites.favoriteModels().toSet(),
                 flaggedReview = flaggedThisRun.map { id -> CompareViewModel.FlaggedReviewRow(id, modelLabel(id)) },
-                status = "Tournament complete - champion: $championLabel",
+                status = status,
             )
         }
     }

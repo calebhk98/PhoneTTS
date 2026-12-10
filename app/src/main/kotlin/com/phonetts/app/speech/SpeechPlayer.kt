@@ -3,7 +3,6 @@ package com.phonetts.app.speech
 import com.phonetts.app.audio.AudioTrackSink
 import com.phonetts.core.audio.AudioSink
 import com.phonetts.core.speech.SpeechSession
-import kotlinx.coroutines.flow.first
 
 /**
  * The ONE physical audio output every screen that can play generated speech shares - the fix for
@@ -80,28 +79,13 @@ class SpeechPlayer(
         if (current === session) current = null
     }
 
-    /**
-     * Attach [session] (WITHOUT restarting an already-finished playback run - unlike [play], this
-     * never calls `session.play()`), then suspend until every chunk [session]'s buffer holds has
-     * been delivered, or the run is stopped/barged-in-on out from under it. For the sequential
-     * "play A to completion, then generate/play B" screens (Compare's A/B and tournament slots)
-     * that need to know a play-to-completion call is genuinely done before moving on, without
-     * SpeechSession exposing its internal consumer job.
-     *
-     * Relies on the fact that these callers only ever play a buffer whose generation ALREADY
-     * finished: [session.producer.audio.count] is therefore a fixed target, so waiting for
-     * `currentSentence` to reach it is exact and race-free (unlike racing on the isPlaying/isPaused
-     * flags themselves, which can already have flipped back to false by the time a caller starts
-     * observing a very short clip).
-     */
+    /** Start playback and wait for the sink to finish draining, or for playback to be stopped. */
     suspend fun playToCompletion(
         session: SpeechSession,
         outputSink: AudioSink = sink,
     ) {
-        val total = session.producer.audio.count.value
         play(session, outputSink)
-        if (total <= 0) return
-        session.state.first { it.currentSentence >= total }
+        session.awaitPlaybackCompletion()
     }
 
     companion object {

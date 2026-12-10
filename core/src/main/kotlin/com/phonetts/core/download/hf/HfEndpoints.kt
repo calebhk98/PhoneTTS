@@ -59,5 +59,7 @@ object HfEndpoints {
 
     // URLEncoder is form/query encoding (space -> "+"); URIs want "%20" instead, for a query value
     // or a path segment alike.
-    private fun encodeUriComponent(value: String): String = URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
+    // The Charset overload requires Android API 33. The name-based overload works at minSdk.
+    private fun encodeUriComponent(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 }

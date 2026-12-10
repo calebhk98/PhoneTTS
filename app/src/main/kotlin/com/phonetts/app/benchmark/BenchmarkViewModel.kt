@@ -2,7 +2,9 @@ package com.phonetts.app.benchmark
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
+import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.download.hf.ModelSpeedEstimate
 import com.phonetts.core.format.ByteFormat
 import com.phonetts.core.engine.SynthesisParams
@@ -287,7 +289,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
     // A run that completed without error but produced far too little audio to be real speech (see
     // RtfResult.isPlausibleSpeech). Recorded as a failed row - ok=false sinks it below real results -
     // with a reason the user can act on (likely a wrong-language or otherwise mismatched model).
-    private fun implausibleOutputRow(
+    private suspend fun implausibleOutputRow(
         descriptor: ModelDescriptor,
         estimatedRam: Long?,
         result: RtfResult,
@@ -295,7 +297,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         val reason =
             "produced only %.2fs of audio for %d words - likely wrong-language or broken output"
                 .format(result.audioSecondsProduced, result.calibrationWordCount)
-        return Row(displayName = descriptor.displayName, ok = false, peakRamBytes = estimatedRam, error = reason)
+        return failureRow(descriptor, estimatedRam, IllegalStateException(reason))
     }
 
     private fun successRow(
@@ -330,11 +332,16 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         )
     }
 
-    private fun failureRow(
+    private suspend fun failureRow(
         descriptor: ModelDescriptor,
         estimatedRam: Long?,
         error: Throwable,
-    ): Row = Row(displayName = descriptor.displayName, ok = false, peakRamBytes = estimatedRam, error = error.message)
+    ): Row {
+        val message = graph.durableErrorLog.persistFailure(
+            "benchmark", error, FailureContext.GENERATING, "${descriptor.displayName} (${descriptor.modelId}), voice=${descriptor.defaultVoiceId}",
+        )
+        return Row(displayName = descriptor.displayName, ok = false, peakRamBytes = estimatedRam, error = message)
+    }
 
     // Append this run to the persisted history and flag if it is much slower than the last (issue #39).
     private fun recordAndDetect(

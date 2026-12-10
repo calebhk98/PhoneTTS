@@ -1,7 +1,6 @@
 package com.phonetts.app.hf
 
 import com.phonetts.core.download.builtin.BuiltInModel
-import com.phonetts.core.download.hf.DiagnosticsEntry
 import com.phonetts.core.download.hf.HfDownloadItem
 import com.phonetts.core.download.hf.HfDownloadProgress
 import com.phonetts.core.download.hf.HfFileFormat
@@ -24,8 +23,7 @@ data class HfBrowseUiState(
     val query: String = "",
     val results: List<HfModelSummary> = emptyList(),
     val loading: Boolean = false,
-    // The most recent error, for a quick inline banner; every error (this one included) is also
-    // retained in [errorLog] for the session so it can be read/copied later (issue #3).
+    // The most recent error for the inline banner.
     val error: String? = null,
     // Set when a chosen repo ships more than one weight precision and the user must pick one
     // (a budget-device win: fetch only fp16/q8 instead of every variant). Null otherwise.
@@ -49,13 +47,6 @@ data class HfBrowseUiState(
     // The weight/model formats each repo's file tree carries (issue #107 Format filter) - derived
     // from file extensions/tokens (HfFileFormats.formatsOf), filled from the same fetch as above.
     val fileFormats: Map<String, Set<HfFileFormat>> = emptyMap(),
-    // Retained for the whole session (not just a transient toast) so the user can scroll back and
-    // copy an error that already scrolled off screen (issue #3).
-    val errorLog: List<HfBrowseError> = emptyList(),
-    // Persistent (not just this session - see DownloadDiagnosticsLog) record of download failures
-    // and "downloaded, no engine yet" imports, mirrored into state so the Browse screen's dialog is
-    // driven by the same collectAsState() flow as everything else.
-    val diagnostics: List<DiagnosticsEntry> = emptyList(),
     // Sort/filter controls (issue #6) - the *choices* for tagFilter come from the current results
     // (see HfResultsView.availableTags), never a hardcoded list.
     val sort: HfSortOption = HfSortOption.MOST_DOWNLOADS,
@@ -149,18 +140,3 @@ enum class LocalModelStatus {
     ENGINE_CONFIGURED,
     ENGINE_REQUIRED,
 }
-
-/** One retained, copyable browse/download error (issue #3). [modelId] is null for a search error
- * (not tied to any one repo). [count] collapses repeat-identical entries into a single row so a
- * throttle/transient loop can't flood the bounded 25-slot log (issue #103) - shown as "(xN)" when
- * more than one. */
-data class HfBrowseError(
-    val atMs: Long,
-    val modelId: String?,
-    val message: String,
-    val count: Int = 1,
-)
-
-/** How many recent errors the session keeps - old enough to be useful for a bug report, bounded so
- * the list can't grow unbounded across a long browsing session. */
-const val MAX_HF_ERROR_LOG = 25

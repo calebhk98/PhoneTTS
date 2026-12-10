@@ -59,10 +59,25 @@ class PackagedSpeechEngineTest {
 
                 assertEquals(listOf(SpeechDelegate.CPU, SpeechDelegate.GPU), runtime.delegates)
                 assertEquals(listOf("First sentence.", "Second sentence."), runtime.requests.map { it.first })
-                assertTrue(runtime.requests.all { it.second == VOICE.id })
+                assertTrue(runtime.requests.all { it.second == VOICE.id && it.third == null })
                 assertEquals(2, chunks.size)
                 engine.unload()
                 assertEquals(2, runtime.closes)
+            }
+        }
+
+    @Test
+    fun `empty or invalid PCM fails synthesis`() =
+        runTest {
+            withBundle { bundle ->
+                for (samples in listOf(floatArrayOf(), floatArrayOf(Float.NaN))) {
+                    val engine = engine(FixtureRuntime(samples))
+                    engine.load(checkNotNull(engine.inspect(bundle)).descriptor)
+                    assertFailsWith<IllegalStateException> {
+                        engine.synthesize("Speech.", VOICE.id, SynthesisParams.DEFAULT).toList()
+                    }
+                    engine.unload()
+                }
             }
         }
 
@@ -96,10 +111,10 @@ class PackagedSpeechEngineTest {
         }
     }
 
-    private class FixtureRuntime : SpeechTaskRuntime {
+    private class FixtureRuntime(private val samples: FloatArray = floatArrayOf(0.5f)) : SpeechTaskRuntime {
         override val id = SpeechTaskRuntime.MEDIAPIPE_ID
         val delegates = mutableListOf<SpeechDelegate>()
-        val requests = mutableListOf<Pair<String, String>>()
+        val requests = mutableListOf<Triple<String, String, String?>>()
         var closes = 0
 
         override fun isAvailable() = true
@@ -117,8 +132,8 @@ class PackagedSpeechEngineTest {
                     voiceId: String,
                     locale: String?,
                 ): SpeechAudio {
-                    requests += text to voiceId
-                    return SpeechAudio(floatArrayOf(0.5f), SAMPLE_RATE)
+                    requests += Triple(text, voiceId, locale)
+                    return SpeechAudio(samples, SAMPLE_RATE)
                 }
 
                 override fun close() {

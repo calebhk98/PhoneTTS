@@ -39,6 +39,41 @@ Supertone's latest published series is Supertonic 3. The [MIT reference code](ht
 | `onnx/unicode_indexer.json` | `9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f` |
 | `voice_styles/F1.json` | `bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2` |
 
+## Android v0.1.16 investigation
+
+Google's Android sample uses Tasks Audio 1.3.0, an absolute model path, an app cache directory, a
+target bucket of 64, and a unary warm-up before the first user request. Streaming supplies the
+selected voice ID and lets the SDK infer its locale. PhoneTTS now uses bucket 64 and the same locale
+inference for voices whose descriptor has no independent language control. Explicit language
+choices still reach the SDK. PhoneTTS starts inference on the first real utterance. The manual
+stream path lets the app cancel a blocked read when the user stops or changes models.
+[Android sample helper](https://github.com/google-ai-edge/mediapipe-samples/blob/4a99a2f51c0e91643956a5bce5870fee6251a335/examples/text_to_speech/android/app/src/main/java/com/google/mediapipe/tasks/audio/texttospeech/examples/TextToSpeechHelper.kt)
+
+Both stream APIs pass complete initial text and `finishInput=true` to the same JNI entry point.
+`readNext()` returning null ends the stream. The Kotlin binding has no separate terminal status
+getter. PhoneTTS records native exceptions and the last chunk's final flag, sample rate, and
+chunk and sample counts, and fails an utterance that ends without samples.
+[MediaPipe 1.3.0 Android binding](https://github.com/google-ai-edge/mediapipe/blob/v1.3.0/mediapipe/tasks/java/com/google/mediapipe/tasks/audio/texttospeech/TextToSpeech.kt)
+
+All five recommended URLs returned the expected total size in range probes and matched their full
+pinned SHA-256 when fetched from the cloud host. The v0.1.16 required-file wrapper discarded the
+original failure. The downloader now checks the remaining storage budget throughout the
+transfer, validates response sizes and ranges, and keeps each failed attempt and its exception
+in the shared error log. URL encoding
+also uses the overload available on older Android versions. The old overload required API 33.
+The cause of the original phone download failures remains unknown.
+
+On the v0.1.16 Home screen, IME visibility hides the voice picker row. The row also owned the open
+sheet, so opening the keyboard for search removed the sheet from composition. The reader now owns
+the sheet at screen level and only hides the row while the keyboard is visible.
+
+A Linux CPU reference run with verified weights produced 24 kHz PCM for Phonon Freya (5.920 s),
+Pocket TTS Alba (5.440 s), and Kokoro Heart (6.475 s). Both the v0.1.16 and the sample's bucket and
+locale settings also produced PCM on Linux for a short and a 192-character single sentence.
+The workspace had no physical Android device
+attached. Android inference, model downloading from the phone, and the Home voice picker with the
+phone keyboard open still require physical-device verification.
+
 ## Verification
 
 The cloud host was Linux x86-64 with three virtual CPUs on an AMD EPYC 9V74. Each MediaPipe CPU measurement used a fresh Python 3.12 process with MediaPipe 1.3.0. Initialization is task construction time. Generation time includes the first stream's initialization and excludes WAV encoding. Peak RSS is the process high-water mark including runtime overhead. RTF is elapsed generation time divided by generated audio duration. The media samples used the text “The morning train crossed the river as the sun rose over the city. A light rain began to fall.”

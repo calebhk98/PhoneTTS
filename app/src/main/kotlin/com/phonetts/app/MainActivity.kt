@@ -35,6 +35,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -74,6 +75,7 @@ import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.model.ModelParameter
 import com.phonetts.core.prefs.AppTheme
 import com.phonetts.core.text.DocumentId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -511,14 +513,16 @@ private fun HelpDestination(
     onBack: () -> Unit,
     onReplayTutorial: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     SimpleScaffold(title = "Help", onBack = onBack) {
         HelpScreen(
             // The durable error log's rows, newest-first, one formatted line each so the user has a
             // copyable "why" a model (e.g. a LiteRT .tflite) failed to load or run.
-            errorLogEntries = graph.durableErrorLog.entries().map { "[${it.source}] ${it.message}" },
+            errorLogEntries = graph.durableErrorLog.changes.collectAsState().value.filter { it.isFailure }
+                .map { "[${it.source}] ${it.formatted()}" },
             // Crash rows are written by CrashReporter's uncaught-exception handler and read back
             // here, so Help's copy/clear actually has something to show after a crash.
-            onClearErrorLog = { graph.durableErrorLog.clear() },
+            onClearErrorLog = { scope.launch(Dispatchers.IO) { graph.durableErrorLog.clearFailures() } },
             onReplayTutorial = onReplayTutorial,
         )
     }

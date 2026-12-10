@@ -83,6 +83,8 @@ class AppGraph(context: Context) {
     // Public: the generation/download notifiers (built in TtsViewModel / MainActivity) need the
     // application Context, and there is no reason to hide the already-app-scoped context from them.
     val appContext = context.applicationContext
+    val durableErrorLog = durableErrorLogFor(appContext)
+
 
     // Both pluggable backends live in one registry (spec §5.3): the ONNX Runtime the Tier-A/B
     // engines use, and the non-ONNX ggml NativeTtsRuntime that runs CosyVoice3's whole text→audio
@@ -92,7 +94,7 @@ class AppGraph(context: Context) {
     val runtimeRegistry =
         RuntimeRegistry().apply {
             register(OnnxRuntime())
-            register(MediaPipeSpeechRuntime(appContext.cacheDir))
+            register(MediaPipeSpeechRuntime(appContext.cacheDir, durableErrorLog))
             register(NativeCosyVoiceRuntime())
             // Registered UNCONDITIONALLY (never hidden behind a flag): ExecuTorch ships in the APK
             // via its Maven AAR, and the ggml bridge is present too. Both report isAvailable()=false
@@ -173,7 +175,7 @@ class AppGraph(context: Context) {
     // A `var`, not a `val`: HfDownloader captures its base dir at construction (its own File field
     // is fixed - that class is owned elsewhere and deliberately untouched here), so relocating
     // storage (issue #4/#5) rebuilds it via [relocateStorage] rather than mutating it in place.
-    var hfDownloader: HfDownloader = HfDownloader(modelsBaseDir(), importer)
+    var hfDownloader: HfDownloader = HfDownloader(modelsBaseDir(), importer, errorLog = durableErrorLog)
         private set
 
     // Checks GitHub Releases for a newer APK than the running build (BuildConfig.VERSION_NAME) and
@@ -184,7 +186,7 @@ class AppGraph(context: Context) {
     // to the browser - GitHub's asset URL redirects to a short-lived signed link that a queued or
     // retried browser download outlives, which is why those downloads "never finished". See
     // ApkUpdateDownloader's kdoc.
-    val apkUpdateDownloader = ApkUpdateDownloader(appContext.cacheDir)
+    val apkUpdateDownloader = ApkUpdateDownloader(appContext.cacheDir, durableErrorLog)
 
     // Manage (list sizes / delete) downloaded models. File I/O is injected so :core stays pure;
     // deleting the loaded model unloads it first and forgets its saved override (PrefsOverrideStore
@@ -244,7 +246,7 @@ class AppGraph(context: Context) {
 
         // rule #6: one engine loaded at a time, and its weights may live under the OLD base dir.
         engineManager.unloadCurrent()
-        hfDownloader = HfDownloader(modelsBaseDir(), importer)
+        hfDownloader = HfDownloader(modelsBaseDir(), importer, errorLog = durableErrorLog)
         // The old catalog may name models that no longer resolve at the new location (or, thanks to
         // the migration above, now genuinely do) - cleared and immediately re-scanned rather than
         // trusting stale entries, exactly [hydrate]'s own job, just triggered mid-session.
@@ -320,6 +322,8 @@ class AppGraph(context: Context) {
     // concurrently with startup is safe: an interrupted pass simply retries next launch.
     init {
         appScope.launch(Dispatchers.IO) {
+            hfDownloader.migrateDiagnostics(appContext.filesDir)
+            if (modelsBaseDir() != appContext.filesDir) hfDownloader.migrateDiagnostics()
             DocumentLibraryMigration.migrate(preferenceStore, documentLibrary, documentMemory)
         }
     }
@@ -350,13 +354,6 @@ class AppGraph(context: Context) {
     // backgrounded). One document over the same durable store the favorites/error log already use,
     // rather than another dozen loose SharedPreferences keys.
     val sessionState = SessionStateStore(durableStore)
-
-    /**
-     * The durable app-wide error/diagnostics log (issue #88 + #114): survives process death, unlike
-     * the in-memory Browse session error log. Provided here as the sink; routing the Browse
-     * search/size errors into it is a later, separate change (that VM is intentionally untouched now).
-     */
-    val durableErrorLog = DurableErrorLog(durableStore)
 
     /**
      * A fresh scratch file in app cache for a [com.phonetts.core.audio.buffer.ChunkSpill] (issue #34).
@@ -448,6 +445,10 @@ class AppGraph(context: Context) {
          * reads/writes, so anything recorded here shows up once the graph exists and MainActivity reads
          * it for the Help screen (issue: crash log).
          */
-        fun durableErrorLogFor(context: Context): DurableErrorLog = DurableErrorLog(FilesDurableStore(durableDir(context)))
+        private val errorLogs = mutableMapOf<java.io.File, DurableErrorLog>()
+
+        @Synchronized
+        fun durableErrorLogFor(context: Context): DurableErrorLog =
+            errorLogs.getOrPut(durableDir(context)) { DurableErrorLog(FilesDurableStore(durableDir(context))) }
     }
 }
