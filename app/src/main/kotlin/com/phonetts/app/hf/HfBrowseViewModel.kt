@@ -29,13 +29,13 @@ import com.phonetts.core.download.hf.HfRateLimitBackoff
 import com.phonetts.core.download.hf.HfRateLimitedException
 import com.phonetts.core.download.hf.HfResultFilters
 import com.phonetts.core.download.hf.HfResultsView
-import com.phonetts.core.download.hf.HfSupportedFilter
-import com.phonetts.core.download.hf.OfflineErrorHint
 import com.phonetts.core.download.hf.HfSizeEstimator
 import com.phonetts.core.download.hf.HfSizeParamFilter
 import com.phonetts.core.download.hf.HfSortOption
+import com.phonetts.core.download.hf.HfSupportedFilter
 import com.phonetts.core.download.hf.HfTreeEntry
 import com.phonetts.core.download.hf.HttpClient
+import com.phonetts.core.download.hf.OfflineErrorHint
 import com.phonetts.core.download.hf.QuantizationFilter
 import com.phonetts.core.download.hf.QuantizationVariant
 import com.phonetts.core.download.hf.needsEagerSizeFetch
@@ -204,12 +204,19 @@ class HfBrowseViewModel(
         runCatching { loadDiagnostics() }
     }
 
-    /** True if [rawId] (an [HfModelSummary.id] or [BuiltInModel.id]) is already on disk - resolved
-     * OR unresolved (bug #6: [ModelCatalog.isKnown], not [ModelCatalog.list] alone, so a
-     * downloaded-but-unidentified bundle shows "Installed" rather than inviting a redownload). Read
-     * straight from the catalog (the SSOT) on every call rather than a locally cached copy, so it
-     * can never drift stale. */
-    fun isInstalled(rawId: String): Boolean = modelCatalog.isKnown(ModelStorage.sanitize(rawId))
+    /** True for downloaded files whether or not a registered engine has claimed the bundle. */
+    fun isInstalled(rawId: String): Boolean = localStatus(rawId) != LocalModelStatus.NOT_DOWNLOADED
+
+    val modelCatalogRevision = modelCatalog.revision
+
+    fun localStatus(rawId: String): LocalModelStatus {
+        val bundleId = ModelStorage.sanitize(rawId)
+        return when {
+            modelCatalog.get(bundleId) != null -> LocalModelStatus.ENGINE_CONFIGURED
+            modelCatalog.isKnown(bundleId) -> LocalModelStatus.ENGINE_REQUIRED
+            else -> LocalModelStatus.NOT_DOWNLOADED
+        }
+    }
 
     /** The current results after [HfBrowseUiState.sort]/[HfBrowseUiState.tagFilter] are applied - a
      * pure recompute over already-fetched data (issue #6), never a second network call. Takes
@@ -246,6 +253,7 @@ class HfBrowseViewModel(
                 state.tagFilter,
                 HfResultFilters(
                     sizeEstimates = state.sizeEstimates,
+                    modelEstimates = state.modelEstimates,
                     sizeFilter = state.sizeFilter,
                     language = state.languageFilter,
                     rtfEstimates = rtfEstimates(results),
@@ -750,21 +758,29 @@ class HfBrowseViewModel(
     }
 
     fun download(model: HfModelSummary) {
-        if (mutableState.value.isDownloading(model.id)) return // already fetching this repo
-        retryActions[model.id] = { download(model) }
-        beginTracking(model.id)
-        downloadJobs[model.id] =
-            viewModelScope.launch {
-                // Bug fix: [onFilesListed] (quantization classification + starting the plan) used to
-                // run in a separate `.onSuccess { }` NOT covered by this runCatching - only the
-                // network call itself was protected, so any exception while classifying a real repo's
-                // file tree would crash the app instead of failing this one download. Moved inside so
-                // it routes through the same [failDownload] path as a network failure would.
-                runCatching {
-                    val files = withContext(Dispatchers.IO) { catalog.listFiles(model.id) }
-                    onFilesListed(model.id, files)
-                }.onFailure { e -> failDownload(model.id, model.id, e) }
+        val current = mutableState.value
+        if (current.reviewingId != null || current.variantChoice != null || current.downloadReview != null ||
+            current.isDownloading(model.id) || isInstalled(model.id)
+        ) return
+        mutableState.update { it.copy(reviewingId = model.id) }
+        viewModelScope.launch {
+            try {
+                val files = withContext(Dispatchers.IO) { catalog.listFiles(model.id) }
+                if (QuantizationFilter.requiresChoice(files)) {
+                    val choice = VariantChoice(model.id, files, QuantizationFilter.knownVariants(files).toList())
+                    mutableState.update { it.copy(variantChoice = choice) }
+                } else {
+                    reviewPlan(model.id, HfDownloadPlan.forFiles(model.id, files))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = logError(model.id, e)
+                mutableState.update { it.copy(error = message) }
+            } finally {
+                mutableState.update { it.copy(reviewingId = null) }
             }
+        }
     }
 
     /**
@@ -798,6 +814,8 @@ class HfBrowseViewModel(
                         withContext(Dispatchers.IO) { catalog.listFiles(modelId) }
                     }
                 val estimate = HfSizeEstimator.estimate(files)
+                val variants = QuantizationFilter.requiresChoice(files)
+                val modelEstimate = HfSizeEstimator.singleWeightEstimate(files)
                 // One fetch fills three facts the UI/filters need: the download size, how
                 // runnable the repo is (badge #108 + Supported filter #107), and which formats it
                 // ships (Format filter #107). [modelId] is the HF repo id, so it sharpens the
@@ -808,6 +826,8 @@ class HfBrowseViewModel(
                     it.copy(
                         sizeLoading = it.sizeLoading - modelId,
                         sizeEstimates = it.sizeEstimates + (modelId to estimate),
+                        variantRepositories = if (variants) it.variantRepositories + modelId else it.variantRepositories,
+                        modelEstimates = if (modelEstimate == null) it.modelEstimates else it.modelEstimates + (modelId to modelEstimate),
                         compatibility = it.compatibility + (modelId to runnability),
                         fileFormats = it.fileFormats + (modelId to formats),
                     )
@@ -853,30 +873,50 @@ class HfBrowseViewModel(
         if (mutableState.value.variantChoice?.modelId == modelId) cancelVariantChoice()
     }
 
-    // If the repo ships one precision (or none classifiable), download it straight away; if it
-    // genuinely ships more than one KNOWN precision, surface a picker so the user fetches only the
-    // one they want (issue #9: an ambiguously-named auxiliary weight file must not force a prompt).
-    private fun onFilesListed(
-        modelId: String,
-        files: List<HfTreeEntry>,
-    ) {
-        if (!QuantizationFilter.requiresChoice(files)) {
-            runDownload(modelId, HfDownloadPlan.forFiles(modelId, files))
-            return
-        }
-        endTracking(modelId)
-        val variants = QuantizationFilter.knownVariants(files).toList()
-        mutableState.update { it.copy(variantChoice = VariantChoice(modelId, files, variants)) }
-    }
-
-    /** Download only the chosen precision's weights (plus the shared config/tokenizer files). */
     fun chooseVariant(variant: QuantizationVariant) {
         val choice = mutableState.value.variantChoice ?: return
-        mutableState.update { it.copy(variantChoice = null) }
-        runDownload(choice.modelId, HfQuantizedDownloadPlan.forVariant(choice.modelId, choice.files, variant))
+        if (variant !in choice.variants) return
+        mutableState.update { it.copy(variantChoice = null, reviewingId = choice.modelId) }
+        viewModelScope.launch {
+            try {
+                reviewPlan(choice.modelId, HfQuantizedDownloadPlan.forVariant(choice.modelId, choice.files, variant))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = logError(choice.modelId, e)
+                mutableState.update { it.copy(error = message) }
+            } finally {
+                mutableState.update { it.copy(reviewingId = null) }
+            }
+        }
     }
 
     fun cancelVariantChoice() = mutableState.update { it.copy(variantChoice = null) }
+
+    private suspend fun reviewPlan(modelId: String, items: List<HfDownloadItem>) {
+        val review = withContext(Dispatchers.IO) {
+            require(items.isNotEmpty()) { "The repository has no downloadable model files." }
+            val selectedFiles = items.map { HfTreeEntry(HfTreeEntry.TYPE_FILE, it.relativePath, it.sizeBytes) }
+            DownloadReview(
+                modelId,
+                items,
+                HfCompatibility.classify(selectedFiles, modelId),
+                downloader.exceedsStorageFor(modelId, items),
+            )
+        }
+        mutableState.update { it.copy(downloadReview = review) }
+    }
+
+    fun confirmDownload() {
+        val review = mutableState.value.downloadReview ?: return
+        if (review.freeStorageExceeded || mutableState.value.isDownloading(review.modelId)) return
+        cancelDownloadReview()
+        if (isInstalled(review.modelId)) return
+        retryActions[review.modelId] = { runDownload(review.modelId, review.items) }
+        runDownload(review.modelId, review.items)
+    }
+
+    fun cancelDownloadReview() = mutableState.update { it.copy(downloadReview = null) }
 
     // [displayName] defaults to [modelId] - right for a browsed HF repo, whose id (e.g.
     // "hexgrad/Kokoro-82M") is already the label shown in ModelRow; downloadBuiltIn passes the
@@ -1064,7 +1104,9 @@ class HfBrowseViewModel(
      * registered one - it was stale, and a stale "not wired yet" note is worse than none, because
      * it invites someone to wire it a second time.)
      */
-    fun onConnectivityAvailable() = resumeFailedDownloads()
+    fun onConnectivityAvailable() {
+        viewModelScope.launch { resumeFailedDownloads() }
+    }
 
     /** Appends [e] to the retained error log (issue #3), bounded to [MAX_HF_ERROR_LOG] entries, and
      * returns a display message for the caller's own inline banner. Every search/size/download

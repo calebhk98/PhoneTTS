@@ -1,6 +1,7 @@
 package com.phonetts.app
 
 import android.os.Build
+import androidx.annotation.RequiresApi
 import java.io.File
 
 /**
@@ -59,6 +60,7 @@ object ModelStorage {
             return runCatching { walk(dir) }.getOrDefault(0L)
         }
 
+        @RequiresApi(Build.VERSION_CODES.O)
         private fun walk(dir: File): Long {
             val path = dir.toPath()
             return java.nio.file.Files.walk(path).use { stream ->

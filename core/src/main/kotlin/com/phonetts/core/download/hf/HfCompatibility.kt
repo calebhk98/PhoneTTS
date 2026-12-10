@@ -1,44 +1,28 @@
 package com.phonetts.core.download.hf
 
-/**
- * How runnable a browsed repo's files are on THIS app, so the Browse screen can say something honest
- * instead of a single "Not yet supported" that wrongly implies everything is merely unimplemented
- * (issue #108). Outcomes are derived from file extensions / patterns only (spec rule 1: no
- * hardcoded model-name list):
- *
- * - [RUNNABLE]: the repo ships something a registered runtime loads today - an `.onnx` graph, or a
- *   native GGUF stack (either a `<name>.gguf` with its `<name>.gguf.json` manifest, per
- *   `GgmlTtsEngine`, or the full multi-stage native pipeline `CosyVoice2Engine` requires).
- * - [NEEDS_CONVERSION]: a format that could, with offline work, become runnable here - raw PyTorch /
- *   safetensors, NVIDIA NeMo (`.nemo`), TensorFlow Lite (`.tflite`), or a bare `.gguf` missing the
- *   manifest the ggml engine needs. Not "coming soon" inside the app; the user converts it first.
- * - [CHECK_AFTER_IMPORT]: a LiteRT-LM container whose header must be inspected locally to know whether
- *   it matches an engine's supported exports.
- * - [IMPOSSIBLE]: Apple-only formats - MLX (Metal) and CoreML (Neural Engine). No Android runtime
- *   exists for these and none ever will in this app; the honest path is an ONNX sibling.
- *
- * The badge never blocks the download itself - the user may deliberately want the weights on disk.
- */
+/** File-tree evidence before a local engine has inspected a bundle. */
 enum class RunCompatibility {
     RUNNABLE,
     NEEDS_CONVERSION,
     IMPOSSIBLE,
     CHECK_AFTER_IMPORT,
+    UNKNOWN,
 }
 
 object HfCompatibility {
     /**
-     * True if [files] contains at least one file whose extension a registered runtime in this app can
-     * load today. Kept for existing callers; equivalent to [classify] returning [RunCompatibility.RUNNABLE].
+     * True if [files] contains at least one file whose extension a runtime in this app may
+     * be able to load. Equivalent to [classify] returning [RunCompatibility.RUNNABLE].
      */
     fun hasRunnableFiles(files: List<HfTreeEntry>): Boolean = classify(files) == RunCompatibility.RUNNABLE
 
     /**
-     * Classify a repo's file tree into the [RunCompatibility] buckets. [repoId] (e.g.
+     * Classify a repo's file tree using [RunCompatibility]. [repoId] (e.g.
      * `mlx-community/Kokoro-82M`) is optional but sharpens Apple detection, since MLX weights ship as
      * `.safetensors` and are otherwise indistinguishable from a convertible PyTorch export by
-     * extension alone. Precedence: a genuinely runnable file wins over everything; an explicit
-     * Apple-only signal wins over an otherwise-convertible original; convertible is the default.
+     * extension alone. Android graphs and LiteRT-LM containers take precedence over Apple signals.
+     * LiteRT-LM needs local inspection. Other recognized weights need a compatible export.
+     * Unrecognized trees stay unknown.
      */
     fun classify(
         files: List<HfTreeEntry>,
@@ -49,20 +33,23 @@ object HfCompatibility {
             hasRunnableWeights(paths) -> RunCompatibility.RUNNABLE
             paths.any { extensionOf(it) == LITERT_LM_EXTENSION } -> RunCompatibility.CHECK_AFTER_IMPORT
             isAppleOnly(paths, repoId) -> RunCompatibility.IMPOSSIBLE
-            else -> RunCompatibility.NEEDS_CONVERSION
+            paths.any { HfDownloadPlan.isEssentialPayload(it) } -> RunCompatibility.NEEDS_CONVERSION
+            else -> RunCompatibility.UNKNOWN
         }
     }
 
     private fun hasRunnableWeights(paths: List<String>): Boolean {
-        if (paths.any { extensionOf(it) == ONNX_EXTENSION }) return true
+        if (paths.any { extensionOf(it) in ANDROID_GRAPH_EXTENSIONS }) return true
         return hasRunnableGguf(paths)
     }
 
     // A GGUF is runnable only with either its `.gguf.json` manifest (GgmlTtsEngine) or the full native
     // multi-stage pipeline (CosyVoice2Engine); a bare single `.gguf` is NOT runnable (issue #108).
     private fun hasRunnableGguf(paths: List<String>): Boolean {
-        if (paths.none { extensionOf(it) == GGUF_EXTENSION }) return false
-        if (paths.any { it.endsWith(".$GGUF_EXTENSION.json") }) return true
+        val weights = paths.filter { extensionOf(it) == GGUF_EXTENSION }
+        if (weights.isEmpty()) return false
+        val fileNames = paths.toSet()
+        if (weights.any { "$it.json" in fileNames }) return true
         return NATIVE_GGUF_STAGES.all { stage ->
             paths.any { extensionOf(it) == GGUF_EXTENSION && it.lowercase().contains(stage) }
         }
@@ -87,7 +74,7 @@ object HfCompatibility {
 
     private fun extensionOf(path: String): String = path.substringAfterLast('.', missingDelimiterValue = "").lowercase()
 
-    private const val ONNX_EXTENSION = "onnx"
+    private val ANDROID_GRAPH_EXTENSIONS = setOf("onnx", "tflite", "pte")
     private const val GGUF_EXTENSION = "gguf"
     private const val LITERT_LM_EXTENSION = "litertlm"
     private val APPLE_TOKENS = setOf("mlx", "coreml", "mlpackage", "mlmodel", "mlmodelc")

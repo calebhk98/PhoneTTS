@@ -70,9 +70,9 @@ fun ModelPicker(
     selected: ModelDescriptor?,
     onSelect: (ModelDescriptor) -> Unit,
     modifier: Modifier = Modifier,
-    /** True (the main Voice card): an unlabeled OutlinedTextField. False (Mix/Compare): a labeled TextField. */
+    /** Chooses the outlined or filled text field style. */
     outlined: Boolean = true,
-    /** Field label, only rendered when [outlined] is false (Mix/Compare's "Model" label). */
+    /** Optional field label. */
     label: String? = null,
     /** Text shown when nothing is selected yet. */
     placeholder: String = "Select a model",
@@ -92,6 +92,7 @@ fun ModelPicker(
                 onValueChange = {},
                 readOnly = true,
                 singleLine = true,
+                label = label?.let { { Text(it) } },
                 supportingText = summary?.let { s -> selected?.let { { Text(s(it)) } } },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                 modifier = fieldModifier,
@@ -101,6 +102,7 @@ fun ModelPicker(
                 value = selected?.displayName ?: placeholder,
                 onValueChange = {},
                 readOnly = true,
+                singleLine = true,
                 label = label?.let { { Text(it) } },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                 modifier = fieldModifier,
@@ -168,6 +170,7 @@ fun VoicePicker(
                 onValueChange = {},
                 readOnly = true,
                 singleLine = true,
+                label = label?.let { { Text(it) } },
                 supportingText = if (twoLine) selected?.let { { Text(voiceLabel(it)) } } else null,
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                 modifier = fieldModifier,
@@ -177,6 +180,7 @@ fun VoicePicker(
                 value = selectedName,
                 onValueChange = {},
                 readOnly = true,
+                singleLine = true,
                 label = label?.let { { Text(it) } },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
                 modifier = fieldModifier,
@@ -301,18 +305,20 @@ fun UnifiedVoicePicker(
     onPick: (modelId: String, voiceId: String) -> Unit,
     onToggleFavorite: (modelId: String, voice: Voice) -> Unit,
     modifier: Modifier = Modifier,
+    currentVoice: Voice? = null,
 ) {
     var showSheet by remember { mutableStateOf(false) }
     val selectedModel = models.firstOrNull { it.modelId == selectedModelId }
-    val selectedVoice = selectedModel?.voices?.firstOrNull { it.id == selectedVoiceId }
+    val selectedVoice = currentVoice ?: selectedModel?.voices?.firstOrNull { it.id == selectedVoiceId }
     ListItem(
-        headlineContent = { Text(selectedVoice?.name ?: "Select a voice") },
+        headlineContent = { Text(selectedVoice?.name ?: "Select a voice", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
         supportingContent =
             selectedModel?.let { model ->
-                { Text("${model.displayName}${selectedVoice?.let { " · ${it.language}" }.orEmpty()}") }
+                { Text("${model.displayName}${selectedVoice?.let { " · ${it.language}" }.orEmpty()}", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
             },
         trailingContent = { Icon(Icons.Filled.ChevronRight, contentDescription = null) },
-        modifier = modifier.fillMaxWidth().clickable { showSheet = true },
+        colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = modifier.fillMaxWidth().clickable(onClickLabel = "Choose voice") { showSheet = true },
     )
     if (!showSheet) return
     VoicePickerSheet(

@@ -86,25 +86,21 @@ object TextChunker : Chunker {
         val offset = charOffset.coerceIn(0, text.length)
         // The first sentence whose last character is at/after the offset owns it. Offsets past every
         // sentence's end fall in the trailing sentence, i.e. the last one.
-        val index = chunkEndOffsets(text, sentences).indexOfFirst { offset <= it }
+        val index = locateSentences(text, sentences).indexOfFirst { offset <= it.last }
         return if (index < 0) sentences.lastIndex else index
     }
 
-    // The index (in [text]'s coordinates) of the last character of each sentence, found by locating
-    // each of [sentences] in turn starting from where the previous one ended. Kept jump-free (no
-    // break/continue) so it reads as a straight scan.
-    private fun chunkEndOffsets(
+    /** Maps the same chunks used by synthesis onto the original, unmodified document. */
+    fun locateSentences(
         text: String,
-        sentences: List<String>,
-    ): List<Int> {
-        val ends = mutableListOf<Int>()
+        sentences: List<String> = intoSentences(text),
+    ): List<IntRange> {
         var searchFrom = 0
-        for (sentence in sentences) {
+        return sentences.map { sentence ->
             val start = text.indexOf(sentence, searchFrom).coerceAtLeast(searchFrom)
             val end = start + sentence.length
-            ends.add((end - 1).coerceAtLeast(searchFrom))
             searchFrom = end
+            start until end
         }
-        return ends
     }
 }

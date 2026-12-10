@@ -1,56 +1,92 @@
 package com.phonetts.app.ui.nav
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
 import com.phonetts.app.Screen
+import com.phonetts.app.ui.theme.PhoneTtsLayout
 
-/**
- * The single bottom [NavigationBar] for the app's 4 top-level places - replaces the
- * hamburger-drawer-for-everything nav (a drawer is the worse option on a phone-width screen; see
- * [BottomDestination]'s doc for the Material 3 guidance this follows). Always visible, including
- * on a Settings row's own detail screen (Stats/Benchmarks/Help), so there is always one tap to any
- * other place without backing out first - and, just as importantly, [NavigationBar] is what
- * actually consumes the navigation-bar system inset on every screen, since it applies that inset
- * itself by default (required for edge-to-edge, targetSdk 35).
- */
 @Composable
 fun AppNavigationBar(current: Screen, onSelect: (Screen) -> Unit) {
     val activeDestination = current.parentBottomDestination()
-    NavigationBar {
-        BottomDestination.entries.forEach { destination ->
-            NavigationBarItem(
-                selected = destination == activeDestination,
-                onClick = { onSelect(destination.screen) },
-                icon = { Icon(destination.icon, contentDescription = destination.label) },
-                label = { Text(destination.label) },
-            )
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding(), contentAlignment = Alignment.Center) {
+                val destinations = BottomDestination.entries
+                val labelStyle = MaterialTheme.typography.labelMedium
+                val measurer = rememberTextMeasurer()
+                val cellWidth = minOf(maxWidth, PhoneTtsLayout.contentMaxWidth) / destinations.size
+                val labelFits = with(LocalDensity.current) {
+                    destinations.all { measurer.measure(it.label, style = labelStyle).size.width.toDp() + 8.dp <= cellWidth }
+                }
+                Row(Modifier.widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxWidth().selectableGroup()) {
+                    destinations.forEach { destination ->
+                        val selected = destination == activeDestination
+                        val foreground = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(
+                            modifier = Modifier.weight(1f)
+                                .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(destination.screen) })
+                                .semantics { if (!labelFits) contentDescription = destination.label }
+                                .heightIn(min = PhoneTtsLayout.touchTarget)
+                                .padding(vertical = PhoneTtsLayout.tight),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                Icon(
+                                    destination.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp).size(PhoneTtsLayout.iconSize),
+                                    tint = foreground,
+                                )
+                            }
+                            if (labelFits) Text(destination.label, style = labelStyle, color = foreground, maxLines = 1)
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-/**
- * Which [BottomDestination] a screen "lives under", for highlighting the bar. Stats/Benchmarks/Help
- * are reached from Settings' own rows, so all three (and Settings itself) highlight Settings;
- * Browse/Manage/Mix/Compare are reached from the Voices hub's tabs, so all four (and Voices itself)
- * highlight Voices. Onboarding never reaches this call - it is shown full-bleed before the bar
- * exists at all (see MainActivity's `AppNav`).
- *
- * An exhaustive `when` over [Screen] on purpose: a newly added `Screen` value that isn't handled
- * here is a compile error, not a silently-unreachable destination.
- */
 fun Screen.parentBottomDestination(): BottomDestination =
     when (this) {
         Screen.MAIN, Screen.ONBOARDING -> BottomDestination.HOME
@@ -59,34 +95,32 @@ fun Screen.parentBottomDestination(): BottomDestination =
         Screen.SETTINGS, Screen.STATS, Screen.BENCHMARK, Screen.HELP -> BottomDestination.SETTINGS
     }
 
-/**
- * A plain top app bar with a title and, optionally, a back arrow - used for the top-level tab
- * screens (no [onBack]: Library, Voices, Settings) and for a Settings row's own detail screen
- * (with [onBack] returning to Settings: Stats, Benchmarks, Help). No hamburger, no drawer: the
- * always-present [AppNavigationBar] is the one way to jump anywhere else instead.
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SimpleScaffold(
-    title: String,
-    onBack: (() -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(title) },
-                navigationIcon = { onBack?.let { BackIcon(it) } },
-            )
-        },
-    ) { innerPadding ->
-        Surface(modifier = Modifier.fillMaxSize().padding(innerPadding)) { content() }
+fun ScreenHeader(title: String, navigation: (@Composable () -> Unit)? = null) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
+            Row(
+                Modifier.align(Alignment.Center).widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxWidth()
+                    .heightIn(min = PhoneTtsLayout.toolbarMinHeight)
+                    .padding(start = if (navigation == null) PhoneTtsLayout.margin else PhoneTtsLayout.tight, end = PhoneTtsLayout.margin),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                navigation?.invoke()
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+            }
+        }
     }
 }
 
 @Composable
-private fun BackIcon(onBack: () -> Unit) {
-    IconButton(onClick = onBack) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+fun SimpleScaffold(title: String, onBack: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        val navigation: (@Composable () -> Unit)? = onBack?.let { goBack ->
+            { IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } }
+        }
+        ScreenHeader(title, navigation)
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxSize()) { content() }
+        }
     }
 }

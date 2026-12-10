@@ -1,5 +1,6 @@
 package com.phonetts.app.hf
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -52,7 +53,7 @@ class DownloadNotifier(private val context: Context) {
                 .setContentText(progressText(bytesDone, bytesTotal))
                 .setOngoing(true)
         applyProgress(builder, bytesDone, bytesTotal)
-        manager.notify(notificationId(modelId), builder.build())
+        post(modelId, builder.build())
     }
 
     /** Replace the progress row with a brief "done" notification that the user can dismiss (unlike
@@ -68,7 +69,7 @@ class DownloadNotifier(private val context: Context) {
                 .setOngoing(false)
                 .setAutoCancel(true)
                 .build()
-        manager.notify(notificationId(modelId), notification)
+        post(modelId, notification)
     }
 
     /** Replace the progress row with a failure notification naming the reason (mirrors
@@ -87,7 +88,15 @@ class DownloadNotifier(private val context: Context) {
                 .setOngoing(false)
                 .setAutoCancel(true)
                 .build()
-        manager.notify(notificationId(modelId), notification)
+        post(modelId, notification)
+    }
+
+    private fun post(modelId: String, notification: Notification) {
+        try {
+            manager.notify(notificationId(modelId), notification)
+        } catch (_: SecurityException) {
+            // Permission can change after the preflight check.
+        }
     }
 
     /** Drops [modelId]'s notification outright - used when the user cancels from the in-app row, so

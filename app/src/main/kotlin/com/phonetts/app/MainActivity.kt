@@ -9,31 +9,44 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
-import com.phonetts.app.playback.PlaybackService
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -41,6 +54,7 @@ import com.phonetts.app.benchmark.BenchmarkScreen
 import com.phonetts.app.benchmark.BenchmarkViewModel
 import com.phonetts.app.library.ReadingLibraryScreen
 import com.phonetts.app.library.ReadingLibraryViewModel
+import com.phonetts.app.playback.PlaybackService
 import com.phonetts.app.stats.StatsScreen
 import com.phonetts.app.stats.StatsViewModel
 import com.phonetts.app.ui.HelpScreen
@@ -58,8 +72,9 @@ import com.phonetts.app.ui.nav.VoicesTab
 import com.phonetts.app.ui.nav.voicesTabFor
 import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.model.ModelParameter
-import com.phonetts.core.text.DocumentId
 import com.phonetts.core.prefs.AppTheme
+import com.phonetts.core.text.DocumentId
+import kotlinx.coroutines.launch
 
 /**
  * Every screen in the app. The navigation model derived from this enum lives in
@@ -121,6 +136,14 @@ class MainActivity : ComponentActivity() {
             // whole tree; persisted through AppThemePreference so it survives relaunch.
             var theme by remember { mutableStateOf(graph.appThemePreference.selected()) }
             PhoneTtsTheme(theme = theme) {
+                val lightBars = MaterialTheme.colorScheme.surfaceContainerLow.luminance() > 0.5f
+                val lightNavigation = MaterialTheme.colorScheme.surfaceContainer.luminance() > 0.5f
+                SideEffect {
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = lightBars
+                        isAppearanceLightNavigationBars = lightNavigation
+                    }
+                }
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     AppNav(
                         graph = graph,
@@ -241,13 +264,6 @@ private fun PlaybackService.LocalBinder?.toSleepTimerHandle(): SleepTimerHandle 
     }
 }
 
-/**
- * The app's whole navigation state: which [Screen] is current, and (only meaningful while on
- * [Screen.VOICES]) which [VoicesTab] the hub is showing. Onboarding is a special case rendered
- * full-bleed with no bottom nav at all, exactly as before; everything else sits inside one
- * [Scaffold] whose `bottomBar` is the always-present [AppNavigationBar] (native IA: a bottom nav
- * bar for 3-5 places, never a hamburger drawer - see `com.phonetts.app.ui.nav.BottomDestination`).
- */
 @Composable
 private fun AppNav(
     graph: AppGraph,
@@ -259,10 +275,10 @@ private fun AppNav(
 ) {
     // First run lands on the walkthrough; every launch after it has been dismissed goes straight
     // to the reader. remember{} reads the flag once so dismissing it mid-session sticks.
-    var screen by remember {
+    var screen by rememberSaveable {
         mutableStateOf(if (graph.onboardingState.hasSeenOnboarding()) Screen.MAIN else Screen.ONBOARDING)
     }
-    var voicesTab by remember { mutableStateOf(VoicesTab.BROWSE) }
+    var voicesTab by rememberSaveable { mutableStateOf(VoicesTab.BROWSE) }
     val binder by binderState
 
     // Load shared/handed-in text into the reader once, when the activity was opened via a share.
@@ -293,22 +309,34 @@ private fun AppNav(
         }
     }
 
+    val backDestination = when (screen) {
+        Screen.STATS, Screen.BENCHMARK, Screen.HELP -> Screen.SETTINGS
+        else -> Screen.MAIN
+    }
+    BackHandler(enabled = screen != Screen.MAIN) { navigateTo(backDestination) }
+    val stateHolder = rememberSaveableStateHolder()
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
-        bottomBar = { AppNavigationBar(current = screen, onSelect = navigateTo) },
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = { if (!keyboardVisible) AppNavigationBar(current = screen, onSelect = navigateTo) },
     ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            AppNavContent(
-                screen = screen,
-                voicesTab = voicesTab,
-                graph = graph,
-                ttsViewModel = ttsViewModel,
-                binder = binder,
-                theme = theme,
-                onThemeSelected = onThemeSelected,
-                onNavigate = navigateTo,
-                onSelectVoicesTab = { voicesTab = it },
-                onBackToSettings = { screen = Screen.SETTINGS },
-            )
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
+            stateHolder.SaveableStateProvider(screen.name) {
+                AppNavContent(
+                    screen = screen,
+                    voicesTab = voicesTab,
+                    graph = graph,
+                    ttsViewModel = ttsViewModel,
+                    binder = binder,
+                    theme = theme,
+                    onThemeSelected = onThemeSelected,
+                    onNavigate = navigateTo,
+                    onSelectVoicesTab = { voicesTab = it },
+                    onBackToSettings = { screen = Screen.SETTINGS },
+                )
+            }
         }
     }
 }
@@ -374,12 +402,13 @@ private fun LibraryDestination(
     SimpleScaffold(title = "Library") {
         ReadingLibraryScreen(
             viewModel = libraryViewModel,
+            currentText = ttsState.text,
             onOpen = { document, resume ->
                 // Loads the saved text into the SAME main-screen TtsViewModel the reader already
                 // uses; setText() itself looks up any saved DocumentMemory position for this
                 // content-derived id, so "resume" just reuses resumeFromSaved() - no second resume
                 // mechanism.
-                ttsViewModel.setText(document.text)
+                ttsViewModel.setText(document.text, restorePosition = resume)
                 restorePerDocumentVoice(graph, ttsViewModel, document.text)
                 if (resume) ttsViewModel.resumeFromSaved()
                 onNavigateHome()

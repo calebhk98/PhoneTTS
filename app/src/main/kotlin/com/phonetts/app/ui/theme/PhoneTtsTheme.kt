@@ -2,8 +2,11 @@ package com.phonetts.app.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -11,64 +14,101 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import com.phonetts.core.prefs.AppTheme
 
-private val Purple40 = Color(0xFF6650A4)
-private val PurpleGrey40 = Color(0xFF625B71)
-private val Pink40 = Color(0xFF7D5260)
-private val Purple80 = Color(0xFFD0BCFF)
-private val PurpleGrey80 = Color(0xFFCCC2DC)
-private val Pink80 = Color(0xFFEFB8C8)
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF245CB7),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD8E5FF),
+    onPrimaryContainer = Color(0xFF112F5E),
+    secondary = Color(0xFF465878),
+    secondaryContainer = Color(0xFFDEE7F8),
+    onSecondaryContainer = Color(0xFF243B5F),
+    background = Color(0xFFF8F9FE),
+    surface = Color(0xFFF8F9FE),
+    surfaceContainerLow = Color(0xFFF1F3FA),
+    surfaceContainer = Color(0xFFEBEEF7),
+    surfaceContainerHigh = Color(0xFFE4E8F3),
+    onSurface = Color(0xFF181D29),
+    onBackground = Color(0xFF181D29),
+    onSurfaceVariant = Color(0xFF495365),
+    outline = Color(0xFF6F788A),
+    outlineVariant = Color(0xFFC5CCDA),
+)
 
-private val LightColors =
-    lightColorScheme(
-        primary = Purple40,
-        secondary = PurpleGrey40,
-        tertiary = Pink40,
-    )
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF9CBCFF),
+    onPrimary = Color(0xFF10284D),
+    primaryContainer = Color(0xFF354A72),
+    onPrimaryContainer = Color(0xFFEDF2FF),
+    secondary = Color(0xFFC1CDE5),
+    secondaryContainer = Color(0xFF354566),
+    onSecondaryContainer = Color(0xFFF0F4FF),
+    background = Color(0xFF141416),
+    surface = Color(0xFF141416),
+    surfaceContainerLow = Color(0xFF1A1B20),
+    surfaceContainer = Color(0xFF202024),
+    surfaceContainerHigh = Color(0xFF292B32),
+    onSurface = Color(0xFFF1F1F5),
+    onBackground = Color(0xFFF1F1F5),
+    onSurfaceVariant = Color(0xFFB9BBC6),
+    outline = Color(0xFF858A9A),
+    outlineVariant = Color(0xFF414552),
+    error = Color(0xFFFFB4AD),
+    onError = Color(0xFF660009),
+)
 
-private val DarkColors =
-    darkColorScheme(
-        primary = Purple80,
-        secondary = PurpleGrey80,
-        tertiary = Pink80,
-    )
+private val SepiaColors = LightColors.copy(
+    primary = Color(0xFF745322),
+    primaryContainer = Color(0xFFEFDBB6),
+    onPrimaryContainer = Color(0xFF422D0A),
+    secondary = Color(0xFF6B5A44),
+    secondaryContainer = Color(0xFFEDDBBC),
+    onSecondaryContainer = Color(0xFF392C1C),
+    background = Color(0xFFF4ECD8),
+    surface = Color(0xFFF4ECD8),
+    surfaceContainerLow = Color(0xFFF2E8D2),
+    surfaceContainer = Color(0xFFEFE4CA),
+    surfaceContainerHigh = Color(0xFFE8DABC),
+    onBackground = Color(0xFF3E3524),
+    onSurface = Color(0xFF3E3524),
+    onSurfaceVariant = Color(0xFF584A36),
+    outline = Color(0xFF79694D),
+    outlineVariant = Color(0xFFC8B99C),
+)
 
-// Warm, paper-like palette for long reading - low blue light, low glare. A light-family scheme.
-private val SepiaColors =
-    lightColorScheme(
-        primary = Color(0xFF7A5C2E),
-        secondary = Color(0xFF6B5A44),
-        tertiary = Color(0xFF8A6D3B),
-        background = Color(0xFFF4ECD8),
-        surface = Color(0xFFEFE6CE),
-        onBackground = Color(0xFF3E3524),
-        onSurface = Color(0xFF3E3524),
-    )
+private val TrueBlackColors = DarkColors.copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceContainerLow = Color(0xFF0C0D10),
+    surfaceContainer = Color(0xFF131419),
+    surfaceContainerHigh = Color(0xFF1D2028),
+)
 
-// Pure-black surfaces so OLED pixels switch off - maximum battery saving in a dark room.
-private val TrueBlackColors =
-    darkColorScheme(
-        primary = Purple80,
-        secondary = PurpleGrey80,
-        tertiary = Pink80,
-        background = Color(0xFF000000),
-        surface = Color(0xFF000000),
-        onBackground = Color(0xFFE6E6E6),
-        onSurface = Color(0xFFE6E6E6),
-    )
+private val HighContrastColors = LightColors.copy(
+    primary = Color(0xFF0033CC),
+    onPrimary = Color.White,
+    background = Color.White,
+    surface = Color.White,
+    surfaceContainerLow = Color.White,
+    surfaceContainer = Color(0xFFF7F8FC),
+    surfaceContainerHigh = Color(0xFFEDF0F8),
+    onBackground = Color.Black,
+    onSurface = Color.Black,
+    onSurfaceVariant = Color.Black,
+    outline = Color.Black,
+    outlineVariant = Color(0xFF707070),
+)
 
-// Maximum legibility: pure black text on pure white with a single saturated accent.
-private val HighContrastColors =
-    lightColorScheme(
-        primary = Color(0xFF0033CC),
-        secondary = Color(0xFF000000),
-        tertiary = Color(0xFF0033CC),
-        background = Color(0xFFFFFFFF),
-        surface = Color(0xFFFFFFFF),
-        onBackground = Color(0xFF000000),
-        onSurface = Color(0xFF000000),
-    )
+private val DefaultType = Typography()
+private val PhoneTypography = Typography(
+    titleLarge = DefaultType.titleLarge.copy(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = DefaultType.titleMedium.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = DefaultType.titleSmall.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
+    bodySmall = DefaultType.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+)
 
 /**
  * App-wide Material3 theme. Its color scheme is derived from the user's [AppTheme] choice ([theme]):
@@ -82,7 +122,15 @@ fun PhoneTtsTheme(
     theme: AppTheme = AppTheme.SYSTEM,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(colorScheme = colorSchemeFor(theme), content = content)
+    MaterialTheme(
+        colorScheme = colorSchemeFor(theme),
+        typography = PhoneTypography,
+        shapes = Shapes(
+            small = RoundedCornerShape(PhoneTtsLayout.controlCorner),
+            medium = RoundedCornerShape(PhoneTtsLayout.corner),
+        ),
+        content = content,
+    )
 }
 
 @Composable

@@ -2,31 +2,29 @@ package com.phonetts.app.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,6 +40,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.backup.BackupSection
 import com.phonetts.app.ui.nav.SettingsRow
+import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.SectionHeading
+import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.audio.transform.BassCut
 import com.phonetts.core.audio.transform.DeEsser
 import com.phonetts.core.audio.transform.PresenceBoost
@@ -91,11 +92,12 @@ fun SettingsScreen(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
+        verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.sectionGap),
     ) {
-        SettingsSection("Reading") {
+        SettingsSection("Reading and appearance") {
             FontSizeSetting(state, viewModel)
+            ThemeSetting(currentTheme, onThemeSelected)
         }
 
         SettingsSection("Audio cleanup") {
@@ -119,7 +121,7 @@ fun SettingsScreen(
             )
         }
 
-        SettingsSection("Tone") {
+        SettingsSection("Tone and equalization") {
             SettingToggle(
                 BassCut().displayName,
                 "Cut low rumble for a clearer voice.",
@@ -156,7 +158,7 @@ fun SettingsScreen(
             }
         }
 
-        SettingsSection("Long documents") {
+        SettingsSection("Storage and memory") {
             SettingToggle(
                 "Use less audio memory",
                 "Keep 30 seconds of audio in memory instead of 2 minutes. Older audio is saved to disk in either mode.",
@@ -165,30 +167,24 @@ fun SettingsScreen(
             )
         }
 
-        ThemeSection(currentTheme, onThemeSelected)
-        UpdatesSection(updateInfo, updateActions)
-        BackupSection()
+        SettingsSection("Backup and restore") { BackupSection(showHeading = false) }
 
-        SettingsSection("More") {
+        SettingsSection("Advanced tools") {
             SettingsRow.entries.forEachIndexed { index, row ->
                 if (index > 0) HorizontalDivider()
                 NavigationRow(row, onClick = { onNavigateRow(row) })
             }
         }
+        UpdatesSection(updateInfo, updateActions)
     }
 }
 
-/** A titled settings group card - mirrors Home's SectionCard so the two screens read as one app. */
 @Composable
-private fun SettingsSection(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-            content()
-        }
+private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
+        SectionHeading(title, Modifier.padding(bottom = PhoneTtsLayout.tight))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        content()
     }
 }
 
@@ -212,7 +208,8 @@ private fun SettingToggle(
             Modifier
                 .fillMaxWidth()
                 .toggleable(value = checked, onValueChange = onChecked, role = Role.Switch)
-                .semantics(mergeDescendants = true) {},
+                .semantics(mergeDescendants = true) {}
+                .padding(vertical = PhoneTtsLayout.tight),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -235,11 +232,7 @@ private fun FontSizeSetting(
     state: TtsViewModel.UiState,
     viewModel: TtsViewModel,
 ) {
-    Text(
-        "Text size scales the reading text; your system font size still applies on top.",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    Text("Reading text size", style = MaterialTheme.typography.bodyMedium)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // The visible "A-"/"A+" glyphs read literally to TalkBack ("A dash", "A plus") with no other
         // clue what they do - an explicit contentDescription overrides that with the actual action
@@ -263,37 +256,28 @@ private fun FontSizeSetting(
 // are derived from AppTheme.entries and labeled by AppTheme.displayName (SSOT: the enum is the
 // single authority for which themes exist and what they're called). Moved here from Help - a
 // stateful preference control does not belong on a help page.
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ThemeSection(
-    currentTheme: AppTheme,
-    onThemeSelected: (AppTheme) -> Unit,
-) {
+private fun ThemeSetting(currentTheme: AppTheme, onThemeSelected: (AppTheme) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    SettingsSection("Appearance") {
-        Text(
-            "Pick a color theme - sepia and true-black are tuned for long reading / OLED battery.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
-            TextField(
-                value = currentTheme.displayName,
-                onValueChange = {},
-                readOnly = true,
-                label = { Text("Theme") },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-                modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
-            )
-            ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                AppTheme.entries.forEach { theme ->
-                    DropdownMenuItem(
-                        text = { Text(theme.displayName) },
-                        onClick = {
-                            onThemeSelected(theme)
-                            expanded = false
-                        },
-                    )
-                }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClickLabel = "Choose theme") { expanded = true }
+                .heightIn(min = PhoneTtsLayout.touchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Theme")
+                SupportingText(currentTheme.displayName)
+            }
+            Icon(Icons.Filled.ChevronRight, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            AppTheme.entries.forEach { theme ->
+                DropdownMenuItem(
+                    text = { Text(theme.displayName) },
+                    onClick = { onThemeSelected(theme); expanded = false },
+                )
             }
         }
     }
@@ -303,7 +287,7 @@ private fun ThemeSection(
 // newer build exists); this button lets the user re-check on demand and always gives feedback -
 // "Up to date (v…)", a download offer, or a note when the check couldn't reach GitHub. Installing is
 // always the user's choice (offer, never force). Moved here from Help for the same reason as
-// [ThemeSection] - a stateful preference/action section, not how-to content.
+// [ThemeSetting] - a stateful preference/action section, not how-to content.
 @Composable
 private fun UpdatesSection(
     info: SettingsUpdateInfo,
@@ -312,11 +296,11 @@ private fun UpdatesSection(
     val uriHandler = LocalUriHandler.current
     SettingsSection("About & updates") {
         Text("Version ${info.currentVersion}", style = MaterialTheme.typography.bodyMedium)
-        OutlinedButton(onClick = actions.onCheckForUpdates) { Text("Check for updates") }
+        TextButton(onClick = actions.onCheckForUpdates) { Text("Check for updates") }
         info.update?.let { available ->
             UpdateActions(available, info.updateDownload, actions.onDownloadUpdate, actions.onCancelUpdateDownload)
         }
-        OutlinedButton(onClick = { uriHandler.openUri(info.repoUrl) }) { Text("View on GitHub") }
+        TextButton(onClick = { uriHandler.openUri(info.repoUrl) }) { Text("View on GitHub") }
         info.checkStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 }

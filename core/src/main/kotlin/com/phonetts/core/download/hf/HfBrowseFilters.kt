@@ -41,9 +41,14 @@ object HfSpeedFilter {
         results: List<HfModelSummary>,
         sizeEstimates: Map<String, HfSizeEstimate>,
         minMultiple: Double?,
+        modelEstimates: Map<String, ModelSpeedEstimate>? = null,
     ): List<HfModelSummary> {
         if (minMultiple == null) return results
         return results.filter { model ->
+            if (modelEstimates != null) {
+                val estimate = modelEstimates[model.id] ?: return@filter false
+                return@filter estimate.realtimeMultiple >= minMultiple
+            }
             val bytes = sizeEstimates[model.id]?.knownBytes ?: return@filter false
             ModelSpeedEstimate.from(bytes, model.tags).realtimeMultiple >= minMultiple
         }
@@ -63,7 +68,13 @@ object HfBrowseFilters {
     ): List<HfModelSummary> {
         val supported = HfSupportedFilters.filter(results, filters.compatibility, filters.supportedFilter)
         val formatted = HfFileFormats.filterByFormat(supported, filters.formats, filters.formatFilter)
-        val fast = HfSpeedFilter.filterByMinRealtime(formatted, filters.sizeEstimates, filters.minRealtimeMultiple)
+        val fast =
+            HfSpeedFilter.filterByMinRealtime(
+                formatted,
+                filters.sizeEstimates,
+                filters.minRealtimeMultiple,
+                filters.modelEstimates,
+            )
         return HfEngineClassifier.filterByEngine(fast, filters.engineLabels, filters.engineFilter)
     }
 

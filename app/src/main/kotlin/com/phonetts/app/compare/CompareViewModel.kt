@@ -22,7 +22,9 @@ import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.speech.SpeechSession
 import com.phonetts.core.store.FavoritesStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -184,6 +186,8 @@ class CompareViewModel(
         val canPick: Boolean get() = running && !busy && slot1Ready && slot2Ready && !complete
     }
 
+    data class ResultMetrics(val synthesisSeconds: Double, val audioSeconds: Double)
+
     data class UiState(
         val models: List<ModelDescriptor> = emptyList(),
         val text: String = "",
@@ -193,8 +197,8 @@ class CompareViewModel(
         val status: String? = null,
         /** Which side is audibly playing right now, or null when nothing is. */
         val playing: Slot? = null,
-        val hasResultA: Boolean = false,
-        val hasResultB: Boolean = false,
+        val resultA: ResultMetrics? = null,
+        val resultB: ResultMetrics? = null,
         val tournament: TournamentUiState = TournamentUiState(),
     )
 
@@ -203,6 +207,8 @@ class CompareViewModel(
 
     private var runJob: Job? = null
     private var playJob: Job? = null
+    private var playbackVisible = true
+    private var audition: Job? = null
 
     private var bufferA: GeneratedAudio? = null
     private var bufferB: GeneratedAudio? = null
@@ -299,19 +305,21 @@ class CompareViewModel(
         return selection.copy(descriptor = current)
     }
 
-    fun setText(text: String) = mutableState.update { it.copy(text = text) }
+    fun setText(text: String) = mutableState.update {
+        if (it.busy || it.tournament.running) it else it.copy(text = text)
+    }
 
     fun selectModelA(descriptor: ModelDescriptor) =
-        mutableState.update { it.copy(a = defaultSelection(descriptor), hasResultA = false) }
+        mutableState.update { it.copy(a = defaultSelection(descriptor), resultA = null) }
 
     fun selectVoiceA(voiceId: String) =
-        mutableState.update { it.copy(a = it.a.copy(voiceId = voiceId), hasResultA = false) }
+        mutableState.update { it.copy(a = it.a.copy(voiceId = voiceId), resultA = null) }
 
     fun selectModelB(descriptor: ModelDescriptor) =
-        mutableState.update { it.copy(b = defaultSelection(descriptor), hasResultB = false) }
+        mutableState.update { it.copy(b = defaultSelection(descriptor), resultB = null) }
 
     fun selectVoiceB(voiceId: String) =
-        mutableState.update { it.copy(b = it.b.copy(voiceId = voiceId), hasResultB = false) }
+        mutableState.update { it.copy(b = it.b.copy(voiceId = voiceId), resultB = null) }
 
     /**
      * Generate A, play it, then generate B, then play it - sequentially, on the SAME one generation
@@ -330,14 +338,15 @@ class CompareViewModel(
         mutableState.update {
             it.copy(
                 busy = true,
-                hasResultA = false,
-                hasResultB = false,
+                resultA = null,
+                resultB = null,
                 status = "Generating A: ${descriptorA.displayName}…",
             )
         }
         runJob =
             viewModelScope.launch {
                 val audioA = GeneratedAudio()
+                val startedA = System.nanoTime()
                 if (!generateInto(descriptorA, voiceA, s.text, audioA)) {
                     audioA.close()
                     // generateInto's own onFailure already set a friendly, explained status (issue
@@ -347,11 +356,12 @@ class CompareViewModel(
                 }
                 bufferA = audioA
                 sampleRateA = descriptorA.sampleRate
-                mutableState.update { it.copy(hasResultA = true, status = "Playing A: ${descriptorA.displayName}…") }
+                mutableState.update { it.copy(resultA = resultMetrics(audioA, sampleRateA, startedA), status = "Playing A: ${descriptorA.displayName}…") }
                 playBuffer(Slot.A)
 
                 mutableState.update { it.copy(status = "Generating B: ${descriptorB.displayName}…") }
                 val audioB = GeneratedAudio()
+                val startedB = System.nanoTime()
                 if (!generateInto(descriptorB, voiceB, s.text, audioB)) {
                     audioB.close()
                     // Same as the A branch above: keep generateInto's own explained status.
@@ -360,12 +370,18 @@ class CompareViewModel(
                 }
                 bufferB = audioB
                 sampleRateB = descriptorB.sampleRate
-                mutableState.update { it.copy(hasResultB = true, status = "Playing B: ${descriptorB.displayName}…") }
+                mutableState.update { it.copy(resultB = resultMetrics(audioB, sampleRateB, startedB), status = "Playing B: ${descriptorB.displayName}…") }
                 playBuffer(Slot.B)
 
                 mutableState.update { it.copy(busy = false, status = "Done - replay either side below") }
             }
     }
+
+    private fun resultMetrics(audio: GeneratedAudio, sampleRate: Int, started: Long): ResultMetrics =
+        ResultMetrics(
+            synthesisSeconds = (System.nanoTime() - started) / 1_000_000_000.0,
+            audioSeconds = audio.sampleCountUpTo(audio.count.value).toDouble() / sampleRate,
+        )
 
     // Load [descriptor]'s engine (unloading whatever was loaded before - one engine at a time, spec
     // §5.5) and drain its synthesize() flow into [into]. Returns false (status already set) on failure.
@@ -412,16 +428,27 @@ class CompareViewModel(
     // updating their own "who's playing" state around this call. Suspends until the buffer is fully
     // played (or barged-in-on/cancelled) - see [SpeechPlayer.playToCompletion]'s kdoc for why that is
     // race-free here specifically (this is always called on an ALREADY fully-generated buffer).
-    private suspend fun playAudio(
-        audio: GeneratedAudio,
-        rate: Int,
-    ) {
+    private suspend fun playAudio(audio: GeneratedAudio, rate: Int) = coroutineScope {
+        if (!playbackVisible) return@coroutineScope
         val session = SpeechSession(viewModelScope, Dispatchers.IO, rate, audio)
         val reportingSink =
             ReportingSink(player.sink) { e ->
                 mutableState.update { it.copy(status = FailureExplainer.explain(e, FailureContext.PLAYING)) }
             }
-        player.playToCompletion(session, reportingSink)
+        val playback = launch {
+            try {
+                player.playToCompletion(session, reportingSink)
+            } catch (e: CancellationException) {
+                player.stop(session)
+                throw e
+            }
+        }
+        audition = playback
+        try {
+            playback.join()
+        } finally {
+            if (audition === playback) audition = null
+        }
     }
 
     /** Replay A's already-generated buffer, without regenerating. No-op before a comparison has run. */
@@ -492,10 +519,15 @@ class CompareViewModel(
         mutableState.update { it.copy(busy = false) }
     }
 
+    fun setPlaybackVisible(visible: Boolean) {
+        playbackVisible = visible
+        if (!visible) stop()
+    }
+
     private fun stopPlayback() {
         playJob?.cancel()
         playJob = null
-        player.stop()
+        audition?.cancel()
         mutableState.update { it.copy(playing = null, tournament = it.tournament.copy(playingSlot = null)) }
     }
 
@@ -506,7 +538,7 @@ class CompareViewModel(
         bufferB?.close()
         bufferA = null
         bufferB = null
-        mutableState.update { it.copy(hasResultA = false, hasResultB = false) }
+        mutableState.update { it.copy(resultA = null, resultB = null) }
     }
 
     override fun onCleared() {
