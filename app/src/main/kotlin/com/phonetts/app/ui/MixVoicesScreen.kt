@@ -2,24 +2,36 @@ package com.phonetts.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.pickers.ModelPicker
 import com.phonetts.app.ui.pickers.VoicePicker
+import com.phonetts.app.ui.theme.Panel
+import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.SectionHeading
+import com.phonetts.app.ui.theme.SupportingText
+import java.text.NumberFormat
 
 /**
  * The "Mix voices" screen (issue #42; model picker added for issue #11): pick which downloaded
@@ -29,11 +41,12 @@ import com.phonetts.app.ui.pickers.VoicePicker
  * `supportsVoiceBlend`) - no model name appears here as a literal.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
     val state by viewModel.state.collectAsState()
 
     Column(
-        modifier = Modifier.fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(PhoneTtsLayout.margin),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (state.availableModels.isEmpty()) {
@@ -50,31 +63,31 @@ fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
             models = state.availableModels,
             selected = state.selectedModel,
             onSelect = { viewModel.selectModel(it.modelId) },
-            outlined = false,
+            outlined = true,
             label = "Model",
             placeholder = "",
         )
 
-        VoicePicker(
-            voices = state.voices,
-            selectedVoiceId = state.voiceAId,
-            onSelect = viewModel::setVoiceA,
-            outlined = false,
-            label = "Voice A",
-            placeholder = "",
-        )
-        VoicePicker(
-            voices = state.voices,
-            selectedVoiceId = state.voiceBId,
-            onSelect = viewModel::setVoiceB,
-            outlined = false,
-            label = "Voice B",
-            placeholder = "",
-        )
-
-        val percentB = (state.weight * 100).toInt()
-        Text("Blend: ${100 - percentB}% A  /  $percentB% B")
-        Slider(value = state.weight, onValueChange = viewModel::setWeight)
+        Panel {
+            SectionHeading("Voice pair")
+            VoicePicker(
+                state.voices, state.voiceAId, viewModel::setVoiceA,
+                outlined = true, label = "Voice A", placeholder = "", voiceLabel = { it.name },
+            )
+            VoicePicker(
+                state.voices, state.voiceBId, viewModel::setVoiceB,
+                outlined = true, label = "Voice B", placeholder = "", voiceLabel = { it.name },
+            )
+            val percent = NumberFormat.getPercentInstance().apply { maximumFractionDigits = 1 }
+            val blend = "A ${percent.format(1.0 - state.weight)} · B ${percent.format(state.weight.toDouble())}"
+            Text(blend, style = MaterialTheme.typography.titleSmall)
+            Slider(
+                value = state.weight,
+                onValueChange = viewModel::setWeight,
+                modifier = Modifier.semantics { contentDescription = "Voice blend"; stateDescription = blend },
+            )
+            SupportingText("Lower values favor A. Higher values favor B.")
+        }
 
         OutlinedTextField(
             value = state.name,
@@ -84,21 +97,21 @@ fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = { viewModel.preview("") }, enabled = !state.busy) { Text("Preview") }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
+            TextButton(onClick = { viewModel.preview("") }, enabled = !state.busy) { Text("Preview") }
             Button(onClick = viewModel::save, enabled = !state.busy) { Text("Save voice") }
         }
 
         state.status?.let { Text(it) }
 
         if (state.saved.isNotEmpty()) {
-            Text("Saved mixes")
+            SectionHeading("Saved mixes")
             state.saved.forEach { spec ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(spec.name, modifier = Modifier.padding(end = 8.dp))
+                    Text(spec.name, modifier = Modifier.weight(1f).padding(end = 8.dp))
                     OutlinedButton(onClick = { viewModel.delete(spec) }) { Text("Delete") }
                 }
             }

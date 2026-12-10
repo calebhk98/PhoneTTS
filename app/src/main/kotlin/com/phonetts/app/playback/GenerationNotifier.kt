@@ -94,7 +94,11 @@ class GenerationNotifier(context: Context) {
                 // Mirrors PlaybackNotificationFactory.openAppPendingIntent().
                 .setContentIntent(openAppPendingIntent())
         applyProgress(builder, chunksDone, totalChunks)
-        manager.notify(GENERATION_NOTIFICATION_ID, builder.build())
+        try {
+            manager.notify(GENERATION_NOTIFICATION_ID, builder.build())
+        } catch (_: SecurityException) {
+            // Permission can change after the preflight check.
+        }
     }
 
     private fun openAppPendingIntent(): PendingIntent =

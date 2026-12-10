@@ -2,36 +2,52 @@ package com.phonetts.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,13 +62,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
-import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -60,8 +73,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,66 +83,76 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import com.phonetts.app.Screen
+import com.phonetts.app.ui.nav.ScreenHeader
 import com.phonetts.app.ui.pickers.UnifiedVoicePicker
+import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.SectionHeading
+import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.model.ModelParameter
 import com.phonetts.core.text.TextChunker
-import kotlin.math.ceil
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
-/**
- * The main screen. Model list, voice list and speed bounds are read entirely from the
- * [com.phonetts.core.registry.ModelCatalog] + the selected [ModelDescriptor] - register a model and
- * it appears here with no UI change (spec §7). Play and Export are the two consumers of the one
- * generation path.
- *
- * Layout: a hamburger [ModalNavigationDrawer] holds the navigation destinations (browse / manage /
- * sideload / help) so the body stays a clean stack of titled cards - voice, text, playback, output.
- */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+private enum class ReaderPanel { VOICE, PLAYBACK, OUTPUT }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TtsScreen(
     viewModel: TtsViewModel,
-    // One navigation callback, not one per destination. The drawer renders NAV_ITEMS and hands back
-    // whichever Screen was tapped, so adding a destination needs no new parameter here.
     onNavigate: (Screen) -> Unit,
     appVersion: String? = null,
     sleepTimer: SleepTimerHandle = SleepTimerHandle.None,
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    val readerSentences = remember(state.text) { TextChunker.intoSentences(state.text) }
 
     val importLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            uri?.let(viewModel::importTextFrom)
+            uri?.let {
+                editing = false
+                viewModel.importTextFrom(it)
+            }
         }
     val exportLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/*")) { uri ->
             uri?.let { context.contentResolver.openOutputStream(it)?.let(viewModel::export) }
         }
-    val sideloadLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            uri?.let(viewModel::sideloadFolder)
-        }
-    // Pick a destination folder, then write one sample clip per model into it (named by model).
     val sampleAllLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             val tree = uri?.let { DocumentFile.fromTreeUri(context, it) } ?: return@rememberLauncherForActivityResult
@@ -139,332 +162,353 @@ fun TtsScreen(
             }
         }
 
-    // Close the drawer, then run the destination's action. Navigation actions swap the whole screen
-    // out from under the drawer, so the close is mostly cosmetic - but sideload just fires a launcher
-    // and stays here, where the tidy close matters.
-    val navigate: (() -> Unit) -> Unit = { action ->
-        scope.launch { drawerState.close() }
-        action()
-    }
-
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen,
         drawerContent = {
-            // The SAME drawer every other screen renders (NAV_ITEMS) - Home no longer keeps its own
-            // copy, so the menu is identical wherever you open it from.
-            NavDrawerContent(
-                current = Screen.MAIN,
-                appVersion = appVersion,
-                // MAIN is where we already are, so it just closes the drawer (matching how every
-                // other screen's drawer marks its own entry).
-                onNavigate = { destination ->
-                    navigate { if (destination != Screen.MAIN) onNavigate(destination) }
-                },
-                onAction = { action ->
-                    navigate {
-                        when (action) {
-                            NavAction.IMPORT_MODEL_FOLDER -> sideloadLauncher.launch(null)
-                        }
-                    }
-                },
-            )
+            NavDrawerContent(drawerState, appVersion) { destination ->
+                scope.launch { drawerState.close() }
+                if (destination != Screen.MAIN) onNavigate(destination)
+            }
         },
     ) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Text("PhoneTTS") },
-                    navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Filled.Menu, contentDescription = "Open navigation menu")
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wideAndShort = maxWidth >= 480.dp && maxHeight < 400.dp
+            val voiceRow: @Composable () -> Unit = {
+                ReaderVoiceRow(state, viewModel, onBrowse = { onNavigate(Screen.BROWSE) }) { panel = ReaderPanel.VOICE }
+            }
+            val header: @Composable () -> Unit = {
+                ScreenHeader("PhoneTTS") {
+                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                        Icon(Icons.Filled.Menu, "Open navigation menu")
+                    }
+                }
+            }
+            Column(Modifier.fillMaxSize()) {
+                if (!keyboardVisible) {
+                    if (wideAndShort) {
+                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                            Row(
+                                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.weight(1f)) { header() }
+                                Box(Modifier.weight(1.5f)) { voiceRow() }
+                            }
                         }
-                    },
-                )
-            },
-            bottomBar = { BottomTransportBar(state, viewModel) },
-        ) { innerPadding ->
-            TtsBody(
-                state = state,
-                viewModel = viewModel,
-                sleepTimer = sleepTimer,
-                contentPadding = innerPadding,
-                onNavigate = onNavigate,
-                onImport = { importLauncher.launch(IMPORT_MIME_TYPES) },
-                onExport = { exportLauncher.launch("speech.${state.exportFormat.format.fileExtension}") },
-                onSampleAll = { sampleAllLauncher.launch(null) },
-            )
+                    } else {
+                        header()
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    Column(Modifier.widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxSize()) {
+                        if (!keyboardVisible && !wideAndShort) voiceRow()
+                        ReaderDocument(
+                            state, viewModel, readerSentences, editing, { editing = it },
+                            onImport = { importLauncher.launch(IMPORT_MIME_TYPES) },
+                            onOutput = { panel = ReaderPanel.OUTPUT },
+                            onLibrary = { onNavigate(Screen.LIBRARY) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                if (!keyboardVisible) {
+                    BottomTransportBar(
+                        state, viewModel, readerSentences.size,
+                        onVoice = { panel = ReaderPanel.VOICE },
+                        onPlayback = { panel = ReaderPanel.PLAYBACK },
+                        onOutput = { panel = ReaderPanel.OUTPUT },
+                        inlineSeek = wideAndShort,
+                    )
+                }
+            }
+        }
+    }
+
+    val openPanel = panel
+    if (openPanel != null) {
+        ModalBottomSheet(
+            onDismissRequest = { panel = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                    .padding(horizontal = PhoneTtsLayout.margin).padding(bottom = PhoneTtsLayout.margin),
+                verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+            ) {
+                when (openPanel) {
+                    ReaderPanel.VOICE -> {
+                        SectionHeading("Voice adjustments")
+                        state.selected?.let {
+                            SupportingText(it.displayName)
+                            ParameterControls(it, state.paramValues, viewModel::setParam)
+                        }
+                    }
+                    ReaderPanel.PLAYBACK -> PlaybackCard(state, viewModel, sleepTimer)
+                    ReaderPanel.OUTPUT -> OutputCard(
+                        state, viewModel,
+                        onExport = {
+                            panel = null
+                            exportLauncher.launch("speech.${state.exportFormat.format.fileExtension}")
+                        },
+                        onSampleAll = {
+                            panel = null
+                            sampleAllLauncher.launch(null)
+                        },
+                    )
+                }
+            }
         }
     }
 }
 
-/** The scrollable content stack: one titled [SectionCard] per concern. */
 @Composable
-private fun TtsBody(
+private fun ReaderVoiceRow(
     state: TtsViewModel.UiState,
     viewModel: TtsViewModel,
-    sleepTimer: SleepTimerHandle,
-    contentPadding: PaddingValues,
-    onNavigate: (Screen) -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onSampleAll: () -> Unit,
+    onBrowse: () -> Unit,
+    onAdjust: () -> Unit,
 ) {
-    Column(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .padding(contentPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (state.models.isEmpty()) {
+                TextButton(onClick = onBrowse, modifier = Modifier.padding(horizontal = PhoneTtsLayout.gap)) {
+                    Text("Browse voices")
+                }
+            } else {
+                val voiceModels = remember(state.models, state.selected?.modelId, state.blendedVoices) {
+                    if (state.blendedVoices.isEmpty()) {
+                        state.models
+                    } else {
+                        state.models.map { model ->
+                            if (model.modelId == state.selected?.modelId) model.copy(voices = state.voices) else model
+                        }
+                    }
+                }
+                UnifiedVoicePicker(
+                    models = voiceModels,
+                    selectedModelId = state.selected?.modelId,
+                    selectedVoiceId = state.voiceId,
+                    favoritePairs = state.favoriteVoiceOptions.map { it.modelId to it.voiceId }.toSet(),
+                    onPick = viewModel::selectFavoriteVoice,
+                    onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
+                    modifier = Modifier.weight(1f),
+                    currentVoice = state.voices.firstOrNull { it.id == state.voiceId },
+                )
+                val speed = formatSpeed(state.params.speed)
+                TextButton(
+                    onClick = onAdjust,
+                    enabled = state.selected?.parameters?.isNotEmpty() == true,
+                    modifier = Modifier.semantics { contentDescription = "Voice adjustments, model speed $speed" },
+                ) { Text(speed) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderDocument(
+    state: TtsViewModel.UiState,
+    viewModel: TtsViewModel,
+    sentences: List<String>,
+    editing: Boolean,
+    onEdit: (Boolean) -> Unit,
+    onImport: () -> Unit,
+    onOutput: () -> Unit,
+    onLibrary: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var fieldValue by remember { mutableStateOf(TextFieldValue(state.text)) }
+    val field = if (fieldValue.text == state.text) fieldValue else TextFieldValue(state.text)
+    LaunchedEffect(editing, state.text) {
+        if (!editing || fieldValue.text != state.text) fieldValue = field
+    }
+    var more by remember { mutableStateOf(false) }
+    var follow by rememberSaveable { mutableStateOf(true) }
+    val current = state.currentSentenceIndex ?: state.resumeSentenceIndex
+    val baseStyle = MaterialTheme.typography.bodyLarge
+    val readingStyle = baseStyle.copy(fontSize = baseStyle.fontSize * state.readingScale, lineHeight = baseStyle.lineHeight * state.readingScale)
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = PhoneTtsLayout.margin, end = PhoneTtsLayout.tight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionHeading(if (editing) "Edit text" else "Document", Modifier.weight(1f))
+            IconButton(onClick = onImport) { Icon(Icons.Filled.FileOpen, "Import from file") }
+            if (!editing && current != null && !follow) {
+                IconButton(onClick = { follow = true }) { Icon(Icons.Filled.MyLocation, "Follow playback") }
+            }
+            IconButton(onClick = { onEdit(!editing) }) {
+                Icon(if (editing) Icons.Filled.Check else Icons.Filled.Edit, if (editing) "Return to reading" else "Edit document")
+            }
+            Box {
+                IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreVert, "Document actions") }
+                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Read from cursor") },
+                        enabled = editing && state.selected != null && !state.playing && state.text.isNotBlank(),
+                        onClick = {
+                            more = false
+                            viewModel.playFromCursor(field.selection.start)
+                            follow = true
+                            onEdit(false)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Save to library") },
+                        enabled = state.text.isNotBlank(),
+                        onClick = { more = false; viewModel.saveToLibrary() },
+                    )
+                    DropdownMenuItem(text = { Text("Library and bookmarks") }, onClick = { more = false; onLibrary() })
+                    DropdownMenuItem(text = { Text("Audio export") }, onClick = { more = false; onOutput() })
+                }
+            }
+        }
+        if (editing) {
+            state.status?.let {
+                Text(
+                    it, Modifier.padding(horizontal = PhoneTtsLayout.margin),
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedTextField(
+                value = field,
+                onValueChange = {
+                    fieldValue = it
+                    if (it.text != state.text) viewModel.setText(it.text)
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin)
+                    .padding(bottom = PhoneTtsLayout.gap)
+                    .semantics { contentDescription = "Document text" },
+                placeholder = { Text("Text to speak") },
+                textStyle = readingStyle,
+            )
+        } else {
+            key(state.text) {
+                DocumentReader(
+                    state = state,
+                    viewModel = viewModel,
+                    sentences = sentences,
+                    current = current,
+                    follow = follow,
+                    onManualScroll = { follow = false },
+                    readingStyle = readingStyle,
+                    onEdit = { onEdit(true) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DocumentReader(
+    state: TtsViewModel.UiState,
+    viewModel: TtsViewModel,
+    sentences: List<String>,
+    current: Int?,
+    follow: Boolean,
+    onManualScroll: () -> Unit,
+    readingStyle: TextStyle,
+    onEdit: () -> Unit,
+    modifier: Modifier,
+) {
+    val ranges = remember(state.text, sentences) { TextChunker.locateSentences(state.text, sentences) }
+    val blocks = remember(ranges, state.text) { readingBlocks(state.text, ranges) }
+    val listState = rememberLazyListState()
+    val activeBlock = remember(current, blocks) { blocks.indexOfFirst { current != null && current in it.sentences } }
+    val latestManualScroll by rememberUpdatedState(onManualScroll)
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) latestManualScroll()
+        }
+    }
+    val leadingItems = listOf(state.update, state.sideloadFailureExplanation, state.status).count { it != null }
+    LaunchedEffect(activeBlock, follow, leadingItems) {
+        if (follow && activeBlock >= 0) {
+            val target = activeBlock + leadingItems
+            if (listState.layoutInfo.visibleItemsInfo.none { it.index == target }) listState.scrollToItem(target)
+        }
+    }
+    val highlight = MaterialTheme.colorScheme.primaryContainer
+    val highlightText = MaterialTheme.colorScheme.onPrimaryContainer
+    LazyColumn(
+        modifier = modifier.fillMaxWidth(),
+        state = listState,
+        contentPadding = PaddingValues(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
     ) {
         state.update?.let { update ->
-            UpdateBanner(
-                update = update,
-                download = state.updateDownload,
-                onDownload = viewModel::downloadUpdate,
-                onCancelDownload = viewModel::cancelUpdateDownload,
-                onDismiss = viewModel::dismissUpdate,
-            )
+            item(key = "app-update") {
+                UpdateBanner(update, state.updateDownload, viewModel::downloadUpdate, viewModel::cancelUpdateDownload, viewModel::dismissUpdate)
+            }
         }
         state.sideloadFailureExplanation?.let { explanation ->
-            SideloadFailureBanner(
-                explanation = explanation,
-                onDismiss = viewModel::dismissSideloadFailureExplanation,
-            )
+            item(key = "sideload-result") { SideloadFailureBanner(explanation, viewModel::dismissSideloadFailureExplanation) }
         }
-
-        VoiceCard(state, viewModel, onNavigate)
-        TextCard(state, viewModel, onImport)
-        PlaybackCard(state, viewModel, sleepTimer)
-        OutputCard(state, viewModel, onExport, onSampleAll)
-    }
-}
-
-/** A titled, elevated grouping - the unit that turns the old button wall into scannable sections. */
-@Composable
-private fun SectionCard(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // titleMedium in near-white (onSurface), not a small saturated label - a real section
-            // header in the type hierarchy rather than an HTML fieldset legend (issue #123).
-            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-            content()
+        state.status?.let {
+            item(key = "reader-status") {
+                SupportingText(it, Modifier.padding(bottom = PhoneTtsLayout.gap).semantics { liveRegion = LiveRegionMode.Polite })
+            }
         }
-    }
-}
-
-/**
- * Model + voice + tunable parameters - everything about *what* voice speaks. What used to be three
- * stacked widgets (a model dropdown, a voice dropdown, and a separate favorites chip row - issue: "the
- * favorites/voice selector seems weird") is now the single [UnifiedVoicePicker] summary row + sheet;
- * picking any voice in it switches model too when needed, so there is exactly one voice decision here,
- * not three.
- */
-@Composable
-private fun VoiceCard(
-    state: TtsViewModel.UiState,
-    viewModel: TtsViewModel,
-    onNavigate: (Screen) -> Unit,
-) {
-    SectionCard("Voice") {
-        if (state.models.isEmpty()) {
-            EmptyModelsHint(onBrowse = { onNavigate(Screen.BROWSE) })
-            return@SectionCard
+        if (blocks.isEmpty()) {
+            item(key = "empty-document") {
+                SupportingText("Import a document or enter text to begin.")
+                TextButton(onClick = onEdit) { Text("Enter text") }
+            }
         }
-        UnifiedVoicePicker(
-            models = state.models,
-            selectedModelId = state.selected?.modelId,
-            selectedVoiceId = state.voiceId,
-            // Cross-model favorites (issue #119), reduced to the (modelId, voiceId) pairs the picker
-            // needs - the single FavoritesStore source of truth still lives in the ViewModel.
-            favoritePairs = state.favoriteVoiceOptions.map { it.modelId to it.voiceId }.toSet(),
-            // A tap on any row - favorite or not - both picks the voice and switches the active model
-            // when it differs; selectFavoriteVoice already does exactly that (issue #119 plumbing),
-            // so this reuses it as the general "jump to this model+voice" action, not just favorites.
-            onPick = viewModel::selectFavoriteVoice,
-            // Starring is a bookmark, not a selection: it must never switch the active voice or
-            // barge in on playback just because the sheet lists every model's voices at once.
-            onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
-        )
-        val descriptor = state.selected ?: return@SectionCard
-        if (descriptor.parameters.isNotEmpty()) {
-            HorizontalDivider()
-            FieldLabel("Adjustments")
-            ParameterControls(descriptor, state.paramValues) { id, value -> viewModel.setParam(id, value) }
+        items(blocks.size, key = { "text:${blocks[it].start}" }) { blockIndex ->
+            val block = blocks[blockIndex]
+            val active = current?.takeIf { it in block.sentences }
+            val text = remember(block, active, highlight, highlightText) {
+                buildAnnotatedString {
+                    append(state.text.substring(block.start, block.end))
+                    active?.let {
+                        val span = ranges[it]
+                        addStyle(SpanStyle(color = highlightText, background = highlight), span.first - block.start, span.last + 1 - block.start)
+                    }
+                }
+            }
+            val requester = remember { BringIntoViewRequester() }
+            var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+            LaunchedEffect(active, layout, follow) {
+                if (active != null && follow) {
+                    val line = layout?.getBoundingBox(ranges[active].first - block.start)
+                    if (line != null) requester.bringIntoView(line)
+                }
+            }
+            SelectionContainer {
+                Text(text, Modifier.bringIntoViewRequester(requester), style = readingStyle, onTextLayout = { layout = it })
+            }
         }
     }
 }
 
-/**
- * First-run hint when nothing is downloaded yet, phrased as a next step rather than a dead end -
- * an icon, a message, and one primary action (open the Browse screen) instead of two bare lines of
- * text with no way forward from this screen itself.
- */
-@Composable
-private fun EmptyModelsHint(onBrowse: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        Icon(
-            Icons.Filled.Download,
-            contentDescription = null,
-            modifier = Modifier.size(EMPTY_STATE_ICON_SIZE),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            "No voices installed yet",
-            style = MaterialTheme.typography.bodyLarge,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-        Text(
-            "Browse Hugging Face models or sideload a folder, then pick one here.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
-        )
-        Button(onClick = onBrowse) { Text("Browse voices") }
+private data class ReadingBlock(val start: Int, val end: Int, val sentences: IntRange)
+
+private fun readingBlocks(text: String, ranges: List<IntRange>): List<ReadingBlock> {
+    if (ranges.isEmpty()) return emptyList()
+    val blocks = mutableListOf<ReadingBlock>()
+    var first = 0
+    var start = 0
+    ranges.forEachIndexed { index, range ->
+        val next = ranges.getOrNull(index + 1)?.first ?: text.length
+        val paragraphBreak = (range.last + 1 until next).any { text[it] == '\n' }
+        if (paragraphBreak || next - start >= 280 || index == ranges.lastIndex) {
+            // Text adds its own line break between items. Consume one separator at the boundary.
+            val end = if (index != ranges.lastIndex && next > range.last + 1) next - 1 else next
+            blocks += ReadingBlock(start, end, first..index)
+            first = index + 1
+            start = next
+        }
     }
+    return blocks
 }
 
-private val EMPTY_STATE_ICON_SIZE = 48.dp
-
-/** A small caps-style sub-label that breaks a dense card into scannable groups. */
 @Composable
 private fun FieldLabel(text: String) {
-    Text(
-        text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
-
-/**
- * The text to read, plus the import-from-file affordance right where the text lives. The field
- * tracks its caret ([TextFieldValue]) so "Read from cursor" (issue #24) can start playback at the
- * sentence under the cursor, and its font scales with the A− / A+ control (issue #29).
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TextCard(
-    state: TtsViewModel.UiState,
-    viewModel: TtsViewModel,
-    onImport: () -> Unit,
-) {
-    SectionCard("Text") {
-        var fieldValue by remember { mutableStateOf(TextFieldValue(state.text)) }
-        // Reflect external text changes (e.g. Import) into the field without stomping the caret while
-        // the user is typing - an edit sets state.text before this recomposes, so the guard is false then.
-        if (fieldValue.text != state.text) {
-            fieldValue = fieldValue.copy(text = state.text, selection = TextRange(state.text.length))
-        }
-        val baseStyle = MaterialTheme.typography.bodyLarge
-        // Bounded height (issue #75): a large loaded/typed document used to grow this field to fit
-        // all its text, pushing Play/Generate off-screen by minutes of scrolling. Capping the height
-        // and letting the field scroll internally (OutlinedTextField already does this once its
-        // content exceeds its box) keeps the controls below reachable regardless of document length,
-        // while short text still renders naturally down to minLines.
-        OutlinedTextField(
-            value = fieldValue,
-            onValueChange = {
-                fieldValue = it
-                if (it.text != state.text) viewModel.setText(it.text)
-            },
-            modifier = Modifier.fillMaxWidth().heightIn(min = TEXT_FIELD_MIN_HEIGHT, max = TEXT_FIELD_MAX_HEIGHT),
-            label = { Text("Text to speak") },
-            textStyle = baseStyle.copy(fontSize = baseStyle.fontSize * state.readingScale),
-            minLines = 3,
-        )
-        // Karaoke-style "now playing" sentence highlight (issue #19-3), separate from the editable
-        // field above so editing never fights with highlighting mid-sentence; simply absent when
-        // nothing is playing or the text is empty (KaraokeText itself guards both).
-        KaraokeText(state.text, state.currentSentenceIndex)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedButton(onClick = onImport) { Text("Import from file") }
-            OutlinedButton(
-                onClick = { viewModel.playFromCursor(fieldValue.selection.start) },
-                enabled = state.selected != null && !state.playing && state.text.isNotBlank(),
-            ) { Text("Read from cursor") }
-            // Save into the reading library (issue #19-5) - reachable from here or the library
-            // screen itself, which lists everything saved from either place.
-            OutlinedButton(
-                onClick = viewModel::saveToLibrary,
-                enabled = state.text.isNotBlank(),
-            ) { Text("Save to library") }
-        }
-    }
-}
-
-/**
- * Karaoke-style "now playing" view (issue #19-3): the document's sentences ([TextChunker.intoSentences]
- * - the SAME split the one generation path chunks by, so this always agrees with what's actually
- * playing), one per line, with the current sentence highlighted and auto-scrolled toward. Renders
- * nothing when there is nothing applicable to highlight: no active sentence, or no sentences at all
- * (blank text) - the guard clauses below cover both, so an empty document is simply absent, not broken.
- */
-@Composable
-private fun KaraokeText(
-    text: String,
-    currentSentenceIndex: Int?,
-) {
-    if (currentSentenceIndex == null) return
-    val sentences = remember(text) { TextChunker.intoSentences(text) }
-    if (sentences.isEmpty()) return
-    val index = currentSentenceIndex.coerceIn(0, sentences.lastIndex)
-    val scrollState = rememberScrollState()
-    // Best-effort scroll-into-view: proportional to how far through the sentence list we are, rather
-    // than an exact pixel position (sentences wrap to different heights) - good enough to keep the
-    // highlighted line on screen during a long document without measuring every line's layout.
-    LaunchedEffect(index) {
-        val target = scrollState.maxValue.toFloat() * index / sentences.size
-        scrollState.animateScrollTo(target.toInt().coerceIn(0, scrollState.maxValue))
-    }
-    // Label it so the highlighted echo of the text below the field reads as "the sentence being
-    // spoken now", not an unexplained duplicate of what was typed (issue #123).
-    FieldLabel("Now reading")
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .heightIn(max = KARAOKE_MAX_HEIGHT)
-                .verticalScroll(scrollState),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        sentences.forEachIndexed { i, sentence ->
-            val isCurrent = i == index
-            Text(
-                sentence,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                modifier =
-                    if (isCurrent) {
-                        Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                    } else {
-                        Modifier.fillMaxWidth()
-                    },
-            )
-        }
-    }
-}
-
-private val KARAOKE_MAX_HEIGHT = 160.dp
-
-// Issue #75: caps the "Text to speak" field so a large loaded/typed document can't push Play/Generate
-// off-screen - the field scrolls internally past this height instead of growing unbounded inside the
-// page's own scrolling Column. min keeps short text from collapsing below the 3-line minLines floor.
-private val TEXT_FIELD_MIN_HEIGHT = 96.dp
-private val TEXT_FIELD_MAX_HEIGHT = 280.dp
 
 /**
  * Status and secondary playback extras. The transport itself (play/pause, prev/next/stop, the
@@ -481,7 +525,8 @@ private fun PlaybackCard(
     viewModel: TtsViewModel,
     sleepTimer: SleepTimerHandle,
 ) {
-    SectionCard("Playback") {
+    Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
+        SectionHeading("Playback options")
         val selected = state.selected
         val isModelLoaded = selected != null && state.loadedModelId == selected.modelId
 
@@ -494,6 +539,11 @@ private fun PlaybackCard(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Resume from where it stopped") }
         }
+
+        val speed = state.params.speed
+        val estimate = remember(state.text, speed) { state.estimatedListeningSeconds }
+        if (estimate > 0 && state.playbackTotalMillis <= 0) SupportingText("Estimated listening time: ${formatListeningEstimate(estimate, speed)}")
+        if (state.tempoBoost) SupportingText("Playback tempo ${formatSpeed(state.tempoFactor)} · pitch preserving")
 
         if (isModelLoaded) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -513,7 +563,7 @@ private fun PlaybackCard(
 
         // Generation progress, labeled and SEPARATE from the playback position above (issue #123):
         // shown whenever a synthesis is running, including generating ahead during playback.
-        if (state.busy) {
+        if (state.generating || state.busy) {
             Text(
                 "Generating…",
                 style = MaterialTheme.typography.bodySmall,
@@ -523,63 +573,111 @@ private fun PlaybackCard(
         }
         // Measured generation stats behind a Details toggle - useful, but diagnostic, not for every glance.
         state.stats?.let { GenerationStatsView(it) }
-        state.status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        state.status?.let { SupportingText(it) }
 
         // Sleep timer sits with the transport now (issue #123: someone using it in the dark shouldn't
         // have to scroll to the bottom of the app to find it).
         HorizontalDivider()
         SleepTimerControls(sleepTimer)
+        TextButton(onClick = viewModel::stop, enabled = state.playing) { Text("Stop audio") }
     }
 }
 
-/**
- * The persistent bottom transport - docked to the Scaffold instead of scrolling with the rest of the
- * page, like a real media app's mini-player (issue: "designed to look like a desktop website"). Holds
- * the persistent sentence seek bar, the live status line, and the transport row itself (prev,
- * play/pause, next, stop) with the [PlaybackOverflowMenu] anchored at its end for the rarely-used
- * Load model / Generate / Sample voice actions - so Play stays the one obvious primary action.
- * Absent entirely until at least one model is installed (nothing to transport yet).
- */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BottomTransportBar(
     state: TtsViewModel.UiState,
     viewModel: TtsViewModel,
+    sentenceCount: Int = remember(state.text) { TextChunker.intoSentences(state.text).size },
+    onVoice: () -> Unit = {},
+    onPlayback: () -> Unit = {},
+    onOutput: () -> Unit = {},
+    inlineSeek: Boolean = false,
 ) {
     if (state.models.isEmpty()) return
-    Surface(tonalElevation = 3.dp, shadowElevation = 3.dp) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            SentenceSeekBar(state, viewModel, modifier = Modifier.padding(horizontal = 16.dp))
-            // Live playback state, and the synthesis-free listening estimate ("~6 min at 1.25x", issue
-            // #23) when idle. The estimate is suppressed once real generation stats exist, so the rough
-            // "~4 sec" estimate and the measured "Generated 2.6s" never sit on screen contradicting each
-            // other (issue #123).
-            val statusLine =
-                when {
-                    state.playing && state.paused -> "Paused"
-                    state.playing -> "Playing…"
-                    state.estimatedListeningSeconds > 0 && state.stats == null ->
-                        formatListeningEstimate(state.estimatedListeningSeconds, state.params.speed)
-                    else -> null
+    val speed = state.params.speed
+    val listeningEstimate = remember(state.text, speed) { state.estimatedListeningSeconds }
+    var dragValue by remember(state.text) { mutableStateOf<Float?>(null) }
+    val lastIndex = (sentenceCount - 1).coerceAtLeast(0)
+    val current = (state.currentSentenceIndex ?: state.resumeSentenceIndex ?: 0).coerceIn(0, lastIndex)
+    val value = (dragValue ?: current.toFloat()).coerceIn(0f, lastIndex.toFloat())
+    val seek: @Composable (Modifier) -> Unit = { modifier ->
+        if (sentenceCount > 1) {
+            Slider(
+                value = value,
+                onValueChange = { dragValue = it },
+                onValueChangeFinished = {
+                    dragValue?.let { viewModel.seekToSentence(it.roundToInt()) }
+                    dragValue = null
+                },
+                valueRange = 0f..lastIndex.toFloat(),
+                modifier = modifier.semantics {
+                    contentDescription = "Sentence position"
+                    stateDescription = "Sentence ${value.roundToInt() + 1} of $sentenceCount"
+                },
+                thumb = { Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.primary, CircleShape)) },
+                track = { slider ->
+                    val trackColor = MaterialTheme.colorScheme.outlineVariant
+                    val progressColor = MaterialTheme.colorScheme.primary
+                    Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+                        drawRect(trackColor)
+                        val width = size.width * slider.value / lastIndex
+                        val origin = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+                        drawRect(progressColor, topLeft = Offset(origin, 0f), size = Size(width, size.height))
+                    }
+                },
+            )
+        }
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(Modifier.widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxWidth().padding(horizontal = PhoneTtsLayout.gap)) {
+                if (!inlineSeek) seek(Modifier.fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onPlayback, modifier = Modifier.weight(1f)) {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (sentenceCount > 0) {
+                                Text(
+                                    "Sentence ${value.roundToInt() + 1} of $sentenceCount",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            SupportingText(
+                                when {
+                                    state.playing -> playbackSummary(state) + " · ${formatSpeed(speed)}"
+                                    !state.busy && !state.generating && listeningEstimate > 0 ->
+                                        formatListeningEstimate(listeningEstimate, speed)
+                                    else -> playbackSummary(state)
+                                },
+                            )
+                        }
+                    }
+                    if (inlineSeek && sentenceCount > 1) {
+                        seek(Modifier.weight(1.3f).padding(horizontal = PhoneTtsLayout.gap))
+                    }
+                    TransportBar(state, viewModel)
+                    PlaybackOverflowMenu(state, viewModel, onVoice = onVoice, onPlayback = onPlayback, onOutput = onOutput)
                 }
-            statusLine?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                TransportBar(state, viewModel)
-                PlaybackOverflowMenu(state, viewModel, modifier = Modifier.align(Alignment.CenterEnd))
             }
         }
     }
 }
+
+private fun playbackSummary(state: TtsViewModel.UiState): String =
+    when {
+        state.playing && state.paused -> "Paused"
+        state.playing && !state.generating && state.playbackTotalMillis > 0 ->
+            "${formatRemaining((state.playbackTotalMillis - state.playbackElapsedMillis).coerceAtLeast(0))} left"
+        state.playing -> "Playing"
+        state.busy -> "Generating"
+        state.generating -> "${state.sentencesReady} ready"
+        else -> formatSpeed(state.params.speed)
+    }
 
 /**
  * The "..." menu for Load model / Generate / Sample voice (issue: button-wall) - the actions almost
@@ -591,16 +689,33 @@ internal fun BottomTransportBar(
 private fun PlaybackOverflowMenu(
     state: TtsViewModel.UiState,
     viewModel: TtsViewModel,
-    modifier: Modifier = Modifier,
+    onVoice: () -> Unit,
+    onPlayback: () -> Unit,
+    onOutput: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = state.selected
     val isModelLoaded = selected != null && state.loadedModelId == selected.modelId
-    Box(modifier = modifier) {
+    Box {
         IconButton(onClick = { expanded = true }) {
             Icon(Icons.Filled.MoreVert, contentDescription = "More playback actions")
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Stop audio") },
+                enabled = state.playing,
+                onClick = { expanded = false; viewModel.stop() },
+            )
+            if (state.generating) {
+                DropdownMenuItem(text = { Text("Stop generating") }, onClick = { expanded = false; viewModel.stopGeneration() })
+            }
+            DropdownMenuItem(text = { Text("Playback options & sleep timer") }, onClick = { expanded = false; onPlayback() })
+            DropdownMenuItem(
+                text = { Text("Voice speed • ${formatSpeed(state.params.speed)}") },
+                enabled = selected?.parameters?.isNotEmpty() == true,
+                onClick = { expanded = false; onVoice() },
+            )
+            DropdownMenuItem(text = { Text("Audio export") }, onClick = { expanded = false; onOutput() })
             if (!isModelLoaded) {
                 DropdownMenuItem(
                     text = { Text("Load model") },
@@ -631,46 +746,6 @@ private fun PlaybackOverflowMenu(
     }
 }
 
-/**
- * Playback position as a sentence-level seek bar. Time/duration isn't plumbed through, but this
- * reader navigates by sentence anyway (that's what skip does), so the slider seeks to a sentence and
- * reads "Sentence X of N". Absent when there's nothing to move between (one sentence or blank). Seeks
- * on release, not mid-drag. Available before generation and during paused/stopped playback; the
- * saved resume sentence keeps its position after Stop.
- */
-@Composable
-private fun SentenceSeekBar(
-    state: TtsViewModel.UiState,
-    viewModel: TtsViewModel,
-    modifier: Modifier = Modifier,
-) {
-    val sentenceCount = remember(state.text) { TextChunker.intoSentences(state.text).size }
-    if (sentenceCount <= 1) return
-    val lastIndex = sentenceCount - 1
-    val current = (state.currentSentenceIndex ?: state.resumeSentenceIndex ?: 0).coerceIn(0, lastIndex)
-    var dragValue by remember(state.text) { mutableStateOf<Float?>(null) }
-    val value = (dragValue ?: current.toFloat()).coerceIn(0f, lastIndex.toFloat())
-    Column(modifier = modifier.fillMaxWidth()) {
-        Slider(
-            value = value,
-            onValueChange = { dragValue = it },
-            onValueChangeFinished = {
-                dragValue?.let { viewModel.seekToSentence(it.roundToInt()) }
-                dragValue = null
-            },
-            valueRange = 0f..lastIndex.toFloat(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Text(
-            "Sentence ${value.roundToInt() + 1} of $sentenceCount",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
-}
-
 // The central button's (icon, label, action) for the current state: Play when idle, Pause while
 // playing, Resume while paused. One place so the button and its TalkBack label never disagree.
 private fun primaryPlaybackAction(
@@ -683,92 +758,25 @@ private fun primaryPlaybackAction(
         else -> Triple(Icons.Filled.Pause, "Pause", viewModel::pausePlayback)
     }
 
-/**
- * A standard media-player transport row - previous, a large central play/pause, next, stop - centered
- * like an MP3 player. The centre is a prominent filled circular button (the primary action, usable
- * with a model selected); prev/next/stop are plain icon buttons enabled only while something is
- * playing. Every icon carries a TalkBack description, and each button meets the 48dp touch target.
- */
 @Composable
-private fun TransportBar(
-    state: TtsViewModel.UiState,
-    viewModel: TtsViewModel,
-) {
+private fun TransportBar(state: TtsViewModel.UiState, viewModel: TtsViewModel) {
     val (playIcon, playLabel, playAction) = primaryPlaybackAction(state, viewModel)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(
-            onClick = viewModel::skipBackSentence,
-            enabled = state.playing,
-            modifier = Modifier.size(TRANSPORT_BUTTON_SIZE),
-        ) {
-            Icon(Icons.Filled.SkipPrevious, "Previous sentence", modifier = Modifier.size(TRANSPORT_ICON_SIZE))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = viewModel::skipBackSentence, enabled = state.playing) {
+            Icon(Icons.Filled.SkipPrevious, "Previous sentence")
         }
         FilledIconButton(
             onClick = playAction,
             enabled = state.selected != null && (state.playing || !state.busy),
-            modifier = Modifier.size(TRANSPORT_PRIMARY_SIZE),
+            modifier = Modifier.size(PhoneTtsLayout.touchTarget),
         ) {
-            Icon(playIcon, contentDescription = playLabel, modifier = Modifier.size(TRANSPORT_PRIMARY_ICON_SIZE))
+            Icon(playIcon, playLabel)
         }
-        IconButton(
-            onClick = viewModel::skipForwardSentence,
-            enabled = state.playing,
-            modifier = Modifier.size(TRANSPORT_BUTTON_SIZE),
-        ) {
-            Icon(Icons.Filled.SkipNext, "Next sentence", modifier = Modifier.size(TRANSPORT_ICON_SIZE))
-        }
-        IconButton(
-            onClick = viewModel::stop,
-            enabled = state.playing,
-            modifier = Modifier.size(TRANSPORT_BUTTON_SIZE),
-        ) {
-            Icon(
-                Icons.Filled.Stop,
-                contentDescription = "Stop audio (keeps generating ahead)",
-                modifier = Modifier.size(TRANSPORT_ICON_SIZE),
-            )
+        IconButton(onClick = viewModel::skipForwardSentence, enabled = state.playing) {
+            Icon(Icons.Filled.SkipNext, "Next sentence")
         }
     }
-    GenerationAheadRow(state, viewModel)
 }
-
-/**
- * Shown only while generation is still running with nothing playing - i.e. after Stop, or after the
- * audio caught up and drained while the model keeps working ahead.
- *
- * Stop halts audio ONLY, on purpose: the point of separating the producer from the consumer is that
- * you can stop listening, come back later, and find the document already synthesized rather than
- * waiting on the model again. That is invisible unless the UI says so, and a user who does want the
- * battery back needs an explicit way to ask - hence this row rather than overloading Stop.
- */
-@Composable
-private fun GenerationAheadRow(
-    state: TtsViewModel.UiState,
-    viewModel: TtsViewModel,
-) {
-    if (!state.generating || state.playing) return
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "Still generating ahead - ${state.sentencesReady} sentences ready",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        TextButton(onClick = viewModel::stopGeneration) { Text("Stop generating") }
-    }
-}
-
-private val TRANSPORT_BUTTON_SIZE = 48.dp
-private val TRANSPORT_ICON_SIZE = 32.dp
-private val TRANSPORT_PRIMARY_SIZE = 64.dp
-private val TRANSPORT_PRIMARY_ICON_SIZE = 36.dp
 
 /** Export + the non-destructive post-processing toggles + the sleep timer - the "on the way out" knobs. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -779,7 +787,8 @@ private fun OutputCard(
     onExport: () -> Unit,
     onSampleAll: () -> Unit,
 ) {
-    SectionCard("Output") {
+    Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
+        SectionHeading("Audio export")
         var confirmSampleAll by remember { mutableStateOf(false) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // "Export audio", not "Export WAV" - the format selector below can change the format, so

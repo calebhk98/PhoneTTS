@@ -54,9 +54,15 @@ object QuantizationClassifier {
     fun classify(path: String): QuantizationVariant {
         if (!isWeightFile(path)) return QuantizationVariant.UNKNOWN
         val stem = stem(path).lowercase()
-        val matched = TOKEN_VARIANTS.firstOrNull { (tokens, _) -> tokens.any { stem.contains(it) } }?.second
-        return matched ?: if (isBareStem(stem)) QuantizationVariant.FP32 else QuantizationVariant.UNKNOWN
+        return precisionHint(stem) ?: if (isBareStem(stem)) QuantizationVariant.FP32 else QuantizationVariant.UNKNOWN
     }
+
+    /** Precision explicitly present in the weight filename, independent of variant-picker defaults. */
+    fun explicitPrecision(path: String): QuantizationVariant? =
+        if (isWeightFile(path)) precisionHint(stem(path).lowercase()) else null
+
+    private fun precisionHint(stem: String): QuantizationVariant? =
+        TOKEN_VARIANTS.firstOrNull { (tokens, _) -> tokens.any { stem.contains(it) } }?.second
 
     /** True if [path]'s extension is a recognized model-weight format. */
     fun isWeightFile(path: String): Boolean = extension(path) in WEIGHT_EXTENSIONS

@@ -1,7 +1,11 @@
 package com.phonetts.app.hf
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,46 +18,52 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.phonetts.app.ui.theme.Panel
+import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.SectionHeading
+import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.download.hf.DiagnosticsEntry
 import com.phonetts.core.download.hf.DiagnosticsKind
-import com.phonetts.core.format.ByteFormat
-import com.phonetts.core.format.CountFormat
-import com.phonetts.core.registry.NO_ENGINE_YET_LABEL
 import com.phonetts.core.download.hf.HfDownloadProgress
 import com.phonetts.core.download.hf.HfEndpoints
 import com.phonetts.core.download.hf.HfEngineClassifier
@@ -61,17 +71,20 @@ import com.phonetts.core.download.hf.HfFileFormat
 import com.phonetts.core.download.hf.HfInstalledFilter
 import com.phonetts.core.download.hf.HfLanguages
 import com.phonetts.core.download.hf.HfModelSummary
+import com.phonetts.core.download.hf.HfQuantizedDownloadPlan
 import com.phonetts.core.download.hf.HfSizeEstimate
 import com.phonetts.core.download.hf.HfSizeEstimator
 import com.phonetts.core.download.hf.HfSizeParamFilter
 import com.phonetts.core.download.hf.HfSortOption
 import com.phonetts.core.download.hf.HfSupportedFilter
 import com.phonetts.core.download.hf.ModelSpeedEstimate
-import com.phonetts.core.download.hf.QuantizationFilter
+import com.phonetts.core.download.hf.QuantizationVariant
 import com.phonetts.core.download.hf.RunCompatibility
 import com.phonetts.core.download.hf.needsRtf
 import com.phonetts.core.download.hf.needsSize
-import com.phonetts.core.model.DeviceRamFit
+import com.phonetts.core.format.ByteFormat
+import com.phonetts.core.format.CountFormat
+import com.phonetts.core.registry.NO_ENGINE_YET_LABEL
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -108,10 +121,12 @@ import kotlin.math.roundToLong
  * stable callbacks - the dropdown's own open/close state was always local and cheap; it only *looked*
  * unresponsive because the main thread was busy with unrelated work.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
     val state by viewModel.state.collectAsState()
+    val catalogRevision by viewModel.modelCatalogRevision.collectAsState()
+    val focusManager = LocalFocusManager.current
     val uriHandler = LocalUriHandler.current
     var showErrorLog by remember { mutableStateOf(false) }
     var showDiagnosticsLog by remember { mutableStateOf(false) }
@@ -130,278 +145,278 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
     val rateLimited = state.isRateLimited(nowMs)
     val cooldownSeconds = ((state.rateLimitedUntilMs - nowMs) / MILLIS_PER_SECOND).coerceAtLeast(0)
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // "Browse models" title with a compact downloads subheader to its right / beneath (issue
-        // #106) - progress lives here instead of a tall bar buried below the filters.
-        BrowseHeader(downloads = state.downloads, queuedIds = state.queuedDownloadIds)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextField(
+    // Wrapped in `remember(viewModel)` so the SAME lambda instance is passed on every
+    // recomposition (a bare `viewModel::onSortChange` reference allocates a new one each time,
+    // which is exactly the unstable-lambda half of the bug #3 root cause described above).
+    val callbacks =
+        remember(viewModel) {
+            FilterCallbacks(
+                onSort = viewModel::onSortChange,
+                onTag = viewModel::onTagFilterChange,
+                onLanguage = viewModel::onLanguageFilterChange,
+                onInstalled = viewModel::onInstalledFilterChange,
+                onSize = viewModel::onSizeFilterChange,
+                onSupported = viewModel::onSupportedFilterChange,
+                onFormat = viewModel::onFormatFilterChange,
+                onEngine = viewModel::onEngineFilterChange,
+                onMinRealtime = viewModel::onMinRealtimeMultipleChange,
+            )
+        }
+    // All keyed on only the fields they actually depend on - NOT recomputed on every
+    // recomposition (e.g. a download-progress tick), which was the other half of bug #3.
+    val menus =
+        FilterMenus(
+            tags = remember(state.results) { viewModel.availableTags(state) },
+            languages = remember(state.results) { viewModel.availableLanguages(state) },
+            formats = remember(state.fileFormats) { viewModel.availableFormats(state) },
+            engines = remember(state.results) { viewModel.availableEngines(state) },
+        )
+    // Also keyed on sizeEstimates/sizeFilter (unlike the sort/tag-only keys before size/param
+    // sort+filter existed) so a size arriving after this composition - or the user setting a
+    // size/param bound - actually reorders/refilters the list. Safe perf-wise despite bug #3's
+    // "don't recompute on every tick" lesson: sizeEstimates changes at most once per row (each
+    // repo's size resolves once and is cached), never the many-times-a-second cadence a
+    // download's byte progress produces. Also keyed on installedFilter (issue: installed filter)
+    // and downloads.keys (NOT the whole downloads map - its values tick many times a second
+    // mid-download, which is exactly the bug #3 perf trap this function's kdoc warns about).
+    // Installed-ness is read live off the catalog, not stored in state; a download STARTING or
+    // FINISHING is exactly when it can have changed, and that's precisely when the key set
+    // changes, so it's a cheap, correct invalidation signal without polling the catalog every
+    // recomposition.
+    val displayedResults =
+        remember(
+            state.results,
+            state.sort,
+            state.tagFilter,
+            state.sizeEstimates,
+            state.modelEstimates,
+            catalogRevision,
+            state.sizeFilter,
+            state.installedFilter,
+            state.downloads.keys,
+            // Advanced filters (issue #107): compatibility/fileFormats arrive per row (once each,
+            // like sizeEstimates - not the per-tick cadence bug #3 warns about), and the four
+            // filter *choices* change only on user action, so keying on them is cheap and correct.
+            advancedFilterKey(state),
+        ) {
+            viewModel.displayedResults(state)
+        }
+    // Same rationale as displayedResults above: only recomputed when the query or the fetched
+    // voice list itself actually changes, not on every unrelated state tick (e.g. a download's
+    // progress). state.piperVoices starts empty and fills in once (see loadPiperVoices()).
+    val filteredPiperVoices =
+        remember(state.piperVoices, state.piperVoiceQuery) {
+            viewModel.filterPiperVoices(state.piperVoices, state.piperVoiceQuery)
+        }
+    // Collapsible "Recommended" box (issue: collapsible recommended box) - local Compose state,
+    // not HfBrowseUiState, since (unlike the Piper voices section) nothing here needs to survive
+    // navigating away and back, or trigger a fetch on first expand; the list is already computed
+    // up front (viewModel.recommended). Expanded by default so existing behavior is unchanged
+    // until the user chooses to collapse it.
+    var recommendedExpanded by rememberSaveable { mutableStateOf(true) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
+        verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+    ) {
+        item(key = "browse-controls") {
+            OutlinedTextField(
                 value = state.query,
                 onValueChange = viewModel::onQueryChange,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Search Hugging Face TTS models") },
-                // So the keyboard's Search/Enter key runs the query - not only the Search button.
+                label = { Text("Search Hugging Face") },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { focusManager.clearFocus(); viewModel.search() },
+                        enabled = !state.loading && !rateLimited,
+                    ) { Icon(Icons.Filled.Search, "Search") }
+                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { viewModel.search() }),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); viewModel.search() }),
             )
-            // Disabled during a 429 cooldown (issue #103) - the same /api/models bucket the list uses.
-            Button(onClick = viewModel::search, enabled = !state.loading && !rateLimited) { Text("Search") }
-        }
-        if (rateLimited) RateLimitNotice(cooldownSeconds)
-
-        // Wrapped in `remember(viewModel)` so the SAME lambda instance is passed on every
-        // recomposition (a bare `viewModel::onSortChange` reference allocates a new one each time,
-        // which is exactly the unstable-lambda half of the bug #3 root cause described above).
-        val callbacks =
-            remember(viewModel) {
-                FilterCallbacks(
-                    onSort = viewModel::onSortChange,
-                    onTag = viewModel::onTagFilterChange,
-                    onLanguage = viewModel::onLanguageFilterChange,
-                    onInstalled = viewModel::onInstalledFilterChange,
-                    onSize = viewModel::onSizeFilterChange,
-                    onSupported = viewModel::onSupportedFilterChange,
-                    onFormat = viewModel::onFormatFilterChange,
-                    onEngine = viewModel::onEngineFilterChange,
-                    onMinRealtime = viewModel::onMinRealtimeMultipleChange,
-                )
-            }
-        // All keyed on only the fields they actually depend on - NOT recomputed on every
-        // recomposition (e.g. a download-progress tick), which was the other half of bug #3.
-        val menus =
-            FilterMenus(
-                tags = remember(state.results) { viewModel.availableTags(state) },
-                languages = remember(state.results) { viewModel.availableLanguages(state) },
-                formats = remember(state.fileFormats) { viewModel.availableFormats(state) },
-                engines = remember(state.results) { viewModel.availableEngines(state) },
-            )
-        // Compact, collapsible sort + filter controls (issue #106) - only Sort + Language show until
-        // the user opens "More filters", so the controls no longer dominate the screen.
-        FiltersPanel(state = state, callbacks = callbacks, menus = menus)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FiltersPanel(state, callbacks, menus)
+            if (rateLimited) RateLimitNotice(cooldownSeconds)
+            BrowseHeader(downloads = state.downloads, queuedIds = state.queuedDownloadIds)
             state.error?.let { message ->
-                // Issue: a long error message used to grow unbounded and cover the whole screen.
-                // Cap it to a few ellipsized lines here; the full text stays readable/copyable in the
-                // "Errors"/"Download log" dialogs (which are already height-capped + scrollable).
-                Text(
-                    "Error: $message",
-                    modifier = Modifier.weight(1f),
-                    maxLines = ERROR_BANNER_MAX_LINES,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                // Bug #2: the inline banner is now dismissible - this only hides the banner, the
-                // full session log below is untouched (HfBrowseViewModel.dismissError).
-                IconButton(onClick = viewModel::dismissError) { Text("✕") }
-            }
-            if (state.errorLog.isNotEmpty()) {
-                TextButton(onClick = { showErrorLog = true }) { Text("Errors (${state.errorLog.size})") }
-            }
-            // Persistent across app restarts (unlike the two logs above, which are session-only) -
-            // see DownloadDiagnosticsLog. Only shown once something has actually been recorded.
-            if (state.diagnostics.isNotEmpty()) {
-                TextButton(onClick = { showDiagnosticsLog = true }) { Text("Download log (${state.diagnostics.size})") }
-            }
-        }
-        // Resume every download that failed (issue #105) - each continues from its partial file on
-        // disk via HTTP Range, so it's "Resume", not "Retry". Also auto-runs on reconnect once the
-        // connectivity listener is wired (viewModel.onConnectivityAvailable).
-        if (state.failedDownloadIds.isNotEmpty()) {
-            Button(onClick = viewModel::resumeFailedDownloads) {
-                val plural = if (state.failedDownloadIds.size > 1) "s" else ""
-                Text("Resume download$plural (${state.failedDownloadIds.size})")
-            }
-        }
-        if (state.loading) CircularProgressIndicator()
-
-        // Also keyed on sizeEstimates/sizeFilter (unlike the sort/tag-only keys before size/param
-        // sort+filter existed) so a size arriving after this composition - or the user setting a
-        // size/param bound - actually reorders/refilters the list. Safe perf-wise despite bug #3's
-        // "don't recompute on every tick" lesson: sizeEstimates changes at most once per row (each
-        // repo's size resolves once and is cached), never the many-times-a-second cadence a
-        // download's byte progress produces. Also keyed on installedFilter (issue: installed filter)
-        // and downloads.keys (NOT the whole downloads map - its values tick many times a second
-        // mid-download, which is exactly the bug #3 perf trap this function's kdoc warns about).
-        // Installed-ness is read live off the catalog, not stored in state; a download STARTING or
-        // FINISHING is exactly when it can have changed, and that's precisely when the key set
-        // changes, so it's a cheap, correct invalidation signal without polling the catalog every
-        // recomposition.
-        val displayedResults =
-            remember(
-                state.results,
-                state.sort,
-                state.tagFilter,
-                state.sizeEstimates,
-                state.sizeFilter,
-                state.installedFilter,
-                state.downloads.keys,
-                // Advanced filters (issue #107): compatibility/fileFormats arrive per row (once each,
-                // like sizeEstimates - not the per-tick cadence bug #3 warns about), and the four
-                // filter *choices* change only on user action, so keying on them is cheap and correct.
-                advancedFilterKey(state),
-            ) {
-                viewModel.displayedResults(state)
-            }
-        // Same rationale as displayedResults above: only recomputed when the query or the fetched
-        // voice list itself actually changes, not on every unrelated state tick (e.g. a download's
-        // progress). state.piperVoices starts empty and fills in once (see loadPiperVoices()).
-        val filteredPiperVoices =
-            remember(state.piperVoices, state.piperVoiceQuery) {
-                viewModel.filterPiperVoices(state.piperVoices, state.piperVoiceQuery)
-            }
-        // Collapsible "Recommended" box (issue: collapsible recommended box) - local Compose state,
-        // not HfBrowseUiState, since (unlike the Piper voices section) nothing here needs to survive
-        // navigating away and back, or trigger a fetch on first expand; the list is already computed
-        // up front (viewModel.recommended). Expanded by default so existing behavior is unchanged
-        // until the user chooses to collapse it.
-        var recommendedExpanded by remember { mutableStateOf(true) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Recommended one-tap models come first - they're the curated, known-good downloads most
-            // users want; the broader Hugging Face results follow under their own header.
-            if (viewModel.recommended.isNotEmpty()) {
-                item(key = "recommended-header") {
-                    RecommendedHeader(
-                        expanded = recommendedExpanded,
-                        count = viewModel.recommended.size,
-                        onExpandedChange = { recommendedExpanded = it },
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        message,
+                        modifier = Modifier.weight(1f),
+                        maxLines = ERROR_BANNER_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
+                    IconButton(onClick = viewModel::dismissError) { Icon(Icons.Filled.Close, "Dismiss error") }
                 }
             }
-            if (viewModel.recommended.isNotEmpty() && recommendedExpanded) {
-                items(viewModel.recommended, key = { "rec:${it.id}" }) { model ->
-                    RecommendedRow(
-                        model = model,
-                        progress = state.downloads[model.id],
-                        queued = model.id in state.queuedDownloadIds,
-                        isInstalled = viewModel.isInstalled(model.id),
-                        actions =
-                            RowActions(
-                                onDownload = { viewModel.downloadBuiltIn(model) },
-                                onCancel = { viewModel.cancelDownload(model.id) },
-                                onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(model.repoId)) },
-                            ),
-                        totalRamBytes = viewModel.deviceTotalRamBytes,
-                    )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
+                if (state.errorLog.isNotEmpty()) {
+                    TextButton(onClick = { showErrorLog = true }) { Text("Errors (${state.errorLog.size})") }
+                }
+                if (state.diagnostics.isNotEmpty()) {
+                    TextButton(onClick = { showDiagnosticsLog = true }) { Text("Download log (${state.diagnostics.size})") }
+                }
+                if (state.failedDownloadIds.isNotEmpty()) {
+                    TextButton(onClick = viewModel::resumeFailedDownloads) {
+                        Text("Resume downloads (${state.failedDownloadIds.size})")
+                    }
                 }
             }
+            if (state.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
 
-            // "Piper voices" (issue #71): every voice rhasspy/piper-voices publishes, fetched at
-            // runtime from upstream's own `voices.json` the first time this section is expanded
-            // (never a checked-in snapshot - see PiperVoicesIndex/HfBrowseViewModel.loadPiperVoices)
-            // and cached in state for the rest of the session. Reuses the exact same
-            // downloadBuiltIn() path (and RecommendedRow styling) the "Recommended" grid above uses,
-            // no second download path. Collapsed by default; nothing below the header enters the
-            // LazyColumn until expanded, so nothing here is eagerly laid out or fetched.
-            item(key = "piper-voices-header") {
-                PiperVoicesHeader(
-                    expanded = state.piperVoicesExpanded,
-                    totalCount = state.piperVoices.size,
-                    onExpandedChange = viewModel::onPiperVoicesExpandedChange,
+        // Recommended one-tap models come first - they're the curated, known-good downloads most
+        // users want; the broader Hugging Face results follow under their own header.
+        if (viewModel.recommended.isNotEmpty()) {
+            item(key = "recommended-header") {
+                RecommendedHeader(
+                    expanded = recommendedExpanded,
+                    count = viewModel.recommended.size,
+                    onExpandedChange = { recommendedExpanded = it },
                 )
             }
-            if (state.piperVoicesExpanded) {
-                if (state.piperVoicesLoading) {
-                    item(key = "piper-voices-loading") {
-                        Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
-                            CircularProgressIndicator()
-                        }
-                    }
-                }
-                state.piperVoicesError?.let { message ->
-                    item(key = "piper-voices-error") {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = viewModel::loadPiperVoices) { Text("Retry") }
-                        }
-                    }
-                }
-                if (state.piperVoices.isNotEmpty()) {
-                    item(key = "piper-voices-search") {
-                        PiperVoiceSearchField(state.piperVoiceQuery, viewModel::onPiperVoiceQueryChange)
-                    }
-                    items(filteredPiperVoices, key = { "piper:${it.id}" }) { voice ->
-                        RecommendedRow(
-                            model = voice,
-                            progress = state.downloads[voice.id],
-                            queued = voice.id in state.queuedDownloadIds,
-                            isInstalled = viewModel.isInstalled(voice.id),
-                            actions =
-                                RowActions(
-                                    onDownload = { viewModel.downloadBuiltIn(voice) },
-                                    onCancel = { viewModel.cancelDownload(voice.id) },
-                                    onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(voice.repoId)) },
-                                ),
-                            totalRamBytes = viewModel.deviceTotalRamBytes,
-                        )
-                    }
-                    if (filteredPiperVoices.isEmpty()) {
-                        item(key = "piper-voices-empty") {
-                            Text(
-                                "No Piper voices match \"${state.piperVoiceQuery}\".",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (displayedResults.isNotEmpty()) {
-                item(key = "results-header") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        HorizontalDivider()
-                        Text("More from Hugging Face", fontWeight = FontWeight.Bold)
-                        // Honest labeling (issue #104): a size/param/RTF sort only reorders the
-                        // most-downloaded prefix loaded so far - HF is always queried by downloads, so
-                        // a globally-smallest/fastest model that hasn't been paged in can't appear yet.
-                        PrefixSortNotice(
-                            sort = state.sort,
-                            canLoadMore = state.canLoadMore,
-                            loaded = displayedResults.size,
-                        )
-                    }
-                }
-            }
-            items(displayedResults, key = { "hf:${it.id}" }) { model ->
-                ModelRow(
+        }
+        if (viewModel.recommended.isNotEmpty() && recommendedExpanded) {
+            items(viewModel.recommended, key = { "rec:${it.id}" }) { model ->
+                RecommendedRow(
                     model = model,
                     progress = state.downloads[model.id],
                     queued = model.id in state.queuedDownloadIds,
-                    isInstalled = viewModel.isInstalled(model.id),
-                    compatibility = state.compatibility[model.id],
-                    sizeState =
-                        SizeState(
-                            estimate = state.sizeEstimates[model.id],
-                            loading = model.id in state.sizeLoading,
-                            onLoad = { viewModel.loadSize(model.id) },
-                            totalRamBytes = viewModel.deviceTotalRamBytes,
-                        ),
+                    localStatus = remember(model.id, catalogRevision) { viewModel.localStatus(model.id) },
                     actions =
                         RowActions(
-                            onDownload = { viewModel.download(model) },
+                            onDownload = { viewModel.downloadBuiltIn(model) },
                             onCancel = { viewModel.cancelDownload(model.id) },
-                            onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(model.id)) },
+                            onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(model.repoId)) },
                         ),
+                    failed = model.id in state.failedDownloadIds,
                 )
             }
-            // Pagination (issue: Browse "Load more"): appears once the last-fetched page came back
-            // full (state.canLoadMore - see HfBrowseViewModel.search/loadMore) and disappears once a
-            // short page proves the Hub has nothing further for this query. Its own row so it always
-            // sits after every fetched result, never interleaved mid-list.
-            if (state.canLoadMore || state.loadingMore) {
-                item(key = "load-more") {
-                    LoadMoreRow(
-                        loading = state.loadingMore,
-                        rateLimited = rateLimited,
-                        cooldownSeconds = cooldownSeconds,
-                        onLoadMore = viewModel::loadMore,
+        }
+
+        // "Piper voices" (issue #71): every voice rhasspy/piper-voices publishes, fetched at
+        // runtime from upstream's own `voices.json` the first time this section is expanded
+        // (never a checked-in snapshot - see PiperVoicesIndex/HfBrowseViewModel.loadPiperVoices)
+        // and cached in state for the rest of the session. Reuses the exact same
+        // downloadBuiltIn() path (and RecommendedRow styling) the "Recommended" grid above uses,
+        // no second download path. Collapsed by default; nothing below the header enters the
+        // LazyColumn until expanded, so nothing here is eagerly laid out or fetched.
+        item(key = "piper-voices-header") {
+            PiperVoicesHeader(
+                expanded = state.piperVoicesExpanded,
+                totalCount = state.piperVoices.size,
+                onExpandedChange = viewModel::onPiperVoicesExpandedChange,
+            )
+        }
+        if (state.piperVoicesExpanded) {
+            if (state.piperVoicesLoading) {
+                item(key = "piper-voices-loading") {
+                    Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                        CircularProgressIndicator()
+                    }
+                }
+            }
+            state.piperVoicesError?.let { message ->
+                item(key = "piper-voices-error") {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = viewModel::loadPiperVoices) { Text("Retry") }
+                    }
+                }
+            }
+            if (state.piperVoices.isNotEmpty()) {
+                item(key = "piper-voices-search") {
+                    PiperVoiceSearchField(state.piperVoiceQuery, viewModel::onPiperVoiceQueryChange)
+                }
+                items(filteredPiperVoices, key = { "piper:${it.id}" }) { voice ->
+                    RecommendedRow(
+                        model = voice,
+                        progress = state.downloads[voice.id],
+                        queued = voice.id in state.queuedDownloadIds,
+                        localStatus = remember(voice.id, catalogRevision) { viewModel.localStatus(voice.id) },
+                        actions =
+                            RowActions(
+                                onDownload = { viewModel.downloadBuiltIn(voice) },
+                                onCancel = { viewModel.cancelDownload(voice.id) },
+                                onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(voice.repoId)) },
+                            ),
+                        failed = voice.id in state.failedDownloadIds,
                     )
                 }
+                if (filteredPiperVoices.isEmpty()) {
+                    item(key = "piper-voices-empty") {
+                        Text(
+                            "No Piper voices match \"${state.piperVoiceQuery}\".",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!state.loading && displayedResults.isEmpty()) {
+            item(key = "empty-results") { SupportingText("No Hugging Face results match these search settings.") }
+        }
+        if (displayedResults.isNotEmpty()) {
+            item(key = "results-header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider()
+                    SectionHeading("Hugging Face results")
+                    // Honest labeling (issue #104): a size/param/RTF sort only reorders the
+                    // most-downloaded prefix loaded so far - HF is always queried by downloads, so
+                    // a globally-smallest/fastest model that hasn't been paged in can't appear yet.
+                    PrefixSortNotice(
+                        sort = state.sort,
+                        canLoadMore = state.canLoadMore,
+                        loaded = displayedResults.size,
+                    )
+                }
+            }
+        }
+        items(displayedResults, key = { "hf:${it.id}" }) { model ->
+            ModelRow(
+                model = model,
+                progress = state.downloads[model.id],
+                queued = model.id in state.queuedDownloadIds,
+                localStatus = remember(model.id, catalogRevision) { viewModel.localStatus(model.id) },
+                compatibility = state.compatibility[model.id],
+                formats = state.fileFormats[model.id].orEmpty(),
+                reviewing = state.reviewingId == model.id,
+                canReview = state.reviewingId == null,
+                failed = model.id in state.failedDownloadIds,
+                sizeState =
+                    SizeState(
+                        estimate = state.sizeEstimates[model.id],
+                        loading = model.id in state.sizeLoading,
+                        onLoad = { viewModel.loadSize(model.id) },
+                        hasVariants = model.id in state.variantRepositories,
+                        modelEstimate = state.modelEstimates[model.id],
+                    ),
+                actions =
+                    RowActions(
+                        onDownload = { viewModel.download(model) },
+                        onCancel = { viewModel.cancelDownload(model.id) },
+                        onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(model.id)) },
+                    ),
+            )
+        }
+        // Pagination (issue: Browse "Load more"): appears once the last-fetched page came back
+        // full (state.canLoadMore - see HfBrowseViewModel.search/loadMore) and disappears once a
+        // short page proves the Hub has nothing further for this query. Its own row so it always
+        // sits after every fetched result, never interleaved mid-list.
+        if (state.canLoadMore || state.loadingMore) {
+            item(key = "load-more") {
+                LoadMoreRow(
+                    loading = state.loadingMore,
+                    rateLimited = rateLimited,
+                    cooldownSeconds = cooldownSeconds,
+                    onLoadMore = viewModel::loadMore,
+                )
             }
         }
     }
@@ -412,6 +427,10 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
             onPick = viewModel::chooseVariant,
             onDismiss = viewModel::cancelVariantChoice,
         )
+    }
+
+    state.downloadReview?.let { review ->
+        DownloadReviewDialog(review, viewModel.deviceTotalRamBytes, viewModel::confirmDownload, viewModel::cancelDownloadReview)
     }
 
     if (showErrorLog) {
@@ -452,38 +471,25 @@ private data class FilterMenus(
     val engines: List<String>,
 )
 
-/**
- * Compact, collapsible sort + filter controls (issue #106): Sort and Language stay visible; the rest
- * (installed, supported, format, engine, tag, RTF slider, size/params) hide behind "More filters" so
- * the controls no longer dominate the screen. Every choice is derived from the current result set
- * (issue #6/#107) - no hardcoded model list, language, tag, format, or engine vocabulary.
- */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FiltersPanel(
-    state: HfBrowseUiState,
-    callbacks: FilterCallbacks,
-    menus: FilterMenus,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DropdownBox(label = "Sort by", value = sortLabel(state.sort), modifier = Modifier.weight(1f)) { dismiss ->
-                HfSortOption.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(sortLabel(option)) },
-                        onClick = { callbacks.onSort(option); dismiss() },
-                    )
-                }
-            }
-            if (menus.languages.isNotEmpty()) {
-                LanguageFilterDropdown(state.languageFilter, menus.languages, callbacks.onLanguage, Modifier.weight(1f))
+private fun FiltersPanel(state: HfBrowseUiState, callbacks: FilterCallbacks, menus: FilterMenus) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
+        DropdownBox(label = "Sort", value = sortLabel(state.sort), showLabel = false) { dismiss ->
+            HfSortOption.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(sortLabel(option)) },
+                    onClick = { callbacks.onSort(option); dismiss() },
+                )
             }
         }
-        TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Fewer filters ▴" else "More filters ▾")
+        if (menus.languages.isNotEmpty()) {
+            LanguageFilterDropdown(state.languageFilter, menus.languages, callbacks.onLanguage)
         }
-        if (expanded) MoreFilters(state, callbacks, menus)
+        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide filters" else "Filters") }
     }
+    if (expanded) MoreFilters(state, callbacks, menus)
 }
 
 /** The collapsed-away filter controls (issue #106/#107) - kept in its own composable so [FiltersPanel]
@@ -519,7 +525,7 @@ private fun SupportedFilterDropdown(
     onSupportedFilterChange: (HfSupportedFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    DropdownBox(label = "Runnable", value = supportedFilterLabel(supportedFilter), modifier = modifier) { dismiss ->
+    DropdownBox(label = "Compatibility", value = supportedFilterLabel(supportedFilter), modifier = modifier) { dismiss ->
         HfSupportedFilter.entries.forEach { option ->
             DropdownMenuItem(
                 text = { Text(supportedFilterLabel(option)) },
@@ -591,7 +597,7 @@ private fun RtfSliderRow(
     }
 }
 
-/** "Installed"/"Not installed"/"All" filter (issue: installed/not-installed filter) - the three
+/** "Installed"/"Not downloaded"/"All" filter (issue: installed/not-installed filter) - the three
  * choices are fixed since installed-ness is a device fact rather than data derived per-search, but
  * the underlying membership itself is always read live from the local catalog (never cached here). */
 @Composable
@@ -620,7 +626,7 @@ private fun LanguageFilterDropdown(
     modifier: Modifier = Modifier,
 ) {
     val value = languageFilter?.let { HfLanguages.displayName(it) } ?: "All languages"
-    DropdownBox(label = "Language", value = value, modifier = modifier) { dismiss ->
+    DropdownBox(label = "Language", value = value, modifier = modifier, showLabel = false) { dismiss ->
         DropdownMenuItem(text = { Text("All languages") }, onClick = { onLanguageFilterChange(null); dismiss() })
         availableLanguages.forEach { code ->
             DropdownMenuItem(
@@ -647,28 +653,25 @@ private fun TagFilterDropdown(
     }
 }
 
-/** Shared ExposedDropdownMenuBox scaffold: a read-only anchor field plus a menu whose items are
- * supplied by [menuContent], which is handed a `dismiss` callback to close the menu after a pick.
- * Factored out so the sort/language/tag dropdowns don't each repeat the same boilerplate. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DropdownBox(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
+    showLabel: Boolean = true,
     menuContent: @Composable (dismiss: () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }, modifier = modifier) {
-        TextField(
-            value = value,
-            onValueChange = {},
-            readOnly = true,
-            label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
-        )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+    Box(modifier) {
+        TextButton(
+            onClick = { expanded = true },
+            modifier = Modifier.heightIn(min = PhoneTtsLayout.touchTarget)
+                .semantics { contentDescription = "$label: $value" },
+        ) {
+            Text(if (showLabel) "$label: $value" else value, Modifier.weight(1f, fill = false))
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             menuContent { expanded = false }
         }
     }
@@ -693,8 +696,8 @@ private fun sortLabel(option: HfSortOption): String =
 private fun installedFilterLabel(filter: HfInstalledFilter): String =
     when (filter) {
         HfInstalledFilter.ALL -> "All models"
-        HfInstalledFilter.INSTALLED_ONLY -> "Installed only"
-        HfInstalledFilter.NOT_INSTALLED_ONLY -> "Not installed"
+        HfInstalledFilter.INSTALLED_ONLY -> "Downloaded only"
+        HfInstalledFilter.NOT_INSTALLED_ONLY -> "Not downloaded"
     }
 
 /** "Runnable" filter menu labels (issue #107) - every value is a genuine [HfSupportedFilter], never
@@ -703,7 +706,7 @@ private fun installedFilterLabel(filter: HfInstalledFilter): String =
 private fun supportedFilterLabel(filter: HfSupportedFilter): String =
     when (filter) {
         HfSupportedFilter.ALL -> "Any"
-        HfSupportedFilter.RUNNABLE -> "Runs on this app"
+        HfSupportedFilter.RUNNABLE -> "Android format detected"
         HfSupportedFilter.NEEDS_CONVERSION -> "Needs conversion"
         HfSupportedFilter.IMPOSSIBLE -> "Can't run here"
         HfSupportedFilter.CHECK_AFTER_IMPORT -> "Check on import"
@@ -716,7 +719,8 @@ private fun formatLabel(format: HfFileFormat): String =
         HfFileFormat.GGUF -> "GGUF"
         HfFileFormat.SAFETENSORS -> "safetensors"
         HfFileFormat.PYTORCH -> "PyTorch"
-        HfFileFormat.TFLITE -> "tflite"
+        HfFileFormat.TFLITE -> "TensorFlow Lite"
+        HfFileFormat.EXECUTORCH -> "ExecuTorch"
         HfFileFormat.NEMO -> "NeMo"
         HfFileFormat.MLX -> "MLX"
         HfFileFormat.COREML -> "CoreML"
@@ -999,28 +1003,27 @@ private fun formatDiagnosticsLine(
     return "[$time] ${entry.modelId} - $kind: ${entry.detail}"
 }
 
-/** Lets the user pick which weight precision to download when a repo ships more than one KNOWN
- * precision (issue #9 - an ambiguous, unlabeled auxiliary weight file never reaches this picker;
- * see [com.phonetts.core.download.hf.QuantizationFilter.requiresChoice]). Each option shows its own
- * download size where the repo's file tree reports one (issue #7). */
 @Composable
 private fun VariantPicker(
     choice: VariantChoice,
-    onPick: (com.phonetts.core.download.hf.QuantizationVariant) -> Unit,
+    onPick: (QuantizationVariant) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = {},
-        dismissButton = { OutlinedButton(onClick = onDismiss) { Text("Cancel") } },
-        title = { Text("Choose precision") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        title = { Text("Choose model precision") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${choice.modelId} offers several precisions. Smaller = faster/less RAM.")
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                SupportingText(choice.modelId)
                 choice.variants.forEach { variant ->
-                    val estimate = HfSizeEstimator.estimate(QuantizationFilter.filesForVariant(choice.files, variant))
-                    Button(onClick = { onPick(variant) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("${variant.name} - ${formatSize(estimate)}")
+                    val size = remember(choice, variant) {
+                        runCatching {
+                            formatSize(HfSizeEstimator.estimateItems(HfQuantizedDownloadPlan.forVariant(choice.modelId, choice.files, variant)))
+                        }.getOrDefault("Size unavailable")
+                    }
+                    TextButton(onClick = { onPick(variant) }, modifier = Modifier.fillMaxWidth()) {
+                        Text("${variant.name} · $size")
                     }
                 }
             }
@@ -1028,226 +1031,171 @@ private fun VariantPicker(
     )
 }
 
-/** A row's Download/Cancel/"View on Hugging Face" callbacks, bundled into one parameter so
- * [RecommendedRow]/[ModelRow] stay under detekt's LongParameterList limit. */
+@Composable
+private fun DownloadReviewDialog(
+    review: DownloadReview,
+    deviceRamBytes: Long,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val downloadOnly = when (review.compatibility) {
+        RunCompatibility.RUNNABLE, RunCompatibility.CHECK_AFTER_IMPORT -> false
+        RunCompatibility.NEEDS_CONVERSION, RunCompatibility.IMPOSSIBLE, RunCompatibility.UNKNOWN -> true
+    }
+    val estimate = remember(review) { HfSizeEstimator.estimateItems(review.items) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (downloadOnly) "Download files only?" else "Review model download") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
+                Text(review.modelId)
+                Text("${review.items.size} files · ${formatSize(estimate)}")
+                SupportingText(compatibilityLabel(review.compatibility))
+                if (deviceRamBytes > 0 && !downloadOnly) {
+                    SupportingText("${ByteFormat.format(deviceRamBytes)} device RAM · Runtime memory unknown")
+                }
+                if (downloadOnly) SupportingText("These files may require conversion or may be unusable for speech on this device.")
+                if (review.freeStorageExceeded) Text("Insufficient free storage for these files.", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = !review.freeStorageExceeded) {
+                Text(if (downloadOnly) "Download files only" else "Download")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 private data class RowActions(
     val onDownload: () -> Unit,
     val onCancel: () -> Unit,
     val onOpenPage: () -> Unit,
 )
 
-/** A result row's on-demand size lookup (issue #7): the estimate once fetched, whether a fetch is
- * in flight, and how to trigger one - bundled into one parameter for the same reason as [RowActions].
- * The fetch is now triggered automatically (bug #4 - no more "Show download size" tap gate); [onLoad]
- * is idempotent (see [HfBrowseViewModel.loadSize]) so calling it once per row composition is safe.
- * [totalRamBytes] rides along here too (issue #137: surface the "may not fit this device" warning
- * at the Browse/download decision point, not only on the Manage screen after downloading) rather
- * than as its own [ModelRow] parameter, to stay under detekt's LongParameterList limit - it isn't
- * really about size specifically, but this is the one bundle every row already carries a byte count
- * through. */
 private data class SizeState(
     val estimate: HfSizeEstimate?,
     val loading: Boolean,
     val onLoad: () -> Unit,
-    val totalRamBytes: Long = 0L,
+    val hasVariants: Boolean,
+    val modelEstimate: ModelSpeedEstimate?,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecommendedRow(
     model: com.phonetts.core.download.builtin.BuiltInModel,
     progress: HfDownloadProgress?,
     queued: Boolean,
-    isInstalled: Boolean,
+    localStatus: LocalModelStatus,
     actions: RowActions,
-    totalRamBytes: Long = 0L,
+    failed: Boolean,
 ) {
-    ModelCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(model.displayName, fontWeight = FontWeight.Bold)
-                Text("~${model.approxSizeMb} MB", style = MaterialTheme.typography.bodyMedium)
-                model.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                // Bug #5: a curated model's approximate size is already known up front (no network
-                // round trip needed), so its param/speed hint can be derived immediately too.
-                val fileNames = remember(model.id) { model.files.map { it.localName } }
-                val approxBytes = model.approxSizeMb.toLong() * BYTES_PER_MB
-                SpeedHintLine(totalBytes = approxBytes, precisionHints = fileNames)
-                // Issue #137: the "may not fit this device" warning used to exist only on the Manage
-                // screen, AFTER a model was already downloaded - too late to inform the choice this
-                // screen is actually for. A curated model's approximate size is known up front, so
-                // this can warn before the tap, not after.
-                WontFitWarning(peakRamBytes = approxBytes, totalRamBytes = totalRamBytes)
-            }
-            DownloadControl(progress != null, isInstalled, actions.onDownload, actions.onCancel)
+    var details by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        Text(model.displayName, style = MaterialTheme.typography.titleSmall)
+        SupportingText("Approx. ${model.approxSizeMb} MB download")
+        model.note?.let { SupportingText(it) }
+        ModelStatus(localStatus, failed, progress)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
+            DownloadControl(progress != null, localStatus, actions, "Download")
+            TextButton(onClick = { details = !details }) { Text(if (details) "Hide details" else "Details") }
+        }
+        if (details) {
+            SupportingText(model.repoId)
+            OpenPageLink(actions.onOpenPage)
         }
         DownloadProgress(progress, queued)
-        OpenPageLink(actions.onOpenPage)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelRow(
     model: HfModelSummary,
     progress: HfDownloadProgress?,
     queued: Boolean,
-    isInstalled: Boolean,
+    localStatus: LocalModelStatus,
     compatibility: RunCompatibility?,
+    formats: Set<HfFileFormat>,
+    reviewing: Boolean,
+    canReview: Boolean,
+    failed: Boolean,
     sizeState: SizeState,
     actions: RowActions,
 ) {
-    // Bug #4: the download size is no longer gated behind a "Show download size" tap - fetch it as
-    // soon as this row is shown. Runs once per model id (LaunchedEffect restarts only when the key
-    // changes) and loadSize() is a no-op if a fetch already ran/is running for this id. The same
-    // file-tree fetch also determines the compatibility badge (see HfBrowseViewModel.loadSize).
+    var details by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(model.id) { sizeState.onLoad() }
-    ModelCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(model.id, fontWeight = FontWeight.Bold)
-                Text("▼ ${model.downloads}   ♥ ${model.likes}", style = MaterialTheme.typography.bodyMedium)
-                // pipelineTag + tags come straight from the HF API response - no extra network call,
-                // just fields the parser already kept that the UI wasn't showing. Built in a plain
-                // try/catch, not inline in the Text call (defense-in-depth: a Browse screen must
-                // never crash outright over one row's data - see HfBrowseViewModel's fail-closed
-                // fixes for the same rationale) - a subtitle that can't be built is simply omitted,
-                // never a reason to take the whole result list down.
-                val subtitle = remember(model.id, model.pipelineTag, model.tags) { safeSubtitle(model) }
-                if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall)
-                CompatibilityBadge(compatibility)
-                SizeLine(sizeState)
-                SpeedHintLine(totalBytes = sizeState.estimate?.knownBytes, precisionHints = model.tags)
-                // Issue #137: same warning as the Manage screen shows after download
-                // (ModelManagementScreen.wontFitWarning), reusing the same DeviceRamFit logic - but
-                // surfaced HERE, at the Browse/download decision point, using the fetched download
-                // size as the pre-download RAM proxy (there is no ModelDescriptor/engine yet to carry
-                // a declared resourceCost estimate for a repo that isn't downloaded).
-                WontFitWarning(peakRamBytes = sizeState.estimate?.knownBytes, totalRamBytes = sizeState.totalRamBytes)
+    val languages = remember(model) { HfLanguages.codesOf(model).distinct().map(HfLanguages::displayName) }
+    Panel {
+        Text(model.id.substringAfterLast('/').replace('_', ' '), style = MaterialTheme.typography.titleSmall)
+        if (languages.isNotEmpty()) SupportingText(languages.take(3).joinToString(" · ") + if (languages.size > 3) " +${languages.size - 3}" else "")
+        ModelStatus(localStatus, failed, progress)
+        if (localStatus != LocalModelStatus.ENGINE_CONFIGURED) {
+            SupportingText(if (sizeState.loading) "Checking repository…" else compatibilityLabel(compatibility))
+        }
+        val estimate = sizeState.estimate
+        if (estimate != null) {
+            SupportingText("${formatSize(estimate)} in repository" + if (sizeState.hasVariants) " · Multiple precisions" else "")
+        }
+        if (compatibility == RunCompatibility.RUNNABLE) {
+            sizeState.modelEstimate?.let { SupportingText("${formatRealtimeMultiple(it.realtimeMultiple)}× real-time estimate") }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
+            val actionLabel = when {
+                reviewing -> "Checking files…"
+                compatibility == RunCompatibility.IMPOSSIBLE || compatibility == RunCompatibility.NEEDS_CONVERSION -> "Download files only…"
+                sizeState.hasVariants -> "Choose variant"
+                else -> "Review download"
             }
-            DownloadControl(progress != null, isInstalled, actions.onDownload, actions.onCancel)
+            DownloadControl(progress != null, localStatus, actions, actionLabel, canReview)
+            TextButton(onClick = { details = !details }) { Text(if (details) "Hide details" else "Details") }
+        }
+        if (details) {
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
+                    Text(model.id, style = MaterialTheme.typography.bodyMedium)
+                    if (languages.isNotEmpty()) SupportingText(languages.joinToString(", "))
+                    if (formats.isNotEmpty()) SupportingText(formats.joinToString(" · ", transform = ::formatLabel))
+                    SupportingText("${formatPopularity(model.downloads)} downloads · ${formatPopularity(model.likes)} likes")
+                    sizeState.modelEstimate?.let { SupportingText("Approx. ${CountFormat.formatParamCount(it.paramCount)} parameters") }
+                    val tags = remember(model) { (listOfNotNull(model.pipelineTag) + model.tags).distinctBy { it.lowercase() } }
+                    if (tags.isNotEmpty()) SupportingText(tags.joinToString(" · "))
+                }
+            }
+            OpenPageLink(actions.onOpenPage)
         }
         DownloadProgress(progress, queued)
-        OpenPageLink(actions.onOpenPage)
     }
 }
 
-/** [ModelRow]'s tag/pipeline-tag subtitle line, computed outside of composition proper so an
- * unexpected exception building it (e.g. a future change to this formatting) can be caught and
- * turned into "no subtitle" instead of an uncaught crash - see [ModelRow]'s call site. */
-private fun safeSubtitle(model: HfModelSummary): String =
-    runCatching {
-        val tags = listOfNotNull(model.pipelineTag) + model.tags.take(MAX_TAGS_SHOWN)
-        tags.joinToString(" · ")
-    }.getOrDefault("")
-
-/**
- * An honest, file-tree-derived runnability label (issue #108) - greyed out, and never disables the
- * Download button (the user may still want the weights on disk). Distinguishes the three
- * [RunCompatibility] outcomes so the wording NEVER implies "coming soon" for a format that can't run
- * here at all:
- *  - [RunCompatibility.RUNNABLE] (or not-yet-checked null): no badge - it runs.
- *  - [RunCompatibility.NEEDS_CONVERSION]: convertible offline, not "coming soon" inside the app.
- *  - [RunCompatibility.IMPOSSIBLE]: an Apple-only format (MLX/CoreML) - states plainly it can't run
- *    on Android, no "yet".
- */
 @Composable
-private fun CompatibilityBadge(compatibility: RunCompatibility?) {
-    val text =
-        when (compatibility) {
-            RunCompatibility.NEEDS_CONVERSION -> "Needs conversion to ONNX/GGUF before it can run here"
-            RunCompatibility.IMPOSSIBLE -> "Can't run on Android - Apple-only format (MLX/CoreML)"
-            RunCompatibility.CHECK_AFTER_IMPORT -> "LiteRT-LM compatibility is checked on import"
-            else -> return
-        }
-    Text(
-        text,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = NOT_SUPPORTED_ALPHA),
-    )
-}
-
-/** Issue #7 + bug #4: the repo's download size isn't known until its file tree is fetched, so this
- * shows "Checking size…" briefly (the fetch now starts automatically - see [ModelRow]'s
- * `LaunchedEffect` - never behind a tap) and then the computed (possibly partial) total inline,
- * with no gating button. */
-@Composable
-private fun SizeLine(sizeState: SizeState) {
-    val estimate = sizeState.estimate
-    if (estimate != null) {
-        val suffix = if (estimate.isExact) "" else " (partial - some file sizes unknown)"
-        Text("Download size: ${formatSize(estimate)}$suffix", style = MaterialTheme.typography.bodySmall)
-        return
+private fun ModelStatus(localStatus: LocalModelStatus, failed: Boolean, progress: HfDownloadProgress?) {
+    if (progress != null) return
+    val text = when (localStatus) {
+        LocalModelStatus.ENGINE_CONFIGURED -> "Installed · Engine configured"
+        LocalModelStatus.ENGINE_REQUIRED -> "Downloaded · Engine configuration required"
+        LocalModelStatus.NOT_DOWNLOADED -> if (failed) "Download failed" else null
     }
-    if (sizeState.loading) {
-        Text("Checking size…", style = MaterialTheme.typography.bodySmall)
-        return
+    text?.let { SupportingText(it) }
+}
+
+private fun compatibilityLabel(compatibility: RunCompatibility?): String =
+    when (compatibility) {
+        RunCompatibility.RUNNABLE -> "Android format detected · Engine check after download"
+        RunCompatibility.NEEDS_CONVERSION -> "Conversion or a compatible export required"
+        RunCompatibility.IMPOSSIBLE -> "Apple format detected · Unsupported on Android"
+        RunCompatibility.CHECK_AFTER_IMPORT -> "LiteRT-LM compatibility is checked on import"
+        RunCompatibility.UNKNOWN, null -> "Compatibility unknown"
     }
-    // Neither loading nor known: the automatic fetch hasn't started yet this frame, or it failed
-    // (see HfBrowseViewModel.loadSize's onFailure - a network hiccup just clears the loading flag,
-    // never fabricates a number). Either way, no size to show and no button to gate it behind.
-    Text("Download size unavailable", style = MaterialTheme.typography.bodySmall)
-}
 
-/**
- * Bug #5: a parameter-count + predicted-speed hint, derived purely from a total byte size (already
- * on hand once the download size is known - no extra network call) via the pure [ModelSpeedEstimate]
- * formula in `:core`. Both numbers are estimates and are labeled as such - the formula runs
- * identically for every model, curated or browsed, with no per-model fact hardcoded here (spec
- * rule 1). Renders nothing until [totalBytes] is known, since there's nothing honest to estimate
- * from yet.
- */
-@Composable
-private fun SpeedHintLine(
-    totalBytes: Long?,
-    precisionHints: List<String>,
-) {
-    if (totalBytes == null || totalBytes <= 0L) return
-    val speed = remember(totalBytes, precisionHints) { ModelSpeedEstimate.from(totalBytes, precisionHints) }
-    // The leading "~" already signals these are estimates (issue #106 removed the "(both estimated)"
-    // suffix that only wasted a line).
-    Text(
-        "~${CountFormat.formatParamCount(speed.paramCount)} params · " +
-            "~${formatRealtimeMultiple(speed.realtimeMultiple)}x real-time",
-        style = MaterialTheme.typography.bodySmall,
-    )
-}
+private fun formatPopularity(count: Int): String =
+    when {
+        count >= 1_000_000 -> "%.1fM".format(count / 1_000_000.0)
+        count >= 1_000 -> "%.1fK".format(count / 1_000.0)
+        else -> count.toString()
+    }
 
-/**
- * "May not fit this device" warning at the Browse/download decision point (issue #137 - previously
- * this only appeared on the Manage screen, AFTER a model was already downloaded, which is too late
- * to inform the choice). Reuses [DeviceRamFit.modelExceedsDeviceRam] - the exact same fit test
- * [ModelManagementScreen]'s post-download warning uses - rather than a second threshold anywhere
- * (spec rule 1 SSOT: a fact/decision like "does this fit" must have exactly one authority). The one
- * real difference from the Manage screen: there, [peakRamBytes] is the engine's declared
- * `resourceCost.approxPeakRamBytes` (or an observed peak); here, before download, there is no
- * ModelDescriptor/engine assigned yet, so the best honest stand-in is the model's own download size
- * (already fetched/known for this exact row - see [SizeLine]/[RecommendedRow]'s approxSizeMb) -
- * labeled "(estimated)" so it never reads as a verified measurement. Renders nothing when the size
- * isn't known yet, or when [DeviceRamFit] says it fits (never shown as a "tight but OK" tier -
- * spec/DeviceRamFit's own rule: only a genuine won't-fit warns).
- */
-@Composable
-private fun WontFitWarning(
-    peakRamBytes: Long?,
-    totalRamBytes: Long,
-) {
-    if (peakRamBytes == null) return
-    if (!DeviceRamFit.modelExceedsDeviceRam(peakRamBytes, totalRamBytes)) return
-    Text(
-        "May not fit this device - est. ~${ByteFormat.format(peakRamBytes)}+ RAM needed",
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.error,
-    )
-}
-
-/** Opens the model's Hugging Face page (its README / model card / files) in the browser. */
 @Composable
 private fun OpenPageLink(onOpenPage: () -> Unit) {
     TextButton(onClick = onOpenPage) { Text("View on Hugging Face ↗") }
@@ -1391,31 +1339,23 @@ private fun PrefixSortNotice(
     )
 }
 
-/** Groups a model's info + controls into a visually distinct card instead of a bare list row. */
-@Composable
-private fun ModelCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), content = content)
-    }
-}
-
 @Composable
 private fun DownloadControl(
     isDownloading: Boolean,
-    isInstalled: Boolean,
-    onDownload: () -> Unit,
-    onCancel: () -> Unit,
+    localStatus: LocalModelStatus,
+    actions: RowActions,
+    label: String,
+    enabled: Boolean = true,
 ) {
-    if (isInstalled) {
-        Text("Installed", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        return
-    }
     if (isDownloading) {
-        // Cancel stops the fetch and leaves any partial file on disk, so re-tapping Download resumes.
-        OutlinedButton(onClick = onCancel) { Text("Cancel") }
-        return
+        TextButton(onClick = actions.onCancel) { Text("Cancel download") }
+    } else if (localStatus == LocalModelStatus.NOT_DOWNLOADED) {
+        if (label == "Download files only…") {
+            TextButton(onClick = actions.onDownload, enabled = enabled) { Text(label) }
+        } else {
+            Button(onClick = actions.onDownload, enabled = enabled) { Text(label) }
+        }
     }
-    Button(onClick = onDownload) { Text("Download") }
 }
 
 private fun formatSize(estimate: HfSizeEstimate): String {
@@ -1444,9 +1384,8 @@ private fun formatClock(seconds: Double): String {
 }
 
 /** Bug #5 display helper: one decimal place is plenty of precision for a heuristic estimate. */
-private fun formatRealtimeMultiple(multiple: Double): String = "%.1f".format(multiple)
+private fun formatRealtimeMultiple(multiple: Double): String = if (multiple in 0.0..<0.05) "<0.1" else "%.1f".format(multiple)
 
-private const val MAX_TAGS_SHOWN = 4
 private const val ERROR_BANNER_MAX_LINES = 3
 private const val BYTES_PER_MB = 1024L * 1024L
 private const val PARAMS_PER_M = 1_000_000.0

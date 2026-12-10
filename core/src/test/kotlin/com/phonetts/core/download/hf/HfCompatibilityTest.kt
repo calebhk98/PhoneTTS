@@ -75,9 +75,28 @@ class HfCompatibilityTest {
     }
 
     @Test
-    fun nemoAndTfliteNeedConversion() {
+    fun recognizesAndroidGraphFormatsAndRawNemoWeights() {
         assertEquals(RunCompatibility.NEEDS_CONVERSION, HfCompatibility.classify(listOf(file("model.nemo"))))
-        assertEquals(RunCompatibility.NEEDS_CONVERSION, HfCompatibility.classify(listOf(file("model.tflite"))))
+        assertEquals(RunCompatibility.RUNNABLE, HfCompatibility.classify(listOf(file("model.tflite"))))
+        assertEquals(RunCompatibility.RUNNABLE, HfCompatibility.classify(listOf(file("model.pte"))))
+        assertEquals(RunCompatibility.UNKNOWN, HfCompatibility.classify(listOf(file("README.md"))))
+    }
+
+    @Test
+    fun unrelatedManifestCannotMakeGgufRunnable() {
+        val files = listOf(file("model.gguf"), file("other.gguf.json"))
+        assertEquals(RunCompatibility.NEEDS_CONVERSION, HfCompatibility.classify(files))
+    }
+
+    @Test
+    fun repositoryTotalIsSeparateFromSingleWeightEstimates() {
+        val fp16 = HfTreeEntry("file", "model_fp16.onnx", 164_000_000)
+        val fp32 = HfTreeEntry("file", "model_fp32.onnx", 328_000_000)
+        val config = HfTreeEntry("file", "config.json", 800)
+        assertEquals(492_000_800L, HfSizeEstimator.estimate(listOf(fp16, fp32, config)).knownBytes)
+        assertEquals(null, HfSizeEstimator.singleWeightEstimate(listOf(fp16, fp32, config)))
+        assertEquals(null, HfSizeEstimator.singleWeightEstimate(listOf(fp16.copy(path = "model.onnx"))))
+        assertEquals(82_000_000L, HfSizeEstimator.singleWeightEstimate(listOf(fp16, config))?.paramCount)
     }
 
     @Test

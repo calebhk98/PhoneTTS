@@ -4,13 +4,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -52,7 +52,8 @@ private data class PendingImport(val document: BackupDocument, val preview: Stri
  * [RestoreModeDialog], which also states plainly that model weights are never included.
  */
 @Composable
-fun BackupSection() {
+@OptIn(ExperimentalLayoutApi::class)
+fun BackupSection(showHeading: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -75,22 +76,20 @@ fun BackupSection() {
             }
         }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Backup", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-            Text(
-                "Save your reading library, favorites, blended voices, and settings to a file you " +
-                    "control, or restore from one - fully local, nothing is uploaded. " +
-                    BackupDocument.WEIGHTS_NOTE,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { exportLauncher.launch(defaultBackupFileName()) }) { Text("Export") }
-                OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json")) }) { Text("Import") }
-            }
-            statusMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (showHeading) Text("Backup", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            "Save your reading library, favorites, blended voices, and settings to a file you " +
+                "control, or restore from one - fully local, nothing is uploaded. " +
+                BackupDocument.WEIGHTS_NOTE,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { exportLauncher.launch(defaultBackupFileName()) }) { Text("Export backup") }
+            OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json")) }) { Text("Import backup") }
         }
+        statusMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 
     pendingImport?.let { pending ->

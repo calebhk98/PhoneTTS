@@ -7,17 +7,21 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
@@ -41,6 +45,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,9 +55,11 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.phonetts.app.ui.theme.Panel
+import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.download.hf.HfEndpoints
 import com.phonetts.core.format.ByteFormat
 import com.phonetts.core.format.CountFormat
@@ -63,7 +70,6 @@ import com.phonetts.core.model.ModelListExport
 import com.phonetts.core.model.Origin
 import com.phonetts.core.registry.ManagedEngineFilter
 import com.phonetts.core.registry.ManagedModelEntry
-import com.phonetts.core.registry.NO_ENGINE_YET_LABEL
 import com.phonetts.core.registry.ModelUsage
 import com.phonetts.core.registry.UnresolvedModelUsage
 import com.phonetts.core.resolver.SelectableEngine
@@ -89,6 +95,7 @@ import com.phonetts.core.resolver.SelectableEngine
  * handed the picked [Uri], the caller decides what "import" means (sideloading into the catalog).
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun ModelManagementScreen(
     viewModel: ModelManagementViewModel,
     onBrowseHuggingFace: () -> Unit = {},
@@ -102,48 +109,55 @@ fun ModelManagementScreen(
     LaunchedEffect(Unit) { viewModel.refresh() }
 
     val clipboard = LocalClipboardManager.current
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Storage used: ${ByteFormat.format(state.totalBytes)}", style = MaterialTheme.typography.bodyLarge)
-                // Issue: no way to copy the list of downloaded models. Copies a plain-text listing
-                // (name, origin, size, plus the downloaded-but-unclaimed bundles) for pasting into a
-                // note or bug report. Disabled until there's actually something to copy.
-                OutlinedButton(
+    var storageExpanded by rememberSaveable { mutableStateOf(false) }
+    var showStorageError by rememberSaveable { mutableStateOf(false) }
+    val hasModels = state.usage.isNotEmpty() || state.unresolved.isNotEmpty()
+    val visibleEntries = remember(state.usage, state.unresolved, state.sort, state.query,
+        state.originFilter, state.engineFilter, state.minSizeBytes, state.maxSizeBytes) {
+        ModelManagementViewModel.visibleEntries(state)
+    }
+    val duplicateNames = remember(visibleEntries) {
+        visibleEntries.filterIsInstance<ManagedModelEntry.Resolved>()
+            .groupingBy { it.usage.descriptor.displayName }.eachCount().filterValues { it > 1 }.keys
+    }
+    val listState = rememberLazyListState()
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        contentPadding = PaddingValues(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
+        verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+    ) {
+        item(key = "storage-toolbar") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap), verticalArrangement = Arrangement.Center) {
+                AddModelMenu(onBrowseHuggingFace, onImportFolder)
+                TextButton(onClick = { storageExpanded = !storageExpanded }) {
+                    Text(if (storageExpanded) "Hide storage" else "Manage storage")
+                }
+            }
+            SupportingText("${ByteFormat.format(state.totalBytes)} used · " +
+                "${ByteFormat.format(state.availableRamBytes)} RAM free of ${ByteFormat.format(state.totalRamBytes)}")
+            state.storageMessage?.let { SupportingText(it) }
+            state.error?.let {
+                TextButton(onClick = { showStorageError = !showStorageError }) {
+                    Text(if (showStorageError) "Hide error details" else "Model operation failed · Details", color = MaterialTheme.colorScheme.error)
+                }
+                if (showStorageError) SelectionContainer { SupportingText(it) }
+            }
+            if (storageExpanded) {
+                StorageLocationSection(
+                    description = state.storageDescription,
+                    message = null,
+                    onFolderPicked = viewModel::chooseFolder,
+                    onResetToAppStorage = viewModel::resetStorageLocation,
+                )
+                TextButton(
                     onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) },
-                    enabled = state.usage.isNotEmpty() || state.unresolved.isNotEmpty(),
+                    enabled = hasModels,
                 ) { Text("Copy list") }
             }
-            // Both numbers shown so neither reads as the one that decides whether a model "fits" - that
-            // decision is against total RAM only (see [ramHint]), free RAM is shown purely as context.
-            Text(
-                "Device RAM: ${ByteFormat.format(state.availableRamBytes)} free of " +
-                    "${ByteFormat.format(state.totalRamBytes)} total",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-
-            // Bounded so a long error can't grow to cover the screen; full text is still selectable
-            // where it's shown untruncated elsewhere.
-            state.error?.let {
-                Text("Error: $it", maxLines = ERROR_MAX_LINES, overflow = TextOverflow.Ellipsis)
-            }
-
-            StorageLocationSection(
-                description = state.storageDescription,
-                message = state.storageMessage,
-                onFolderPicked = viewModel::chooseFolder,
-                onResetToAppStorage = viewModel::resetStorageLocation,
-            )
-
-            if (state.usage.isEmpty() && state.unresolved.isEmpty()) {
-                Text("No models downloaded yet.")
-            }
-
-            if (state.usage.isNotEmpty() || state.unresolved.isNotEmpty()) {
+        }
+        if (hasModels) {
+            item(key = "model-filters") {
                 ManageControls(
                     sort = state.sort,
                     query = state.query,
@@ -168,97 +182,46 @@ fun ModelManagementScreen(
                         ),
                 )
             }
-
-            // Issue: sort/filter ignoring engine-less models - a resolved model row AND an unclaimed
-            // bundle row now go through the exact SAME sort/filter pass ([ModelManagementViewModel.
-            // visibleEntries]/[ManagedModelListView]), instead of the unresolved list being appended
-            // afterward raw, unsorted, and unfiltered.
-            val visibleEntries = ModelManagementViewModel.visibleEntries(state)
-
-            // Re-sorting keeps stable item keys (by modelId), so a LazyColumn would otherwise preserve the
-            // scroll anchor and "follow" whatever row was on top - the user changed the order to see the new
-            // top, so snap back to it whenever the sort changes (issue #115). Keyed on the whole Sort so both
-            // a new sort-key and a direction flip trigger it.
-            val listState = rememberLazyListState()
-            LaunchedEffect(state.sort) { listState.animateScrollToItem(0) }
-
-            // Display names collide (several "KittenTTS", two "Kokoro"); the rows sharing a name get their
-            // unique folder id shown underneath to tell them apart (issue #123). Computed once over the
-            // whole visible set so a name is "duplicated" consistently regardless of scroll position. Only
-            // resolved rows carry a real descriptor display name to disambiguate; an unresolved bundle's
-            // id is already unique by construction.
-            val duplicateNames =
-                visibleEntries
-                    .filterIsInstance<ManagedModelEntry.Resolved>()
-                    .groupingBy { it.usage.descriptor.displayName }
-                    .eachCount()
-                    .filterValues { it > 1 }
-                    .keys
-
-            if ((state.usage.isNotEmpty() || state.unresolved.isNotEmpty()) && visibleEntries.isEmpty()) {
-                Text("No downloaded models match the current filters.", style = MaterialTheme.typography.bodyMedium)
-            }
-
-            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(visibleEntries, key = { it.entryKey() }) { entry ->
-                    when (entry) {
-                        is ManagedModelEntry.Resolved ->
-                            ModelUsageRow(
-                                usage = entry.usage,
-                                peakRamBytes = state.peakRamByModelId[entry.usage.descriptor.modelId],
-                                totalRamBytes = state.totalRamBytes,
-                                facts = state.factsByModelId[entry.usage.descriptor.modelId],
-                                disambiguate = entry.usage.descriptor.displayName in duplicateNames,
-                                isDeleting = entry.usage.descriptor.modelId in state.deletingIds,
-                                onDelete = { viewModel.delete(entry.usage.descriptor.modelId) },
-                            )
-                        is ManagedModelEntry.Unresolved ->
-                            UnresolvedUsageRow(
-                                unresolved = entry.usage,
-                                selectableEngines = state.selectableEngines,
-                                isDeleting = entry.usage.bundleId in state.deletingUnresolvedIds,
-                                isAssigning = entry.usage.bundleId in state.assigningUnresolvedIds,
-                                onDelete = { viewModel.deleteUnresolved(entry.usage.bundleId) },
-                                onAssignEngine = { engineId -> viewModel.assignEngine(entry.usage.bundleId, engineId) },
-                            )
-                    }
-                    HorizontalDivider()
-                }
+        }
+        if (visibleEntries.isEmpty()) {
+            item(key = "empty-models") {
+                SupportingText(if (hasModels) "No downloaded models match your filters." else "No models downloaded yet.")
             }
         }
-        AddModelFab(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            onBrowseHuggingFace = onBrowseHuggingFace,
-            onImportFolder = onImportFolder,
-        )
+        items(visibleEntries, key = { it.entryKey() }) { entry ->
+            when (entry) {
+                is ManagedModelEntry.Resolved ->
+                    ModelUsageRow(
+                        usage = entry.usage,
+                        peakRamBytes = state.peakRamByModelId[entry.usage.descriptor.modelId],
+                        totalRamBytes = state.totalRamBytes,
+                        facts = state.factsByModelId[entry.usage.descriptor.modelId],
+                        disambiguate = entry.usage.descriptor.displayName in duplicateNames,
+                        isDeleting = entry.usage.descriptor.modelId in state.deletingIds,
+                        onDelete = { viewModel.delete(entry.usage.descriptor.modelId) },
+                    )
+                is ManagedModelEntry.Unresolved ->
+                    UnresolvedUsageRow(
+                        unresolved = entry.usage,
+                        selectableEngines = state.selectableEngines,
+                        isDeleting = entry.usage.bundleId in state.deletingUnresolvedIds,
+                        isAssigning = entry.usage.bundleId in state.assigningUnresolvedIds,
+                        onDelete = { viewModel.deleteUnresolved(entry.usage.bundleId) },
+                        onAssignEngine = { engineId -> viewModel.assignEngine(entry.usage.bundleId, engineId) },
+                    )
+            }
+        }
     }
 }
 
-/** The "Add model" FAB (issue: "Import model from folder" in the global drawer was bad UI - it's an
- * action, not a destination). A small menu offers the two ways to add a model: browse Hugging Face,
- * or import a folder already on the phone via the system folder picker. */
 @Composable
-private fun AddModelFab(
-    modifier: Modifier,
-    onBrowseHuggingFace: () -> Unit,
-    onImportFolder: (Uri) -> Unit,
-) {
+private fun AddModelMenu(onBrowseHuggingFace: () -> Unit, onImportFolder: (Uri) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    val importLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            uri?.let(onImportFolder)
-        }
-    Box(modifier = modifier) {
-        // ExtendedFloatingActionButton does NOT merge its `text`/`icon` slots into its own semantics
-        // node (confirmed empirically: an isolated FAB has zero semantics children even with visible
-        // "Add model" text) - unlike a plain Button, so without this explicit contentDescription
-        // TalkBack announces only "button" here (issue #141).
-        ExtendedFloatingActionButton(
-            text = { Text("Add model") },
-            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-            onClick = { expanded = true },
-            modifier = Modifier.semantics { contentDescription = "Add model" },
-        )
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let(onImportFolder)
+    }
+    Box {
+        Button(onClick = { expanded = true }) { Text("Add model") }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text("Browse Hugging Face") },
@@ -317,6 +280,7 @@ private data class ManageFilterCallbacks(
 // [ModelManagementViewModel.visibleEntries]/[com.phonetts.core.registry.ManagedModelListView];
 // this only reports the user's choices.
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ManageControls(
     sort: Sort,
     query: String,
@@ -326,7 +290,7 @@ private fun ManageControls(
     filterState: ManageFilterState,
     filterCallbacks: ManageFilterCallbacks,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = query,
@@ -337,14 +301,10 @@ private fun ManageControls(
         )
         // Both the sort key and the direction use the same outlined-button style (issue #123: they
         // were mismatched - an outlined button next to bare text).
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
             ManageSortKeyMenu(sort.key, onSortKey)
-            OutlinedButton(onClick = onToggleDirection) {
-                Text(if (sort.ascending) "Ascending" else "Descending")
-            }
-        }
-        TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Fewer filters ▴" else "More filters ▾")
+            TextButton(onClick = onToggleDirection) { Text(if (sort.ascending) "Ascending" else "Descending") }
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide filters" else "Filters") }
         }
         if (expanded) ManageMoreFilters(filterState, filterCallbacks)
     }
@@ -538,18 +498,23 @@ private fun ModelUsageRow(
     var confirmDelete by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+    Panel {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             // mergeDescendants = true (issue #141 rule 3): the name/metadata/disambiguating-id Text
             // nodes announce as ONE TalkBack stop instead of up to three, while the trailing "More
             // actions" IconButton (or the delete spinner) stays a separate, individually reachable node.
             Column(modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(usage.descriptor.displayName, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(usage.descriptor.displayName, style = MaterialTheme.typography.titleSmall)
                 Text(
                     metadataLine(usage, peakRamBytes),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val fileFormats = remember(usage.descriptor.assetPaths) {
+                    usage.descriptor.assetPaths.values.map { it.substringAfterLast('.', missingDelimiterValue = "").uppercase() }
+                        .filter { it in MODEL_EXTENSIONS }.distinct().map { if (it == "LITERTLM") "LiteRT-LM" else it }
+                }
+                SupportingText(listOf("Engine: ${usage.descriptor.engineId}").plus(fileFormats).joinToString(" · "))
                 // Only shown for a name that collides with another row: the unique folder id tells them apart.
                 if (disambiguate) {
                     Text(
@@ -673,22 +638,24 @@ private fun DeleteConfirmDialog(
 @Composable
 private fun ModelFactsBlock(facts: ManageModelFacts?) {
     if (facts == null) return
-    paramCountLine(facts)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    realtimeLine(facts)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    paramCountLine(facts)?.let { SupportingText(it) }
+    realtimeLine(facts)?.let { SupportingText(it) }
+    facts.peakRamBytes?.takeIf { facts.ramIsMeasured }?.let {
+        SupportingText("${ByteFormat.format(it)} observed peak process memory")
+    }
 }
 
 private fun paramCountLine(facts: ManageModelFacts): String? {
     val count = facts.paramCount ?: return null
-    return "~${CountFormat.formatParamCount(count)} params (estimated)"
+    return "Approx. ${CountFormat.formatParamCount(count)} parameters (from installed file size)"
 }
 
 private fun realtimeLine(facts: ManageModelFacts): String? {
-    val multiple = facts.realtimeMultiple ?: return null
-    val label = if (facts.realtimeIsMeasured) "measured" else "estimated"
-    return "~${formatRealtimeMultiple(multiple)}x real-time ($label)"
+    val multiple = facts.realtimeMultiple?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+    val label = if (facts.realtimeIsMeasured) "engine benchmark average" else "estimate"
+    val speed = if (multiple < 0.05) "<0.1" else "%.1f".format(multiple)
+    return "${speed}× real time ($label)"
 }
-
-private fun formatRealtimeMultiple(multiple: Double): String = "%.1f".format(multiple)
 
 // Issue #8/bug #6: a downloaded bundle no engine claimed - shown honestly instead of vanishing as
 // if it were never fetched, and worded to head off the natural (wrong) assumption that a bundle
@@ -703,6 +670,7 @@ private fun formatRealtimeMultiple(multiple: Double): String = "%.1f".format(mul
 // runs [onAssignEngine], which hands the bundle to that engine's forcedMatch. This is still not
 // "guessing" (rule 4 stands) - it is the user, not the app, making the call.
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun UnresolvedUsageRow(
     unresolved: UnresolvedModelUsage,
     selectableEngines: List<SelectableEngine>,
@@ -711,7 +679,9 @@ private fun UnresolvedUsageRow(
     onDelete: () -> Unit,
     onAssignEngine: (engineId: String) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+    var showDetails by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    Panel {
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -719,13 +689,24 @@ private fun UnresolvedUsageRow(
             // Same mergeDescendants reasoning as ModelUsageRow above: one announced block for the
             // bundle's own three lines, Delete stays its own reachable node.
             Column(modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(unresolved.bundleId, fontWeight = FontWeight.Bold)
-                Text("Already downloaded (" + ByteFormat.format(unresolved.sizeBytes) + ") · $NO_ENGINE_YET_LABEL")
-                Text("Redownloading won't help - " + unresolved.reason, style = MaterialTheme.typography.bodySmall)
+                Text(unresolved.bundleId, style = MaterialTheme.typography.titleSmall)
+                SupportingText("${ByteFormat.format(unresolved.sizeBytes)} · Downloaded")
+                SupportingText("Engine configuration required")
             }
-            DeleteControl(isDeleting, onDelete)
+            DeleteControl(isDeleting) { confirmDelete = true }
         }
-        EngineAssignmentControl(selectableEngines, isAssigning, onAssignEngine)
+        FlowRow {
+            EngineAssignmentControl(selectableEngines, isAssigning, onAssignEngine)
+            TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Details") }
+        }
+        if (showDetails) SelectionContainer { SupportingText(unresolved.reason) }
+    }
+    if (confirmDelete) {
+        DeleteConfirmDialog(
+            unresolved.bundleId,
+            onConfirm = { confirmDelete = false; onDelete() },
+            onDismiss = { confirmDelete = false },
+        )
     }
 }
 
@@ -751,7 +732,7 @@ private fun EngineAssignmentControl(
 
     var menuExpanded by remember { mutableStateOf(false) }
     Row {
-        TextButton(onClick = { menuExpanded = true }) { Text("Pick an engine for it…") }
+        TextButton(onClick = { menuExpanded = true }) { Text("Configure engine") }
         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
             selectableEngines.forEach { engine ->
                 DropdownMenuItem(
@@ -800,6 +781,7 @@ private fun originLabel(origin: Origin): String =
  * silently accepted; nothing here decides that itself, all of it is [ModelManagementViewModel]'s.
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun StorageLocationSection(
     description: String,
     message: String?,
@@ -817,13 +799,13 @@ private fun StorageLocationSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Storage location", style = MaterialTheme.typography.titleMedium)
-        Text(description, style = MaterialTheme.typography.bodyMedium)
+        SelectionContainer { SupportingText(description) }
         message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { folderPicker.launch(null) }) { Text("Choose folder…") }
             TextButton(onClick = onResetToAppStorage) { Text("Use app storage") }
         }
-        if (!hasAllFilesAccess()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             TextButton(onClick = { context.startActivity(allFilesAccessIntent(context.packageName)) }) {
                 Text("Grant \"All files access\" (needed for a picked folder)")
             }
@@ -832,12 +814,7 @@ private fun StorageLocationSection(
     HorizontalDivider()
 }
 
-// MANAGE_EXTERNAL_STORAGE only exists from API 30 - below that there is no such gate to check, so
-// a picked folder either lives in app-private/media-store-reachable space or the write test in
-// StorageLocation.resolve() will already fail closed with a clear reason.
-private fun hasAllFilesAccess(): Boolean =
-    Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
-
+@RequiresApi(Build.VERSION_CODES.R)
 private fun allFilesAccessIntent(packageName: String): Intent =
     Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
 
@@ -856,8 +833,8 @@ private fun buildModelListText(state: ModelManagementViewModel.UiState): String 
     return ModelListExport.build(resolved, state.unresolved)
 }
 
-private const val ERROR_MAX_LINES = 3
-
 // The size-range filter is entered/shown in MB, same as HfBrowseScreen's own size filter, and
 // converted to raw bytes only on Apply (issue: downloaded models has only a name filter).
 private const val BYTES_PER_MB = 1024L * 1024L
+
+private val MODEL_EXTENSIONS = setOf("ONNX", "GGUF", "PTE", "TFLITE", "LITERTLM", "SAFETENSORS", "PT", "PTH", "NEMO")

@@ -2,6 +2,7 @@ package com.phonetts.app.hf
 
 import com.phonetts.core.download.builtin.BuiltInModel
 import com.phonetts.core.download.hf.DiagnosticsEntry
+import com.phonetts.core.download.hf.HfDownloadItem
 import com.phonetts.core.download.hf.HfDownloadProgress
 import com.phonetts.core.download.hf.HfFileFormat
 import com.phonetts.core.download.hf.HfInstalledFilter
@@ -11,6 +12,7 @@ import com.phonetts.core.download.hf.HfSizeParamFilter
 import com.phonetts.core.download.hf.HfSortOption
 import com.phonetts.core.download.hf.HfSupportedFilter
 import com.phonetts.core.download.hf.HfTreeEntry
+import com.phonetts.core.download.hf.ModelSpeedEstimate
 import com.phonetts.core.download.hf.QuantizationVariant
 import com.phonetts.core.download.hf.RunCompatibility
 
@@ -28,6 +30,8 @@ data class HfBrowseUiState(
     // Set when a chosen repo ships more than one weight precision and the user must pick one
     // (a budget-device win: fetch only fp16/q8 instead of every variant). Null otherwise.
     val variantChoice: VariantChoice? = null,
+    val downloadReview: DownloadReview? = null,
+    val reviewingId: String? = null,
     // One entry per repo id currently being fetched - a map, not a single slot, so more than one
     // download can run at once (issue #2).
     val downloads: Map<String, HfDownloadProgress> = emptyMap(),
@@ -35,6 +39,8 @@ data class HfBrowseUiState(
     // until its file tree has been listed, so this starts empty and fills in as the user asks.
     val sizeEstimates: Map<String, HfSizeEstimate> = emptyMap(),
     val sizeLoading: Set<String> = emptySet(),
+    val modelEstimates: Map<String, ModelSpeedEstimate> = emptyMap(),
+    val variantRepositories: Set<String> = emptySet(),
     // How runnable each repo's listed file tree is (see HfCompatibility.classify) - drives the badge
     // (issue #108: distinguish "cannot run here" from "needs conversion" from runnable) and the
     // Supported filter (issue #107). Filled alongside [sizeEstimates] since both need the same
@@ -130,6 +136,19 @@ data class VariantChoice(
     val files: List<HfTreeEntry>,
     val variants: List<QuantizationVariant>,
 )
+
+data class DownloadReview(
+    val modelId: String,
+    val items: List<HfDownloadItem>,
+    val compatibility: RunCompatibility,
+    val freeStorageExceeded: Boolean,
+)
+
+enum class LocalModelStatus {
+    NOT_DOWNLOADED,
+    ENGINE_CONFIGURED,
+    ENGINE_REQUIRED,
+}
 
 /** One retained, copyable browse/download error (issue #3). [modelId] is null for a search error
  * (not tied to any one repo). [count] collapses repeat-identical entries into a single row so a

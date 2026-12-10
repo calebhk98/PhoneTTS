@@ -122,6 +122,28 @@ class HfDownloader(
             importer.import(destination.absolutePath)
         }
 
+    /** Minimum additional space implied by the known sizes and resumable files. Runs on IO. */
+    fun exceedsStorageFor(modelId: String, items: List<HfDownloadItem>): Boolean {
+        val destination = ModelStorage.modelDir(filesDir, modelId)
+        val available = runCatching { DownloadStorageCap.capFor(freeBytes()) }.getOrNull() ?: return false
+        var remaining = available
+        for (item in items) {
+            val size = item.sizeBytes ?: continue
+            SafePath.require(item.relativePath)
+            val target = File(destination, item.relativePath)
+            val onDisk = if (target.isFile) target.length() else 0L
+            val decision = HfResume.decide(onDisk, size)
+            val required = when (decision.action) {
+                ResumeAction.SKIP -> 0L
+                ResumeAction.RESUME -> size - decision.offsetBytes
+                ResumeAction.RESTART -> size
+            }
+            if (required > remaining) return true
+            remaining -= required
+        }
+        return false
+    }
+
     // Runs [fetch] for one item and turns a final (all-retries-exhausted) failure into a return
     // value instead of letting it propagate, so the loop above can decide essential-vs-not for
     // EVERY item rather than aborting on the first one. Cancellation is not a download failure -
@@ -201,7 +223,6 @@ class HfDownloader(
         target: File,
         reportWithinFile: (Long) -> Unit,
     ) {
-        requireFitsStorage(item)
         var attempt = 1
         while (true) {
             val onDisk = if (target.isFile) target.length() else 0L
@@ -212,6 +233,7 @@ class HfDownloader(
                 return
             }
             val resumeFrom = if (decision.action == ResumeAction.RESUME) decision.offsetBytes else 0L
+            requireFitsStorage(item, resumeFrom)
             reportWithinFile(resumeFrom)
             val failure = attemptDownload(item, target, resumeFrom, reportWithinFile)
             if (failure == null) {
@@ -250,11 +272,12 @@ class HfDownloader(
 
     // Fail fast (before spending bandwidth) when a file's advertised size can't fit free storage -
     // an upfront, clearer version of copyCapped's streaming guard. Unknown sizes fall through to it.
-    private fun requireFitsStorage(item: HfDownloadItem) {
-        if (!DownloadStorageCap.exceedsFreeStorage(item.sizeBytes, freeBytes())) return
+    private fun requireFitsStorage(item: HfDownloadItem, resumeFrom: Long) {
+        val remaining = item.sizeBytes?.minus(resumeFrom)
+        if (!DownloadStorageCap.exceedsFreeStorage(remaining, freeBytes())) return
         throw describedFailure(
             item,
-            DownloadCapExceededException("not enough free storage (needs ${item.sizeBytes} bytes, ${freeBytes()} free)"),
+            DownloadCapExceededException("not enough free storage (needs $remaining more bytes, ${freeBytes()} free)"),
             attempts = 1,
         )
     }
@@ -295,7 +318,7 @@ class HfDownloader(
             val startOffset = if (serverResumed) resumeFrom else 0L
             connection.inputStream.use { input ->
                 java.io.FileOutputStream(target, serverResumed).use { output ->
-                    copyCapped(input, output, startOffset, DownloadStorageCap.capFor(freeBytes()), reportWithinFile)
+                    copyCapped(input, output, startOffset, startOffset + DownloadStorageCap.capFor(freeBytes()), reportWithinFile)
                 }
             }
         } finally {

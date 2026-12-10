@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.AppGraph
-import com.phonetts.app.audio.AudioTrackSink
 import com.phonetts.app.playback.GenerationNotifier
 import com.phonetts.app.speech.AppUpdateController
 import com.phonetts.app.speech.ExportController
@@ -199,7 +198,8 @@ class TtsViewModel(
             get() =
                 favoriteVoiceRefs.mapNotNull { ref ->
                     val model = models.firstOrNull { it.modelId == ref.modelId } ?: return@mapNotNull null
-                    val voice = model.voices.firstOrNull { it.id == ref.voiceId } ?: return@mapNotNull null
+                    val modelVoices = if (model.modelId == selected?.modelId) voices else model.voices
+                    val voice = modelVoices.firstOrNull { it.id == ref.voiceId } ?: return@mapNotNull null
                     FavoriteVoiceOption(ref.modelId, ref.voiceId, "${voice.name} (${model.displayName})")
                 }
 
@@ -498,9 +498,12 @@ class TtsViewModel(
         modelId: String,
         voiceId: String,
     ) {
-        val descriptor = mutableState.value.models.firstOrNull { it.modelId == modelId } ?: return
-        if (descriptor.voices.none { it.id == voiceId }) return
-        if (mutableState.value.selected?.modelId != descriptor.modelId) selectModel(descriptor)
+        val current = mutableState.value
+        val descriptor = current.models.firstOrNull { it.modelId == modelId } ?: return
+        val currentModel = current.selected?.modelId == modelId
+        val availableVoices = if (currentModel) current.voices else descriptor.voices
+        if (availableVoices.none { it.id == voiceId }) return
+        if (!currentModel) selectModel(descriptor)
         setVoice(voiceId)
     }
 
@@ -544,8 +547,23 @@ class TtsViewModel(
         return false
     }
 
-    fun setText(text: String) {
-        mutableState.update { it.copy(text = text, resumeSentenceIndex = resumeIndexFor(text)) }
+    fun setText(text: String) = setText(text, restorePosition = true)
+
+    fun setText(text: String, restorePosition: Boolean) {
+        val prior = mutableState.value
+        val changedDocument = prior.text != text
+        if (changedDocument && (prior.playing || prior.generating)) {
+            onUserStopRequested?.invoke()
+            abandonPlayback()
+        }
+        val resume = if (restorePosition) resumeIndexFor(text) else null
+        mutableState.update {
+            it.copy(
+                text = text,
+                resumeSentenceIndex = resume,
+                currentSentenceIndex = if (changedDocument || !restorePosition) null else it.currentSentenceIndex,
+            )
+        }
         scheduleTextPersist(text)
     }
 
@@ -973,7 +991,10 @@ class TtsViewModel(
         mutableState.update { it.copy(busy = true, status = null) }
         viewModelScope.launch {
             sideloadController.importText(uri)
-                .onSuccess { text -> mutableState.update { it.copy(busy = false, text = text, status = "Imported text") } }
+                .onSuccess { text ->
+                    setText(text)
+                    mutableState.update { it.copy(busy = false, status = "Imported text") }
+                }
                 .onFailure { e ->
                     val status = FailureExplainer.explain(e, FailureContext.IMPORTING)
                     mutableState.update { it.copy(busy = false, status = status) }

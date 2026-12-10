@@ -1,39 +1,51 @@
 package com.phonetts.app.library
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.prefs.DocumentBookmark
 import com.phonetts.core.prefs.DocumentMeta
 import com.phonetts.core.prefs.LibraryDocument
 import com.phonetts.core.prefs.LibrarySort
 import java.text.DateFormat
+import java.text.NumberFormat
 import java.util.Date
 
 /**
@@ -65,54 +77,63 @@ import java.util.Date
 fun ReadingLibraryScreen(
     viewModel: ReadingLibraryViewModel,
     onOpen: (LibraryDocument, resume: Boolean) -> Unit,
+    currentText: String? = null,
     onJumpToBookmark: (LibraryDocument, DocumentBookmark) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.state.collectAsState()
     var pendingResumeId by remember { mutableStateOf<String?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(
-            onClick = viewModel::saveCurrentDocument,
-            enabled = viewModel.canSaveCurrent,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Save current document") }
-        state.status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-
-        LibrarySearchControls(
-            query = state.query,
-            onQuery = viewModel::setQuery,
-            sort = state.sort,
-            onSort = viewModel::setSort,
-        )
-
-        if (state.rows.isEmpty()) {
-            Text(
-                if (state.query.isBlank()) {
-                    "No saved documents yet. Write or import some text, then \"Save current document\"."
-                } else {
-                    "No saved documents match \"${state.query}\"."
-                },
-            )
+    var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
+        verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+    ) {
+        item(key = "library-controls") {
+            LibrarySearchControls(state.query, viewModel::setQuery, state.sort, viewModel::setSort)
+            TextButton(
+                onClick = { if (currentText == null) viewModel.saveCurrentDocument() else viewModel.saveCurrentDocument(currentText) },
+                enabled = currentText?.isNotBlank() ?: viewModel.canSaveCurrent,
+            ) {
+                Text("Save current document")
+            }
+            state.status?.let { SupportingText(it) }
         }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(state.rows, key = { it.meta.id }) { row ->
-                DocumentRow(
-                    row = row,
-                    onOpen = {
-                        if (row.hasResumePoint) {
-                            pendingResumeId = row.meta.id
-                        } else {
-                            viewModel.open(row.meta.id)?.let { onOpen(it, false) }
-                        }
-                    },
-                    onRename = { viewModel.startRename(row.meta.id) },
-                    onDelete = { viewModel.delete(row.meta.id) },
-                    onBookmarks = { viewModel.openBookmarks(row.meta.id) },
-                )
-                HorizontalDivider()
+        if (state.rows.isEmpty()) {
+            item(key = "empty-library") {
+                SupportingText(if (state.query.isBlank()) "No saved documents yet." else "No documents match your search.")
             }
         }
+        items(state.rows, key = { it.meta.id }) { row ->
+            DocumentRow(
+                row = row,
+                onOpen = {
+                    if (row.hasResumePoint) {
+                        pendingResumeId = row.meta.id
+                    } else {
+                        viewModel.open(row.meta.id)?.let { onOpen(it, false) }
+                    }
+                },
+                onRename = { viewModel.startRename(row.meta.id) },
+                onDelete = { pendingDeleteId = row.meta.id },
+                onBookmarks = { viewModel.openBookmarks(row.meta.id) },
+            )
+        }
+    }
+
+    state.rows.firstOrNull { it.meta.id == pendingDeleteId }?.let { row ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteId = null },
+            title = { Text("Delete document?") },
+            text = { Text(row.meta.title) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteId = null
+                    viewModel.delete(row.meta.id)
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteId = null }) { Text("Cancel") } },
+        )
     }
 
     state.renamingId?.let { id ->
@@ -208,41 +229,44 @@ private fun DocumentRow(
     onDelete: () -> Unit,
     onBookmarks: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     val meta = row.meta
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        // mergeDescendants = true (issue #141 rule 3): the title/preview/saved-at/resume-point lines
-        // announce as one TalkBack stop; Open/Rename/Delete/Bookmarks stay separate, individually
-        // reachable nodes. Issue #139: rendered from DocumentMeta alone (title/saved-at/length) - no
-        // document's text is read just to show this row, so a snippet-of-content preview is a length
-        // count instead.
-        Column(modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-            Text(meta.title, fontWeight = FontWeight.Bold)
-            Text(lengthLabel(meta.length), style = MaterialTheme.typography.bodySmall)
-            Text(formatSavedAt(meta.savedAtMillis), style = MaterialTheme.typography.bodySmall)
-            if (row.hasResumePoint) {
-                Text("Has a saved resume position", style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier.weight(1f).clickable(onClickLabel = "Open document", onClick = onOpen)
+                    .heightIn(min = PhoneTtsLayout.touchTarget).padding(PhoneTtsLayout.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight),
+            ) {
+                Text(meta.title, style = MaterialTheme.typography.titleSmall)
+                SupportingText(listOfNotNull(
+                    formatSavedAt(meta.savedAtMillis),
+                    lengthLabel(meta.length),
+                    row.bookmarkCount.takeIf { it > 0 }?.let(::bookmarkCountLabel),
+                ).joinToString(" · "))
+                row.resumeSentenceIndex?.let { SupportingText("Resume at sentence ${it + 1}") }
             }
-            if (row.bookmarkCount > 0) {
-                Text(bookmarkCountLabel(row.bookmarkCount), style = MaterialTheme.typography.bodySmall)
+            Box {
+                IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "Actions for ${meta.title}") }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menuOpen = false; onRename() })
+                    DropdownMenuItem(text = { Text("Bookmarks") }, onClick = { menuOpen = false; onBookmarks() })
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        onClick = { menuOpen = false; onDelete() },
+                    )
+                }
             }
-        }
-        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Button(onClick = onOpen) { Text("Open") }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(onClick = onRename) { Text("Rename") }
-                OutlinedButton(onClick = onDelete) { Text("Delete") }
-            }
-            OutlinedButton(onClick = onBookmarks) { Text("Bookmarks") }
         }
     }
 }
 
 /** issue #150: "1 bookmark" / "N bookmarks", singular-aware like [lengthLabel]'s neighbors elsewhere. */
-private fun bookmarkCountLabel(count: Int): String = if (count == 1) "1 bookmark" else "$count bookmarks"
+private fun bookmarkCountLabel(count: Int): String = if (count == 1) "1 bookmark" else "${NumberFormat.getIntegerInstance().format(count)} bookmarks"
 
 @Composable
 private fun RenameDialog(
@@ -281,9 +305,9 @@ private fun ResumeChoiceDialog(
 
 /** issue #139: metadata-only rows have no text to snippet-preview, so [DocumentMeta.length] (already
  * computed and stored when the document was saved) stands in for it. */
-private fun lengthLabel(characters: Int): String = "$characters characters"
+private fun lengthLabel(characters: Int): String = "${NumberFormat.getIntegerInstance().format(characters)} characters"
 
-private fun formatSavedAt(savedAtMillis: Long): String = DateFormat.getDateTimeInstance().format(Date(savedAtMillis))
+private fun formatSavedAt(savedAtMillis: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(savedAtMillis))
 
 /**
  * Manage one document's named bookmarks (issue #150): list existing ones (jump/rename/delete) and

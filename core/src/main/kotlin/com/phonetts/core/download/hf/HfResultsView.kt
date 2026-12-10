@@ -96,6 +96,7 @@ data class HfResultFilters(
     val minRealtimeMultiple: Double? = null,
     val engineLabels: Map<String, String> = emptyMap(),
     val engineFilter: String? = null,
+    val modelEstimates: Map<String, ModelSpeedEstimate>? = null,
 )
 
 /**
@@ -130,6 +131,7 @@ object HfResultsView {
         option: HfSortOption,
         sizeEstimates: Map<String, HfSizeEstimate> = emptyMap(),
         rtfEstimates: Map<String, Double> = emptyMap(),
+        modelEstimates: Map<String, ModelSpeedEstimate>? = null,
     ): List<HfModelSummary> =
         when (option) {
             HfSortOption.RELEVANCE -> results
@@ -138,8 +140,8 @@ object HfResultsView {
             HfSortOption.NAME_ASC -> results.sortedBy { it.id.lowercase() }
             HfSortOption.LARGEST_SIZE -> sortBySize(results, sizeEstimates, descending = true)
             HfSortOption.SMALLEST_SIZE -> sortBySize(results, sizeEstimates, descending = false)
-            HfSortOption.MOST_PARAMS -> sortByParams(results, sizeEstimates, descending = true)
-            HfSortOption.FEWEST_PARAMS -> sortByParams(results, sizeEstimates, descending = false)
+            HfSortOption.MOST_PARAMS -> sortByParams(results, sizeEstimates, modelEstimates, descending = true)
+            HfSortOption.FEWEST_PARAMS -> sortByParams(results, sizeEstimates, modelEstimates, descending = false)
             // Fastest first = lowest RTF first (a smaller ratio is faster); slowest first = highest.
             HfSortOption.FASTEST_RTF -> sortByRtf(results, rtfEstimates, descending = false)
             HfSortOption.SLOWEST_RTF -> sortByRtf(results, rtfEstimates, descending = true)
@@ -160,10 +162,11 @@ object HfResultsView {
     private fun sortByParams(
         results: List<HfModelSummary>,
         sizeEstimates: Map<String, HfSizeEstimate>,
+        modelEstimates: Map<String, ModelSpeedEstimate>?,
         descending: Boolean,
     ): List<HfModelSummary> {
-        val (known, unknown) = results.partition { sizeEstimates[it.id] != null }
-        val ascending = known.sortedBy { paramCountOf(it, sizeEstimates) }
+        val (known, unknown) = results.partition { paramCountOf(it, sizeEstimates, modelEstimates) != null }
+        val ascending = known.sortedBy { paramCountOf(it, sizeEstimates, modelEstimates) }
         return (if (descending) ascending.reversed() else ascending) + unknown
     }
 
@@ -185,8 +188,10 @@ object HfResultsView {
     private fun paramCountOf(
         model: HfModelSummary,
         sizeEstimates: Map<String, HfSizeEstimate>,
-    ): Long {
-        val estimate = sizeEstimates.getValue(model.id)
+        modelEstimates: Map<String, ModelSpeedEstimate>?,
+    ): Long? {
+        if (modelEstimates != null) return modelEstimates[model.id]?.paramCount
+        val estimate = sizeEstimates[model.id] ?: return null
         return ParameterCountEstimator.estimate(estimate.knownBytes, model.tags)
     }
 
@@ -267,11 +272,11 @@ object HfResultsView {
         sizeEstimates: Map<String, HfSizeEstimate>,
         minParams: Long?,
         maxParams: Long?,
+        modelEstimates: Map<String, ModelSpeedEstimate>? = null,
     ): List<HfModelSummary> {
         if (minParams == null && maxParams == null) return results
         return results.filter { model ->
-            val estimate = sizeEstimates[model.id] ?: return@filter false
-            val params = ParameterCountEstimator.estimate(estimate.knownBytes, model.tags)
+            val params = paramCountOf(model, sizeEstimates, modelEstimates) ?: return@filter false
             (minParams == null || params >= minParams) && (maxParams == null || params <= maxParams)
         }
     }
@@ -297,9 +302,16 @@ object HfResultsView {
         val tagged = filterByTag(byLanguage, tag)
         val sizeFilter = filters.sizeFilter
         val sized = filterBySize(tagged, filters.sizeEstimates, sizeFilter.minBytes, sizeFilter.maxBytes)
-        val paramed = filterByParamCount(sized, filters.sizeEstimates, sizeFilter.minParams, sizeFilter.maxParams)
+        val paramed =
+            filterByParamCount(
+                sized,
+                filters.sizeEstimates,
+                sizeFilter.minParams,
+                sizeFilter.maxParams,
+                filters.modelEstimates,
+            )
         val advanced = HfBrowseFilters.applyAdvanced(paramed, filters)
-        return sort(advanced, option, filters.sizeEstimates, filters.rtfEstimates)
+        return sort(advanced, option, filters.sizeEstimates, filters.rtfEstimates, filters.modelEstimates)
     }
 
     // A tag menu longer than this is more scroll than signal on a phone; the most common tags are

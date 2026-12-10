@@ -19,6 +19,14 @@ data class HfSizeEstimate(
 
 /** Computes [HfSizeEstimate] from a repo's file list (or a [QuantizationFilter]-scoped subset). */
 object HfSizeEstimator {
+    /** A single precision-labelled weight file supplies a rough size basis for estimates. */
+    fun singleWeightEstimate(files: List<HfTreeEntry>): ModelSpeedEstimate? {
+        val weight = files.singleOrNull { it.isFile && HfDownloadPlan.isEssentialPayload(it.path) } ?: return null
+        val bytes = weight.size?.takeIf { it > 0L } ?: return null
+        val precision = QuantizationClassifier.explicitPrecision(weight.path) ?: return null
+        return ModelSpeedEstimate.from(bytes, listOf(precision.name))
+    }
+
     fun estimate(files: List<HfTreeEntry>): HfSizeEstimate {
         val fileEntries = files.filter { it.isFile }
         val known = fileEntries.mapNotNull { it.size }

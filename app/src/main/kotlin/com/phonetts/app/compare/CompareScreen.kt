@@ -2,8 +2,11 @@ package com.phonetts.app.compare
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,14 +15,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,9 +46,14 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.pickers.ModelPicker
 import com.phonetts.app.ui.pickers.VoicePicker
+import com.phonetts.app.ui.theme.Panel
+import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.SectionHeading
+import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.model.ModelDescriptor
 import java.text.DateFormat
 import java.util.Date
@@ -59,7 +72,7 @@ private enum class CompareMode { AB, TOURNAMENT }
 @Composable
 fun CompareScreen(viewModel: CompareViewModel) {
     val state by viewModel.state.collectAsState()
-    var mode by remember { mutableStateOf(CompareMode.AB) }
+    var mode by rememberSaveable { mutableStateOf(CompareMode.AB) }
     val context = LocalContext.current
 
     // Re-read the catalog every time this screen is (re)entered - the ViewModel is Activity-scoped
@@ -93,45 +106,98 @@ fun CompareScreen(viewModel: CompareViewModel) {
         saveEntryLauncher.launch("compare-$entryId.wav")
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
+            verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+        ) {
+            ModeSelector(mode) { mode = it }
+            ComparisonSample(state.text, editable = !state.busy && !state.tournament.running, viewModel::setText)
+
+            when (mode) {
+                CompareMode.AB ->
+                    AbCompareSection(
+                        viewModel = viewModel,
+                        state = state,
+                        onSaveA = { saveALauncher.launch("compare-a.wav") },
+                        onSaveB = { saveBLauncher.launch("compare-b.wav") },
+                    )
+                CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry)
+            }
+        }
+        if (mode == CompareMode.AB) ComparisonActions(viewModel, state)
+    }
+}
+
+@Composable
+private fun ComparisonSample(text: String, editable: Boolean, onChange: (String) -> Unit) {
+    var editing by rememberSaveable { mutableStateOf(false) }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().clickable(enabled = editable, onClickLabel = "Edit comparison text") { editing = true },
     ) {
-        Text(
-            "Synthesizes the same text on two or more model/voice picks so you can compare them " +
-                "directly - either a straight A/B, or a blind tournament bracket that ranks several at once.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-
-        ModeSelector(mode) { mode = it }
-
-        OutlinedTextField(
-            value = state.text,
-            onValueChange = viewModel::setText,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Text to compare") },
-            minLines = 3,
-        )
-
-        when (mode) {
-            CompareMode.AB ->
-                AbCompareSection(
-                    viewModel = viewModel,
-                    state = state,
-                    onSaveA = { saveALauncher.launch("compare-a.wav") },
-                    onSaveB = { saveBLauncher.launch("compare-b.wav") },
+        Row(
+            Modifier.padding(PhoneTtsLayout.cardPadding),
+            horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                SectionHeading("Sample text")
+                Text(
+                    text.take(240).ifBlank { "Enter text to compare" },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
-            CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry)
+            }
+            Icon(Icons.Filled.Edit, contentDescription = null)
+        }
+    }
+    if (editing && editable) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("Edit comparison text") },
+            text = {
+                OutlinedTextField(
+                    value = text, onValueChange = onChange, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Text to compare") }, minLines = 3, maxLines = 8,
+                )
+            },
+            confirmButton = { TextButton(onClick = { editing = false }) { Text("Done") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ComparisonActions(viewModel: CompareViewModel, state: CompareViewModel.UiState) {
+    val canRun = !state.busy && state.text.isNotBlank() && state.a.descriptor != null && state.b.descriptor != null
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider()
+            if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            FlowRow(
+                Modifier.padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.tight),
+                horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+            ) {
+                Button(onClick = viewModel::runComparison, enabled = canRun) {
+                    Text(if (state.busy) "Comparing…" else "Generate & compare")
+                }
+                if (state.busy) TextButton(onClick = viewModel::stop) { Text("Stop") }
+            }
         }
     }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun ModeSelector(
     mode: CompareMode,
     onChange: (CompareMode) -> Unit,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ModeButton("A/B", selected = mode == CompareMode.AB) { onChange(CompareMode.AB) }
         ModeButton("Tournament", selected = mode == CompareMode.TOURNAMENT) { onChange(CompareMode.TOURNAMENT) }
     }
@@ -168,7 +234,7 @@ private fun AbCompareSection(
     onSaveA: () -> Unit,
     onSaveB: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
         SlotCard(
             label = "A",
             models = state.models,
@@ -176,7 +242,8 @@ private fun AbCompareSection(
             onSelectModel = viewModel::selectModelA,
             onSelectVoice = viewModel::selectVoiceA,
             playing = state.playing == CompareViewModel.Slot.A,
-            hasResult = state.hasResultA,
+            result = state.resultA,
+            locked = state.busy,
             onReplay = viewModel::replayA,
             onSave = onSaveA,
         )
@@ -187,25 +254,18 @@ private fun AbCompareSection(
             onSelectModel = viewModel::selectModelB,
             onSelectVoice = viewModel::selectVoiceB,
             playing = state.playing == CompareViewModel.Slot.B,
-            hasResult = state.hasResultB,
+            result = state.resultB,
+            locked = state.busy,
             onReplay = viewModel::replayB,
             onSave = onSaveB,
         )
 
-        val canRun = !state.busy && state.text.isNotBlank() && state.a.descriptor != null && state.b.descriptor != null
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = viewModel::runComparison, enabled = canRun) {
-                Text(if (state.busy) "Running…" else "Generate & play A then B")
-            }
-            if (state.busy) OutlinedButton(onClick = viewModel::stop) { Text("Stop") }
-        }
-
-        if (state.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         state.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun SlotCard(
     label: String,
     models: List<ModelDescriptor>,
@@ -213,35 +273,44 @@ private fun SlotCard(
     onSelectModel: (ModelDescriptor) -> Unit,
     onSelectVoice: (String) -> Unit,
     playing: Boolean,
-    hasResult: Boolean,
+    result: CompareViewModel.ResultMetrics?,
+    locked: Boolean,
     onReplay: () -> Unit,
     onSave: () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (playing) "Voice $label - playing…" else "Voice $label",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            if (models.isEmpty()) {
-                Text("No models downloaded yet.")
-                return@Column
-            }
-            ModelPicker(models, selection.descriptor, onSelectModel, outlined = false, label = "Model")
+    Panel {
+        Text(
+            if (playing) "Voice $label - playing…" else "Voice $label",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        if (models.isEmpty()) {
+            Text("No models downloaded yet.")
+            return@Panel
+        }
+        if (locked) {
+            selection.descriptor?.let { SupportingText(it.displayName) }
+            selection.voices.firstOrNull { it.id == selection.voiceId }?.let { SupportingText(it.name) }
+        } else {
+            ModelPicker(models, selection.descriptor, onSelectModel, outlined = true, label = "Model")
             VoicePicker(
                 voices = selection.voices,
                 selectedVoiceId = selection.voiceId,
                 onSelect = onSelectVoice,
-                outlined = false,
+                outlined = true,
                 label = "Voice",
                 voiceLabel = { voice -> "${voice.name} (${voice.language})" },
             )
-            HorizontalDivider()
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onReplay, enabled = hasResult && !playing) { Text("Replay $label") }
-                // Exports this side's clip to a .wav file (system file picker), not a "favorite".
-                OutlinedButton(onClick = onSave, enabled = hasResult) { Text("Export $label") }
+        }
+        if (result != null) {
+            val speed = if (result.synthesisSeconds > 0) result.audioSeconds / result.synthesisSeconds else null
+            SupportingText(
+                "%.2f s generation (incl. load) · %.2f s audio".format(result.synthesisSeconds, result.audioSeconds) +
+                    (speed?.let { " · %.2f× real time".format(it) } ?: ""),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
+                TextButton(onClick = onReplay, enabled = !locked && !playing) { Text("Replay $label") }
+                TextButton(onClick = onSave, enabled = !locked) { Text("Export $label") }
             }
         }
     }
@@ -259,7 +328,7 @@ private fun TournamentSection(
     val controller = viewModel.tournamentController
     var showErrorLog by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
         Text(
             "Add several model+voice picks below, then judge them two at a time. You'll only see " +
                 "\"Voice 1\" / \"Voice 2\" while judging - identities are revealed once the bracket finishes.",
@@ -360,6 +429,7 @@ private fun formatTournamentErrorLine(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun RosterBuilder(
     models: List<ModelDescriptor>,
     roster: List<CompareViewModel.TournamentEntry>,
@@ -376,7 +446,7 @@ private fun RosterBuilder(
     var pendingVoice by remember(pendingModel) { mutableStateOf(pendingModel.defaultVoiceId) }
 
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(PhoneTtsLayout.cardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Add an entry to the bracket", style = MaterialTheme.typography.titleMedium)
             ModelPicker(
                 models = models,
@@ -385,18 +455,18 @@ private fun RosterBuilder(
                     pendingModel = it
                     pendingVoice = it.defaultVoiceId
                 },
-                outlined = false,
+                outlined = true,
                 label = "Model",
             )
             VoicePicker(
                 voices = pendingModel.voices,
                 selectedVoiceId = pendingVoice,
                 onSelect = { pendingVoice = it },
-                outlined = false,
+                outlined = true,
                 label = "Voice",
                 voiceLabel = { voice -> "${voice.name} (${voice.language})" },
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onAdd(pendingModel, pendingVoice) }) { Text("Add to bracket") }
                 // Convenience so you don't have to add every model by hand for a full-field bracket
                 // (each is added with its default voice; already-added picks are skipped).
@@ -435,7 +505,7 @@ private fun ActiveMatchCard(
     onFlag: (Int) -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(PhoneTtsLayout.cardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(roundHeadline(t), style = MaterialTheme.typography.titleMedium)
             BlindSlotsRow(t, onPick, onReplay, onFlag)
         }

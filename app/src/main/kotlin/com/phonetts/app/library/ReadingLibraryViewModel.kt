@@ -59,7 +59,9 @@ class ReadingLibraryViewModel(
 ) : ViewModel() {
     /** One row in the list: a saved document's metadata (no text - see class kdoc) plus whether a
      * resume position and/or bookmarks exist for it. */
-    data class Row(val meta: DocumentMeta, val hasResumePoint: Boolean, val bookmarkCount: Int)
+    data class Row(val meta: DocumentMeta, val resumeSentenceIndex: Int?, val bookmarkCount: Int) {
+        val hasResumePoint: Boolean get() = resumeSentenceIndex != null
+    }
 
     data class UiState(
         val rows: List<Row> = emptyList(),
@@ -95,7 +97,7 @@ class ReadingLibraryViewModel(
             if (query.isBlank()) graph.documentLibrary.list(sort) else graph.documentLibrary.search(query, sort)
         val rows =
             metas.map { meta ->
-                Row(meta, graph.documentMemory.resume(meta.id) != null, bookmarksStore.bookmarksFor(meta.id).size)
+                Row(meta, graph.documentMemory.resume(meta.id)?.sentenceIndex, bookmarksStore.bookmarksFor(meta.id).size)
             }
         mutableState.update { it.copy(rows = rows) }
     }
@@ -132,10 +134,10 @@ class ReadingLibraryViewModel(
      * already saved - [DocumentId] is content-derived, so re-saving unchanged text is idempotent).
      * A no-op when there was no text to save.
      */
-    fun saveCurrentDocument() {
-        if (!canSaveCurrent) return
+    fun saveCurrentDocument(text: String = initialText) {
+        if (text.isBlank()) return
         viewModelScope.launch {
-            graph.documentLibrary.add(id = DocumentId.of(initialText), text = initialText, savedAtMillis = nowMillis())
+            graph.documentLibrary.add(id = DocumentId.of(text), text = text, savedAtMillis = nowMillis())
             refresh()
             mutableState.update { it.copy(status = "Saved to library") }
         }
