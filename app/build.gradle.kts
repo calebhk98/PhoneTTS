@@ -256,6 +256,7 @@ dependencies {
 
     // ONNX Runtime for the Tier-A/B engines (a second, LLM-style runtime is added for CosyVoice2).
     implementation(libs.onnxruntime.android)
+    implementation(libs.mediapipe.tasks.audio)
     implementation(libs.executorch.android) // ExecuTorch .pte runtime - ships in the main APK (BSD-3, ~7 MB, no NDK)
     // LiteRT / TensorFlow-Lite (.tflite) runtime (issue #109) - ships in the main APK via its Maven
     // AAR, JNI-backed so it only runs on-device (like the two runtimes above). We use the classic Java

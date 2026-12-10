@@ -1,5 +1,8 @@
 # Kyutai Pocket TTS - research findings
 
+For the current LiteRT-LM engine, see [the December 2026 model report](offline-models-2026-12.md).
+The findings below describe the earlier community ONNX export.
+
 Model: `kyutai/pocket-tts` (Hugging Face). Researched 2026-07-24 for the `:engines:pockettts`
 integration. Every fact below is sourced; nothing here is invented (CLAUDE.md rule 1/the
 "NEVER fabricate" constraint on this ticket).

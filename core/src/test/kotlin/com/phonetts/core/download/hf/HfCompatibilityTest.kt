@@ -6,6 +6,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HfCompatibilityTest {
+    @Test
+    fun liteRtLmIsRecognizedAsAFormatAndNeedsLocalInspection() {
+        val files = listOf(file("tts-export.litertlm"))
+        assertEquals(setOf(HfFileFormat.LITERTLM), HfFileFormats.formatsOf(files))
+        assertEquals(RunCompatibility.CHECK_AFTER_IMPORT, HfCompatibility.classify(files))
+        assertTrue(HfDownloadPlan.isEssentialPayload(files.single().path))
+    }
+
     private fun file(path: String) = HfTreeEntry(type = "file", path = path, size = 8_000_000)
 
     @Test

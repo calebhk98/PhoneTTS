@@ -12,6 +12,7 @@ enum class HfSupportedFilter(val required: RunCompatibility?) {
     RUNNABLE(RunCompatibility.RUNNABLE),
     NEEDS_CONVERSION(RunCompatibility.NEEDS_CONVERSION),
     IMPOSSIBLE(RunCompatibility.IMPOSSIBLE),
+    CHECK_AFTER_IMPORT(RunCompatibility.CHECK_AFTER_IMPORT),
 }
 
 object HfSupportedFilters {

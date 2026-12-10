@@ -77,7 +77,8 @@ object HfDownloadPlan {
     // matching the denylist's own "don't assume a specific model family" stance.
     private val ESSENTIAL_WEIGHT_EXTENSIONS =
         setOf(
-            "onnx", "bin", "safetensors", "pt", "pth", "gguf", "pte", "mlx", "tflite", "nemo", "npz", "ckpt", "ort",
+            "onnx", "bin", "safetensors", "pt", "pth", "gguf", "pte", "mlx", "tflite", "litertlm",
+            "nemo", "npz", "ckpt", "ort",
         )
 
     /**

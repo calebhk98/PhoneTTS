@@ -706,6 +706,7 @@ private fun supportedFilterLabel(filter: HfSupportedFilter): String =
         HfSupportedFilter.RUNNABLE -> "Runs on this app"
         HfSupportedFilter.NEEDS_CONVERSION -> "Needs conversion"
         HfSupportedFilter.IMPOSSIBLE -> "Can't run here"
+        HfSupportedFilter.CHECK_AFTER_IMPORT -> "Check on import"
     }
 
 /** Format menu labels (issue #107) - each is a genuine [HfFileFormat] the file tree revealed. */
@@ -719,6 +720,7 @@ private fun formatLabel(format: HfFileFormat): String =
         HfFileFormat.NEMO -> "NeMo"
         HfFileFormat.MLX -> "MLX"
         HfFileFormat.COREML -> "CoreML"
+        HfFileFormat.LITERTLM -> "LiteRT-LM"
     }
 
 /**
@@ -1161,6 +1163,7 @@ private fun CompatibilityBadge(compatibility: RunCompatibility?) {
         when (compatibility) {
             RunCompatibility.NEEDS_CONVERSION -> "Needs conversion to ONNX/GGUF before it can run here"
             RunCompatibility.IMPOSSIBLE -> "Can't run on Android - Apple-only format (MLX/CoreML)"
+            RunCompatibility.CHECK_AFTER_IMPORT -> "LiteRT-LM compatibility is checked on import"
             else -> return
         }
     Text(

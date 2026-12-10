@@ -26,6 +26,7 @@ data class BuiltInFile(
     val repoPath: String,
     val localName: String,
     val sha256: String? = null,
+    val sizeBytes: Long? = null,
 )
 
 data class BuiltInModel(
@@ -52,7 +53,7 @@ data class BuiltInModel(
             HfDownloadItem(
                 url = HfEndpoints.resolveUrl(repoId, revision, file.repoPath),
                 relativePath = file.localName,
-                sizeBytes = null,
+                sizeBytes = file.sizeBytes,
                 expectedSha256 = file.sha256,
             )
         }

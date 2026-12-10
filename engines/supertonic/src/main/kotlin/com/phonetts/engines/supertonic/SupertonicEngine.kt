@@ -24,6 +24,7 @@ import java.io.File
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlin.random.Random
 
@@ -46,21 +47,14 @@ import kotlin.random.Random
  *     (Gaussian noise, [noiseSource]) - `latent_frames` derived from `duration` the same way the
  *     reference does (`ceil(duration * sampleRate / (base_chunk_size * chunk_compress_factor))`).
  *     `vector_estimator.onnx({noisy_latent, text_emb, style_ttl, text_mask, latent_mask,
- *     current_step, total_step})` runs [DEFAULT_TOTAL_STEPS] times, each iteration's output latent
+ *     current_step, total_step})` runs for the selected inference steps, each iteration's output latent
  *     feeding the next iteration's `noisy_latent` input (an ODE/flow-matching denoising loop).
  *  4. `vocoder.onnx({latent}) -> wav`, trimmed to `round(duration * sampleRate)` samples (the
  *     vocoder's raw output can be longer than the requested duration - both reference
  *     implementations trim it the same way before use).
  *
- * OUTPUT TENSOR NAMES - **ASSUMPTION, not verified** (the one genuine unknown in this pipeline,
- * called out rather than guessed at, CLAUDE.md's honesty rule): both reference implementations
- * read every graph's output **positionally** (`session.run(None, ...)` destructured as
- * `value, *_ = ...` in Python; `result.get(0)` in Java) rather than by name, so neither ever
- * surfaces what ONNX actually named those outputs. This engine therefore reads each stage's output
- * the same way [com.phonetts.engines.melotts.MeloEngine] already does for its own auto-numbered
- * acoustic graph output - positionally, via [singleTensorOrError]/[singleFloatsOrError] - which
- * additionally assumes each graph has EXACTLY ONE output; if a real graph turns out to report more
- * than one, that assumption needs revisiting against the actual loaded graph.
+ * Both upstream reference implementations consume each graph's first output. The pinned v3
+ * export has one output per graph, exercised by RealSupertonicModelTest with real ONNX weights.
  *
  * SPEED - native, routed to the duration predictor's output as described above.
  * VALIDATED range/default: `supertonic-py/supertonic/config.py` `MIN_SPEED = 0.7`,
@@ -75,12 +69,7 @@ import kotlin.random.Random
  * itself is set to [DEFAULT_LANGUAGE] for every discovered voice - a required field, not a claim
  * that the voice IS English-only.
  *
- * STEPS - `total_step`/`current_step` are genuine runtime graph inputs (unlike, say,
- * [com.phonetts.engines.f5tts.F5TtsEngine]'s NFE count, which is baked into the exported graph at
- * conversion time), so a future ticket could reasonably expose a "quality/speed" step-count
- * [ModelParameter]. This one deliberately does not: it is out of the scope this ticket was given
- * (which named only the model's SPEED knob), so [DEFAULT_TOTAL_STEPS] stays an internal constant -
- * `supertonic-py/supertonic/config.py`'s own `DEFAULT_TOTAL_STEPS = 8`.
+ * The inference-step control maps to the graph's `total_step` and `current_step` inputs.
  *
  * INSPECT - fails closed (spec §9.1) unless a bundle carries all four `.onnx` graphs plus
  * `onnx/tts.json` (whose content must additionally mention [CONFIG_MARKER] - defense in depth on
@@ -185,10 +174,14 @@ internal class SupertonicEngine(
 
         val durationSeconds = predictDuration(loaded, textIdsTensor, styleDpTensor, textMaskTensor, params.speed)
         val textEmbTensor = encodeText(loaded, textIdsTensor, styleTtlTensor, textMaskTensor)
-        val finalLatent = denoise(loaded, textEmbTensor, styleTtlTensor, textMaskTensor, durationSeconds)
+        val stepValue = params.value(STEPS_PARAMETER.id, STEPS_PARAMETER.default)
+        val stepRange = checkNotNull(STEPS_PARAMETER.range)
+        require(stepValue in stepRange) { "$engineLabel: inference steps must be in $stepRange" }
+        val steps = stepValue.roundToInt()
+        val finalLatent = denoise(loaded, textEmbTensor, styleTtlTensor, textMaskTensor, durationSeconds, steps)
 
         val wav = loaded.vocoderSession.run(mapOf(LATENT_KEY to finalLatent)).singleFloatsOrError(engineLabel)
-        val actualSamples = (durationSeconds * SAMPLE_RATE_HZ).toInt().coerceIn(0, wav.size)
+        val actualSamples = (durationSeconds * loaded.descriptor.sampleRate).toInt().coerceIn(0, wav.size)
         return wav.copyOf(actualSamples)
     }
 
@@ -225,14 +218,15 @@ internal class SupertonicEngine(
         styleTtlTensor: Tensor,
         textMaskTensor: Tensor,
         durationSeconds: Float,
+        steps: Int,
     ): Tensor {
-        val latentFrames = latentFrameCount(durationSeconds)
+        val latentFrames = latentFrameCount(durationSeconds, loaded.descriptor.sampleRate)
         var noisyLatent =
             Tensor.floats(noiseSource(LATENT_CHANNELS * latentFrames), intArrayOf(1, LATENT_CHANNELS, latentFrames))
         val latentMask = Tensor.floats(FloatArray(latentFrames) { 1f }, intArrayOf(1, 1, latentFrames))
-        val totalStepTensor = Tensor.scalarFloat(DEFAULT_TOTAL_STEPS.toFloat())
+        val totalStepTensor = Tensor.scalarFloat(steps.toFloat())
 
-        repeat(DEFAULT_TOTAL_STEPS) { step ->
+        repeat(steps) { step ->
             val outputs =
                 loaded.vectorEstSession.run(
                     mapOf(
@@ -255,8 +249,11 @@ internal class SupertonicEngine(
      * one frame - mirrors `supertonic-py/supertonic/core.py`'s `sample_noisy_latent` /
      * the official Java `TextToSpeech.sampleNoisyLatent` exactly (both compute this the same way).
      */
-    private fun latentFrameCount(durationSeconds: Float): Int {
-        val wavLenMax = (durationSeconds * SAMPLE_RATE_HZ).toLong().coerceAtLeast(0)
+    private fun latentFrameCount(
+        durationSeconds: Float,
+        sampleRate: Int,
+    ): Int {
+        val wavLenMax = (durationSeconds * sampleRate).toLong().coerceAtLeast(0)
         val chunkSize = BASE_CHUNK_SIZE * CHUNK_COMPRESS_FACTOR
         return ((wavLenMax + chunkSize - 1) / chunkSize).toInt().coerceAtLeast(1)
     }
@@ -309,7 +306,7 @@ internal class SupertonicEngine(
             sampleRate = SAMPLE_RATE_HZ,
             voices = voices,
             defaultVoiceId = voices.first().id,
-            parameters = listOf(ModelParameter.speed(SPEED_RANGE, DEFAULT_SPEED), languageParameter()),
+            parameters = listOf(ModelParameter.speed(SPEED_RANGE, DEFAULT_SPEED), languageParameter(), STEPS_PARAMETER),
             assetPaths = buildAssetPaths(bundle, discoveredVoices),
             // A-priori estimate (issue #38): on-disk onnx/ weights sum to ~398 MiB
             // (3.7 + 36.4 + 256.5 + 101.4 MiB, docs/research/supertonic-facts.md file listing);
@@ -445,9 +442,15 @@ internal class SupertonicEngine(
         private const val LATENT_DIM = 24
         private const val LATENT_CHANNELS = LATENT_DIM * CHUNK_COMPRESS_FACTOR
 
-        // supertonic-py/supertonic/config.py DEFAULT_TOTAL_STEPS. NOT a ModelParameter - see class
-        // KDoc "STEPS" for why.
-        private const val DEFAULT_TOTAL_STEPS = 8
+        // Range and default from the official SDK's config.py.
+        private val STEPS_PARAMETER =
+            ModelParameter(
+                id = "steps",
+                displayName = "Inference steps",
+                kind = ModelParameter.Kind.CONTINUOUS,
+                range = 1f..100f,
+                default = 8f,
+            )
 
         // A-priori peak RAM estimate (issue #38) - see buildDescriptor()'s call site for the math.
         private const val PEAK_RAM_MIB = 700L

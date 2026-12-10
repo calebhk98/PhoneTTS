@@ -1,5 +1,8 @@
 # Model verification - do the models actually produce audio?
 
+See [the December 2026 offline model report](research/offline-models-2026-12.md) for the
+MediaPipe Qwen3-TTS, Pocket TTS, Phonon, Kokoro, and Supertonic measurements.
+
 This proves the ONNX models PhoneTTS ships against actually generate valid speech **using the exact
 tensor contracts the engines feed them** (the names/shapes validated in
 [`onnx-io.md`](research/onnx-io.md)). Each model is given the same paragraph, run through ONNX

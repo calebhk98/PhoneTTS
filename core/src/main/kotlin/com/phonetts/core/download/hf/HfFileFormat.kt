@@ -17,6 +17,7 @@ enum class HfFileFormat {
     NEMO,
     MLX,
     COREML,
+    LITERTLM,
 }
 
 /**
@@ -64,6 +65,7 @@ object HfFileFormats {
             "safetensors" -> HfFileFormat.SAFETENSORS
             "bin", "pt", "pth", "ckpt" -> HfFileFormat.PYTORCH
             "tflite" -> HfFileFormat.TFLITE
+            "litertlm" -> HfFileFormat.LITERTLM
             "nemo" -> HfFileFormat.NEMO
             "mlx" -> HfFileFormat.MLX
             else -> null
