@@ -39,6 +39,8 @@ internal class PyTorchEngine : VoiceEngine {
     override val id: String = ENGINE_ID
     override val displayName: String = DISPLAY_NAME
 
+    override fun runtimeUnavailableReason(): String = NO_RUNTIME_MESSAGE
+
     /**
      * Always null (see class kdoc): there is no on-device runtime this engine could hand a match
      * to, so recognizing the bundle's *shape* would only be a lie about runnability. Deliberately

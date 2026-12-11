@@ -64,7 +64,7 @@ object InstalledModelFacts {
         val paramCount = estimatedParamCount(descriptor, sizeBytes)
         val measuredMultiple = averageRealtimeMultiple(measuredRealTimeFactors)
         return ManageModelFacts(
-            hfRepoId = hfRepoId(descriptor.modelId),
+            hfRepoId = descriptor.source?.repoId ?: hfRepoId(descriptor.modelId),
             paramCount = paramCount,
             peakRamBytes = observedPeakRamBytes ?: descriptor.resourceCost.approxPeakRamBytes,
             ramIsMeasured = observedPeakRamBytes != null,

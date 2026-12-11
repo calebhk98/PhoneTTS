@@ -21,13 +21,19 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.DrawerState
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -38,6 +44,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.Screen
+import com.phonetts.app.ui.NavDrawerContent
+import kotlinx.coroutines.launch
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 
 @Composable
@@ -95,21 +103,55 @@ fun Screen.parentBottomDestination(): BottomDestination =
         Screen.SETTINGS, Screen.STATS, Screen.BENCHMARK, Screen.HELP -> BottomDestination.SETTINGS
     }
 
+internal val LocalOpenNavigation = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+@Composable
+internal fun AppDrawer(
+    drawer: DrawerState,
+    screen: Screen,
+    appVersion: String?,
+    onNavigate: (Screen) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val open: () -> Unit = { scope.launch { drawer.open() } }
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = drawer.isOpen,
+        drawerContent = {
+            NavDrawerContent(drawer, appVersion, screen) { target ->
+                scope.launch { drawer.close() }
+                onNavigate(target)
+            }
+        },
+    ) {
+        CompositionLocalProvider(LocalOpenNavigation provides open, content = content)
+    }
+}
+
 @Composable
 fun ScreenHeader(title: String, navigation: (@Composable () -> Unit)? = null) {
+    val openNavigation = LocalOpenNavigation.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
             Row(
                 Modifier.align(Alignment.Center).widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxWidth()
                     .heightIn(min = PhoneTtsLayout.toolbarMinHeight)
-                    .padding(start = if (navigation == null) PhoneTtsLayout.margin else PhoneTtsLayout.tight, end = PhoneTtsLayout.margin),
+                    .padding(start = if (navigation == null && openNavigation == null) PhoneTtsLayout.margin else PhoneTtsLayout.tight, end = PhoneTtsLayout.margin),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 navigation?.invoke()
-                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                if (navigation == null && openNavigation != null) NavigationMenuButton(openNavigation)
+                Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                if (navigation != null && openNavigation != null) NavigationMenuButton(openNavigation)
             }
         }
     }
+}
+
+@Composable
+private fun NavigationMenuButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick) { Icon(Icons.Filled.Menu, "Open navigation menu") }
 }
 
 @Composable

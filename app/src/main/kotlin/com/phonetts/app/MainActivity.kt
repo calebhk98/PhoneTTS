@@ -1,5 +1,14 @@
 package com.phonetts.app
 
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import com.phonetts.app.ui.nav.AppDrawer
+import com.phonetts.app.diagnostics.OperationJournal
 import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
@@ -32,10 +41,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -315,29 +322,44 @@ private fun AppNav(
         Screen.STATS, Screen.BENCHMARK, Screen.HELP -> Screen.SETTINGS
         else -> Screen.MAIN
     }
-    BackHandler(enabled = screen != Screen.MAIN) { navigateTo(backDestination) }
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    BackHandler(enabled = screen != Screen.MAIN && !drawer.isOpen) { navigateTo(backDestination) }
+    val notices = remember { SnackbarHostState() }
+    val interruptions by graph.operationJournal.interruptions.collectAsState()
+    LaunchedEffect(interruptions) {
+        if (interruptions == 0) return@LaunchedEffect
+        val result = notices.showSnackbar(
+            if (interruptions == 1) "A previous operation was interrupted" else "$interruptions previous operations were interrupted",
+            actionLabel = "View log",
+            withDismissAction = true,
+        )
+        if (result == SnackbarResult.ActionPerformed) navigateTo(Screen.HELP)
+    }
     val stateHolder = rememberSaveableStateHolder()
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    Scaffold(
-        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = { if (!keyboardVisible) AppNavigationBar(current = screen, onSelect = navigateTo) },
-    ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
-            stateHolder.SaveableStateProvider(screen.name) {
-                AppNavContent(
-                    screen = screen,
-                    voicesTab = voicesTab,
-                    graph = graph,
-                    ttsViewModel = ttsViewModel,
-                    binder = binder,
-                    theme = theme,
-                    onThemeSelected = onThemeSelected,
-                    onNavigate = navigateTo,
-                    onSelectVoicesTab = { voicesTab = it },
-                    onBackToSettings = { screen = Screen.SETTINGS },
-                )
+    AppDrawer(drawer, screen, BuildConfig.VERSION_NAME, navigateTo) {
+        Scaffold(
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).imePadding(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = { SnackbarHost(notices) },
+            bottomBar = { if (!keyboardVisible) AppNavigationBar(current = screen, onSelect = navigateTo) },
+        ) { innerPadding ->
+            Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
+                stateHolder.SaveableStateProvider(screen.name) {
+                    AppNavContent(
+                        screen = screen,
+                        voicesTab = voicesTab,
+                        graph = graph,
+                        ttsViewModel = ttsViewModel,
+                        binder = binder,
+                        theme = theme,
+                        onThemeSelected = onThemeSelected,
+                        onNavigate = navigateTo,
+                        onSelectVoicesTab = { voicesTab = it },
+                        onBackToSettings = { screen = Screen.SETTINGS },
+                    )
+                }
             }
         }
     }
@@ -362,7 +384,6 @@ private fun AppNavContent(
             TtsScreen(
                 viewModel = ttsViewModel,
                 onNavigate = onNavigate,
-                appVersion = BuildConfig.VERSION_NAME,
                 sleepTimer = remember(binder) { binder.toSleepTimerHandle() },
             )
         Screen.LIBRARY -> LibraryDestination(graph, ttsViewModel, onNavigateHome = { onNavigate(Screen.MAIN) })
@@ -518,11 +539,16 @@ private fun HelpDestination(
         HelpScreen(
             // The durable error log's rows, newest-first, one formatted line each so the user has a
             // copyable "why" a model (e.g. a LiteRT .tflite) failed to load or run.
-            errorLogEntries = graph.durableErrorLog.changes.collectAsState().value.filter { it.isFailure }
+            errorLogEntries = graph.durableErrorLog.changes.collectAsState().value.filter { it.isFailure || it.source == OperationJournal.INTERRUPTION_SOURCE }
                 .map { "[${it.source}] ${it.formatted()}" },
             // Crash rows are written by CrashReporter's uncaught-exception handler and read back
             // here, so Help's copy/clear actually has something to show after a crash.
-            onClearErrorLog = { scope.launch(Dispatchers.IO) { graph.durableErrorLog.clearFailures() } },
+            onClearErrorLog = {
+                scope.launch(Dispatchers.IO) {
+                    graph.durableErrorLog.clearFailures()
+                    graph.durableErrorLog.clear(OperationJournal.INTERRUPTION_SOURCE)
+                }
+            },
             onReplayTutorial = onReplayTutorial,
         )
     }

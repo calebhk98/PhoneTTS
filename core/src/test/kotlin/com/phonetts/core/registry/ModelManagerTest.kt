@@ -80,88 +80,93 @@ class ModelManagerTest {
     }
 
     @Test
-    fun removeDropsTheModelFromTheCatalogAndDeletesItsFiles() {
-        val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
-        var deleteCalledWith: String? = null
-        val manager =
-            ModelManager(
-                catalog,
-                dirSizeBytes = { 0L },
-                deleteModelDir = { id ->
-                    deleteCalledWith = id
-                    true
-                },
-            )
+    fun removeDropsTheModelFromTheCatalogAndDeletesItsFiles() =
+        runTest {
+            val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
+            var deleteCalledWith: String? = null
+            val manager =
+                ModelManager(
+                    catalog,
+                    dirSizeBytes = { 0L },
+                    deleteModelDir = { id ->
+                        deleteCalledWith = id
+                        true
+                    },
+                )
 
-        val result = manager.remove("m1")
+            val result = manager.remove("m1")
 
-        assertTrue(result.removedFromCatalog)
-        assertTrue(result.filesDeleted)
-        assertFalse(result.engineUnloaded)
-        assertEquals("m1", deleteCalledWith)
-        assertNull(catalog.get("m1"))
-    }
-
-    @Test
-    fun removeReportsWhateverTheInjectedDeleteReturns() {
-        val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
-        val manager = ModelManager(catalog, dirSizeBytes = { 0L }, deleteModelDir = { false })
-
-        val result = manager.remove("m1")
-
-        assertFalse(result.filesDeleted)
-        // Catalog + override cleanup still happen even if there was nothing on disk to delete.
-        assertNull(catalog.get("m1"))
-    }
+            assertTrue(result.removedFromCatalog)
+            assertTrue(result.filesDeleted)
+            assertFalse(result.engineUnloaded)
+            assertEquals("m1", deleteCalledWith)
+            assertNull(catalog.get("m1"))
+        }
 
     @Test
-    fun removeOfAnUncatalogedModelIsANoOpThatTouchesNothing() {
-        val catalog = ModelCatalog()
-        var deleteCalled = false
-        val manager =
-            ModelManager(
-                catalog,
-                dirSizeBytes = { 0L },
-                deleteModelDir = {
-                    deleteCalled = true
-                    true
-                },
-            )
+    fun removeReportsWhateverTheInjectedDeleteReturns() =
+        runTest {
+            val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
+            val manager = ModelManager(catalog, dirSizeBytes = { 0L }, deleteModelDir = { false })
 
-        val result = manager.remove("ghost")
+            val result = manager.remove("m1")
 
-        assertFalse(result.removedFromCatalog)
-        assertFalse(result.filesDeleted)
-        assertFalse(result.engineUnloaded)
-        assertFalse(deleteCalled)
-    }
+            assertFalse(result.filesDeleted)
+            // Catalog + override cleanup still happen even if there was nothing on disk to delete.
+            assertNull(catalog.get("m1"))
+        }
 
     @Test
-    fun removeClearsTheSavedOverrideWhenTheStoreSupportsIt() {
-        val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
-        val overrideStore = FakeClearableOverrideStore().apply { put("m1", "eng") }
-        val manager =
-            ModelManager(catalog, dirSizeBytes = { 0L }, deleteModelDir = { true }, overrideStore = overrideStore)
+    fun removeOfAnUncatalogedModelIsANoOpThatTouchesNothing() =
+        runTest {
+            val catalog = ModelCatalog()
+            var deleteCalled = false
+            val manager =
+                ModelManager(
+                    catalog,
+                    dirSizeBytes = { 0L },
+                    deleteModelDir = {
+                        deleteCalled = true
+                        true
+                    },
+                )
 
-        manager.remove("m1")
+            val result = manager.remove("ghost")
 
-        assertNull(overrideStore.get("m1"))
-    }
+            assertFalse(result.removedFromCatalog)
+            assertFalse(result.filesDeleted)
+            assertFalse(result.engineUnloaded)
+            assertFalse(deleteCalled)
+        }
 
     @Test
-    fun removeToleratesAnOverrideStoreThatCannotBeCleared() {
-        val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
-        val overrideStore = PlainOverrideStore().apply { put("m1", "eng") }
-        val manager =
-            ModelManager(catalog, dirSizeBytes = { 0L }, deleteModelDir = { true }, overrideStore = overrideStore)
+    fun removeClearsTheSavedOverrideWhenTheStoreSupportsIt() =
+        runTest {
+            val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
+            val overrideStore = FakeClearableOverrideStore().apply { put("m1", "eng") }
+            val manager =
+                ModelManager(catalog, dirSizeBytes = { 0L }, deleteModelDir = { true }, overrideStore = overrideStore)
 
-        // No exception, and - since this store can't drop entries - the stale mapping stays;
-        // that's the documented, safe degradation for a non-Clearable OverrideStore.
-        val result = manager.remove("m1")
+            manager.remove("m1")
 
-        assertTrue(result.removedFromCatalog)
-        assertEquals("eng", overrideStore.get("m1"))
-    }
+            assertNull(overrideStore.get("m1"))
+        }
+
+    @Test
+    fun removeToleratesAnOverrideStoreThatCannotBeCleared() =
+        runTest {
+            val catalog = ModelCatalog().apply { add(testDescriptor("m1", "eng")) }
+            val overrideStore = PlainOverrideStore().apply { put("m1", "eng") }
+            val manager =
+                ModelManager(catalog, dirSizeBytes = { 0L }, deleteModelDir = { true }, overrideStore = overrideStore)
+
+            // No exception, and - since this store can't drop entries - the stale mapping stays;
+            // that's the documented, safe degradation for a non-Clearable OverrideStore.
+            val result = manager.remove("m1")
+
+            assertTrue(result.removedFromCatalog)
+            assertEquals("eng", overrideStore.get("m1"))
+        }
 
     @Test
     fun removeUnloadsTheEngineWhenTheModelIsCurrentlyLoaded() =
@@ -223,25 +228,26 @@ class ModelManagerTest {
     }
 
     @Test
-    fun removeUnresolvedDeletesFilesAndForgetsTheMarker() {
-        val catalog = ModelCatalog().apply { markUnresolved("mystery", "no engine claimed it") }
-        var deleteCalledWith: String? = null
-        val manager =
-            ModelManager(
-                catalog,
-                dirSizeBytes = { 0L },
-                deleteModelDir = { id ->
-                    deleteCalledWith = id
-                    true
-                },
-            )
+    fun removeUnresolvedDeletesFilesAndForgetsTheMarker() =
+        runTest {
+            val catalog = ModelCatalog().apply { markUnresolved("mystery", "no engine claimed it") }
+            var deleteCalledWith: String? = null
+            val manager =
+                ModelManager(
+                    catalog,
+                    dirSizeBytes = { 0L },
+                    deleteModelDir = { id ->
+                        deleteCalledWith = id
+                        true
+                    },
+                )
 
-        val filesDeleted = manager.removeUnresolved("mystery")
+            val filesDeleted = manager.removeUnresolved("mystery")
 
-        assertTrue(filesDeleted)
-        assertEquals("mystery", deleteCalledWith)
-        assertEquals(emptyList(), manager.unresolvedUsage())
-    }
+            assertTrue(filesDeleted)
+            assertEquals("mystery", deleteCalledWith)
+            assertEquals(emptyList(), manager.unresolvedUsage())
+        }
 
     // Bug #1: the manual "pick an engine" fallback must be reachable through ModelManager, the class
     // the Manage screen's ViewModel actually talks to - not just live in Resolver in isolation.
@@ -319,94 +325,99 @@ class ModelManagerTest {
     }
 
     @Test
-    fun changeStorageLocationPersistsThePathAndInvokesTheCallback() {
-        val storageLocation = StorageLocationPreference(InMemoryPreferenceStore())
-        var callbackRuns = 0
-        val manager =
-            ModelManager(
-                ModelCatalog(),
-                dirSizeBytes = { 0L },
-                deleteModelDir = { true },
-                storageLocation = storageLocation,
-                onStorageLocationChanged = { _, _ ->
-                    callbackRuns++
-                    null
-                },
-            )
+    fun changeStorageLocationPersistsThePathAndInvokesTheCallback() =
+        runTest {
+            val storageLocation = StorageLocationPreference(InMemoryPreferenceStore())
+            var callbackRuns = 0
+            val manager =
+                ModelManager(
+                    ModelCatalog(),
+                    dirSizeBytes = { 0L },
+                    deleteModelDir = { true },
+                    storageLocation = storageLocation,
+                    onStorageLocationChanged = { _, _ ->
+                        callbackRuns++
+                        null
+                    },
+                )
 
-        manager.changeStorageLocation("/storage/1234-5678/PhoneTTS/models")
+            manager.changeStorageLocation("/storage/1234-5678/PhoneTTS/models")
 
-        assertEquals("/storage/1234-5678/PhoneTTS/models", storageLocation.customBasePath())
-        assertEquals("/storage/1234-5678/PhoneTTS/models", manager.currentStorageDescription())
-        assertEquals(1, callbackRuns)
-    }
+            assertEquals("/storage/1234-5678/PhoneTTS/models", storageLocation.customBasePath())
+            assertEquals("/storage/1234-5678/PhoneTTS/models", manager.currentStorageDescription())
+            assertEquals(1, callbackRuns)
+        }
 
     @Test
-    fun changeStorageLocationToNullRevertsToTheDefault() {
-        val storageLocation = StorageLocationPreference(InMemoryPreferenceStore()).apply { setCustomBasePath("/x") }
-        val manager =
-            ModelManager(
-                ModelCatalog(),
-                dirSizeBytes = { 0L },
-                deleteModelDir = { true },
-                storageLocation = storageLocation,
-            )
+    fun changeStorageLocationToNullRevertsToTheDefault() =
+        runTest {
+            val storageLocation = StorageLocationPreference(InMemoryPreferenceStore()).apply { setCustomBasePath("/x") }
+            val manager =
+                ModelManager(
+                    ModelCatalog(),
+                    dirSizeBytes = { 0L },
+                    deleteModelDir = { true },
+                    storageLocation = storageLocation,
+                )
 
-        manager.changeStorageLocation(null)
+            manager.changeStorageLocation(null)
 
-        assertNull(storageLocation.customBasePath())
-    }
+            assertNull(storageLocation.customBasePath())
+        }
 
     // Rule 4: the callback must see the OLD path exactly as it was before this call overwrote it,
     // paired with the new one - the app layer needs both to know what to migrate from/to.
     @Test
-    fun changeStorageLocationPassesThePreviousAndNextPathToTheCallback() {
-        val storageLocation =
-            StorageLocationPreference(InMemoryPreferenceStore()).apply { setCustomBasePath("/old/path") }
-        var seenPrevious: String? = "not called"
-        var seenNext: String? = "not called"
-        val manager =
-            ModelManager(
-                ModelCatalog(),
-                dirSizeBytes = { 0L },
-                deleteModelDir = { true },
-                storageLocation = storageLocation,
-                onStorageLocationChanged = { previous, next ->
-                    seenPrevious = previous
-                    seenNext = next
-                    null
-                },
-            )
+    fun changeStorageLocationPassesThePreviousAndNextPathToTheCallback() =
+        runTest {
+            val storageLocation =
+                StorageLocationPreference(InMemoryPreferenceStore()).apply { setCustomBasePath("/old/path") }
+            var seenPrevious: String? = "not called"
+            var seenNext: String? = "not called"
+            val manager =
+                ModelManager(
+                    ModelCatalog(),
+                    dirSizeBytes = { 0L },
+                    deleteModelDir = { true },
+                    storageLocation = storageLocation,
+                    onStorageLocationChanged = { previous, next ->
+                        seenPrevious = previous
+                        seenNext = next
+                        null
+                    },
+                )
 
-        manager.changeStorageLocation("/new/path")
+            manager.changeStorageLocation("/new/path")
 
-        assertEquals("/old/path", seenPrevious)
-        assertEquals("/new/path", seenNext)
-    }
+            assertEquals("/old/path", seenPrevious)
+            assertEquals("/new/path", seenNext)
+        }
 
     // The callback's return value (e.g. a migration warning) must reach the caller so the UI can
     // show it, instead of only ever seeing the generic "folder picked" message.
     @Test
-    fun changeStorageLocationReturnsWhateverMessageTheCallbackReports() {
-        val storageLocation = StorageLocationPreference(InMemoryPreferenceStore())
-        val manager =
-            ModelManager(
-                ModelCatalog(),
-                dirSizeBytes = { 0L },
-                deleteModelDir = { true },
-                storageLocation = storageLocation,
-                onStorageLocationChanged = { _, _ -> "some models could not be moved" },
-            )
+    fun changeStorageLocationReturnsWhateverMessageTheCallbackReports() =
+        runTest {
+            val storageLocation = StorageLocationPreference(InMemoryPreferenceStore())
+            val manager =
+                ModelManager(
+                    ModelCatalog(),
+                    dirSizeBytes = { 0L },
+                    deleteModelDir = { true },
+                    storageLocation = storageLocation,
+                    onStorageLocationChanged = { _, _ -> "some models could not be moved" },
+                )
 
-        val message = manager.changeStorageLocation("/new/path")
+            val message = manager.changeStorageLocation("/new/path")
 
-        assertEquals("some models could not be moved", message)
-    }
+            assertEquals("some models could not be moved", message)
+        }
 
     @Test
-    fun changeStorageLocationReturnsNullWhenNoCallbackIsWired() {
-        val manager = ModelManager(ModelCatalog(), dirSizeBytes = { 0L }, deleteModelDir = { true })
+    fun changeStorageLocationReturnsNullWhenNoCallbackIsWired() =
+        runTest {
+            val manager = ModelManager(ModelCatalog(), dirSizeBytes = { 0L }, deleteModelDir = { true })
 
-        assertNull(manager.changeStorageLocation("/new/path"))
-    }
+            assertNull(manager.changeStorageLocation("/new/path"))
+        }
 }

@@ -33,7 +33,8 @@ class Resolver(
         // than crashing (spec rule #6: removing an engine leaves no dangling reference).
         val savedEngine = overrideStore.get(bundle.id)?.let { id -> engines.firstOrNull { it.id == id } }
         if (savedEngine != null) {
-            return savedEngine.forcedMatch(bundle).descriptor
+            val saved = runCatching { savedEngine.forcedMatch(bundle) }.getOrNull()
+            if (saved != null) return saved.descriptor
         }
 
         val match = autoDetect(bundle) ?: forcedMatchFromUserPick(bundle)
@@ -46,7 +47,10 @@ class Resolver(
      * to just [SelectableEngine.id]/[SelectableEngine.displayName] - nothing else in [VoiceEngine]
      * (inspect/forcedMatch/load/...) belongs in front of a UI.
      */
-    fun selectableEngines(): List<SelectableEngine> = engines.map { SelectableEngine(it.id, it.displayName) }
+    fun selectableEngines(): List<SelectableEngine> =
+        engines.filter {
+            it.runtimeUnavailableReason() == null
+        }.map { SelectableEngine(it.id, it.displayName) }
 
     /**
      * Resolve [bundle] using the engine the user explicitly chose ([engineId]), bypassing

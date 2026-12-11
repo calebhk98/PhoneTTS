@@ -14,6 +14,7 @@ private val model =
         id = "kokoromediapipe",
         name = "Kokoro 82M",
         sampleRate = 24_000,
+        allowExplicitVoiceLocale = true,
         voices = kokoroVoices(),
         variants =
             listOf(

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -111,6 +112,8 @@ fun ModelManagementScreen(
     val clipboard = LocalClipboardManager.current
     var storageExpanded by rememberSaveable { mutableStateOf(false) }
     var showStorageError by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var confirmBulk by rememberSaveable { mutableStateOf(false) }
     val hasModels = state.usage.isNotEmpty() || state.unresolved.isNotEmpty()
     val visibleEntries = remember(state.usage, state.unresolved, state.sort, state.query,
         state.originFilter, state.engineFilter, state.minSizeBytes, state.maxSizeBytes) {
@@ -119,6 +122,25 @@ fun ModelManagementScreen(
     val duplicateNames = remember(visibleEntries) {
         visibleEntries.filterIsInstance<ManagedModelEntry.Resolved>()
             .groupingBy { it.usage.descriptor.displayName }.eachCount().filterValues { it > 1 }.keys
+    }
+    val allUnresolvedIds = state.unresolved.map { it.bundleId }.toSet()
+    val activeSelection = selectedIds.toSet().intersect(allUnresolvedIds) - state.deletingUnresolvedIds
+    val visibleUnresolved = visibleEntries.filterIsInstance<ManagedModelEntry.Unresolved>().map { it.usage.bundleId }.toSet()
+    if (confirmBulk && activeSelection.isNotEmpty()) {
+        val bytes = state.unresolved.filter { it.bundleId in activeSelection }.sumOf { it.sizeBytes }
+        AlertDialog(
+            onDismissRequest = { confirmBulk = false },
+            title = { Text("Delete ${activeSelection.size} downloads?") },
+            text = { Text("This removes their local files and frees up to ${ByteFormat.format(bytes)}.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmBulk = false
+                    selectedIds = emptyList()
+                    viewModel.deleteUnresolved(activeSelection)
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulk = false }) { Text("Cancel") } },
+        )
     }
     val listState = rememberLazyListState()
     LazyColumn(
@@ -183,6 +205,21 @@ fun ModelManagementScreen(
                 )
             }
         }
+        if (visibleUnresolved.isNotEmpty() || activeSelection.isNotEmpty()) {
+            item(key = "bulk-delete") {
+                FlowRow {
+                    if (visibleUnresolved.isNotEmpty()) {
+                        TextButton(onClick = { selectedIds = (activeSelection + visibleUnresolved).toList() }) {
+                            Text("Select visible unresolved")
+                        }
+                    }
+                    if (activeSelection.isNotEmpty()) {
+                        TextButton(onClick = { selectedIds = emptyList() }) { Text("Clear selection") }
+                        TextButton(onClick = { confirmBulk = true }) { Text("Delete selected (${activeSelection.size})") }
+                    }
+                }
+            }
+        }
         if (visibleEntries.isEmpty()) {
             item(key = "empty-models") {
                 SupportingText(if (hasModels) "No downloaded models match your filters." else "No models downloaded yet.")
@@ -203,6 +240,11 @@ fun ModelManagementScreen(
                 is ManagedModelEntry.Unresolved ->
                     UnresolvedUsageRow(
                         unresolved = entry.usage,
+                        selected = entry.usage.bundleId in activeSelection,
+                        onSelect = { checked ->
+                            val id = entry.usage.bundleId
+                            selectedIds = (if (checked) activeSelection + id else activeSelection - id).toList()
+                        },
                         selectableEngines = state.selectableEngines,
                         isDeleting = entry.usage.bundleId in state.deletingUnresolvedIds,
                         isAssigning = entry.usage.bundleId in state.assigningUnresolvedIds,
@@ -516,6 +558,7 @@ private fun ModelUsageRow(
                 }
                 SupportingText(listOf("Engine: ${usage.descriptor.engineId}").plus(fileFormats).joinToString(" · "))
                 // Only shown for a name that collides with another row: the unique folder id tells them apart.
+                facts?.hfRepoId?.let { SupportingText(it) }
                 if (disambiguate) {
                     Text(
                         usage.descriptor.modelId,
@@ -541,7 +584,13 @@ private fun ModelUsageRow(
         wontFitWarning(peakRamBytes, totalRamBytes)?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        if (showDetails) ModelFactsBlock(facts)
+        if (showDetails) {
+            usage.descriptor.source?.let { source ->
+                SupportingText("Revision ${source.revision}")
+                source.variant?.let { SupportingText("Variant $it") }
+            }
+            ModelFactsBlock(facts)
+        }
     }
 
     if (confirmDelete) {
@@ -673,6 +722,8 @@ private fun realtimeLine(facts: ManageModelFacts): String? {
 @OptIn(ExperimentalLayoutApi::class)
 private fun UnresolvedUsageRow(
     unresolved: UnresolvedModelUsage,
+    selected: Boolean,
+    onSelect: (Boolean) -> Unit,
     selectableEngines: List<SelectableEngine>,
     isDeleting: Boolean,
     isAssigning: Boolean,
@@ -686,12 +737,20 @@ private fun UnresolvedUsageRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = onSelect,
+                enabled = !isDeleting,
+                modifier = Modifier.semantics {
+                    contentDescription = "Select ${unresolved.source?.repoId ?: unresolved.bundleId}"
+                },
+            )
             // Same mergeDescendants reasoning as ModelUsageRow above: one announced block for the
             // bundle's own three lines, Delete stays its own reachable node.
             Column(modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(unresolved.bundleId, style = MaterialTheme.typography.titleSmall)
-                SupportingText("${ByteFormat.format(unresolved.sizeBytes)} · Downloaded")
-                SupportingText("Engine configuration required")
+                Text(unresolved.source?.repoId ?: unresolved.bundleId, style = MaterialTheme.typography.titleSmall)
+                SupportingText("${ByteFormat.format(unresolved.sizeBytes)} stored locally")
+                SupportingText(unresolved.problem.label)
             }
             DeleteControl(isDeleting) { confirmDelete = true }
         }
@@ -699,7 +758,15 @@ private fun UnresolvedUsageRow(
             EngineAssignmentControl(selectableEngines, isAssigning, onAssignEngine)
             TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Details") }
         }
-        if (showDetails) SelectionContainer { SupportingText(unresolved.reason) }
+        if (showDetails) SelectionContainer {
+            Column {
+                unresolved.source?.let { source ->
+                    SupportingText("Revision ${source.revision}")
+                    source.variant?.let { SupportingText("Variant $it") }
+                }
+                SupportingText(unresolved.reason)
+            }
+        }
     }
     if (confirmDelete) {
         DeleteConfirmDialog(
@@ -755,7 +822,7 @@ private fun EngineAssignmentControl(
 private fun wontFitWarning(peakRamBytes: Long?, totalRamBytes: Long): String? {
     if (peakRamBytes == null) return null
     if (!DeviceRamFit.modelExceedsDeviceRam(peakRamBytes, totalRamBytes)) return null
-    return "May not fit this device - needs ~${ByteFormat.format(peakRamBytes)} RAM"
+    return "Insufficient RAM estimate · Requires about ${ByteFormat.format(peakRamBytes)}. Choose a smaller variant."
 }
 
 @Composable

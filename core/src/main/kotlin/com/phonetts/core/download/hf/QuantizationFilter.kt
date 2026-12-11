@@ -72,6 +72,8 @@ object HfQuantizedDownloadPlan {
         revision: String = HfCatalog.DEFAULT_REVISION,
     ): List<HfDownloadItem> {
         val scopedFiles = QuantizationFilter.filesForVariant(files, variant)
-        return HfDownloadPlan.forFiles(modelId, scopedFiles, revision)
+        return HfDownloadPlan.forFiles(modelId, scopedFiles, revision).map { item ->
+            item.copy(source = item.source?.copy(variant = variant.name))
+        }
     }
 }

@@ -3,7 +3,8 @@ package com.phonetts.app.hf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.ModelStorage
-import com.phonetts.app.UserPickRequiredException
+import com.phonetts.core.model.ModelResolutionException
+import com.phonetts.core.model.ModelProblem
 import com.phonetts.app.device.DeviceInfo
 import com.phonetts.core.download.builtin.BuiltInCatalog
 import com.phonetts.core.download.builtin.BuiltInModel
@@ -194,7 +195,8 @@ class HfBrowseViewModel(
     }
 
     /** True for downloaded files whether or not a registered engine has claimed the bundle. */
-    fun isInstalled(rawId: String): Boolean = localStatus(rawId) != LocalModelStatus.NOT_DOWNLOADED
+    fun isInstalled(rawId: String): Boolean =
+        localStatus(rawId) in setOf(LocalModelStatus.ENGINE_CONFIGURED, LocalModelStatus.ENGINE_REQUIRED)
 
     val modelCatalogRevision = modelCatalog.revision
 
@@ -202,6 +204,7 @@ class HfBrowseViewModel(
         val bundleId = ModelStorage.sanitize(rawId)
         return when {
             modelCatalog.get(bundleId) != null -> LocalModelStatus.ENGINE_CONFIGURED
+            modelCatalog.findUnresolved(bundleId)?.problem == ModelProblem.DOWNLOAD_INCOMPLETE -> LocalModelStatus.INCOMPLETE
             modelCatalog.isKnown(bundleId) -> LocalModelStatus.ENGINE_REQUIRED
             else -> LocalModelStatus.NOT_DOWNLOADED
         }
@@ -998,7 +1001,7 @@ class HfBrowseViewModel(
     private suspend fun completeUnresolvedDownload(
         modelId: String,
         displayName: String,
-        e: UserPickRequiredException,
+        e: ModelResolutionException,
     ) {
         downloadJobs.remove(modelId)
         retryActions.remove(modelId)
@@ -1031,7 +1034,7 @@ class HfBrowseViewModel(
         e: Throwable,
     ) {
         if (e is CancellationException) throw e
-        if (e is UserPickRequiredException) {
+        if (e is ModelResolutionException) {
             completeUnresolvedDownload(modelId, displayName, e)
             return
         }

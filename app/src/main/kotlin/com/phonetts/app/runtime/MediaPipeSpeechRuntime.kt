@@ -11,6 +11,9 @@ import com.google.mediapipe.tasks.audio.texttospeech.TtsStream
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.phonetts.app.BuildConfig
+import com.phonetts.app.diagnostics.OperationJournal
+import com.phonetts.app.diagnostics.nativeMemory
+import com.phonetts.app.diagnostics.traceSpeech
 import com.phonetts.core.audio.requireFinitePcm
 import com.phonetts.core.runtime.SpeechAudio
 import com.phonetts.core.runtime.SpeechDelegate
@@ -19,12 +22,14 @@ import com.phonetts.core.runtime.SpeechTaskSession
 import com.phonetts.core.store.DurableErrorLog
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
+import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 
 /** MediaPipe Tasks Audio's complete offline LiteRT-LM Omni pipeline. */
 internal class MediaPipeSpeechRuntime(
     cacheRoot: File,
     private val errorLog: DurableErrorLog,
+    private val journal: OperationJournal,
 ) : SpeechTaskRuntime {
     override val id = SpeechTaskRuntime.MEDIAPIPE_ID
 
@@ -55,20 +60,33 @@ internal class MediaPipeSpeechRuntime(
     @RequiresApi(Build.VERSION_CODES.P)
     private fun createSession(modelPath: String, delegate: SpeechDelegate): SpeechTaskSession {
         val diagnostic = SpeechDiagnostic(modelPath, delegate)
-        return diagnostic.capture {
-            check(cache.isDirectory || cache.mkdirs() || cache.isDirectory) { "Could not create MediaPipe speech cache" }
-            val nativeDelegate = when (delegate) {
-                SpeechDelegate.CPU -> Delegate.CPU
-                SpeechDelegate.GPU -> Delegate.GPU
+        return journal.begin(id, modelPath, "$diagnostic ${nativeMemory()}").use { entry ->
+            diagnostic.capture {
+                val key = cacheKey(File(modelPath), delegate)
+                val modelCache = cache.resolve(key)
+                check(modelCache.isDirectory || modelCache.mkdirs() || modelCache.isDirectory) {
+                    "Could not create MediaPipe speech cache"
+                }
+                val nativeDelegate = when (delegate) {
+                    SpeechDelegate.CPU -> Delegate.CPU
+                    SpeechDelegate.GPU -> Delegate.GPU
+                }
+                val base = BaseOptions.builder().setModelAssetPath(modelPath).setDelegate(nativeDelegate).build()
+                val options = TextToSpeechOptions(base, targetBucket = MEDIAPIPE_TARGET_BUCKET, cacheDir = modelCache.absolutePath)
+                diagnostic.state = "creating task"
+                entry.checkpoint("$diagnostic cache=$key ${nativeMemory()}")
+                MediaPipeSpeechSession(TextToSpeech.create(options), modelPath, delegate, journal)
             }
-            val base = BaseOptions.builder().setModelAssetPath(modelPath).setDelegate(nativeDelegate).build()
-            // Google's Android TTS sample configures this bucket on Tasks Audio 1.3.0.
-            val options = TextToSpeechOptions(base, targetBucket = MEDIAPIPE_TARGET_BUCKET, cacheDir = cache.absolutePath)
-            diagnostic.state = "creating task"
-            MediaPipeSpeechSession(TextToSpeech.create(options), modelPath, delegate)
         }
     }
 
+    private fun cacheKey(model: File, delegate: SpeechDelegate): String {
+        val identity = listOf(
+            model.canonicalPath, model.length(), model.lastModified(),
+            delegate, MEDIAPIPE_TARGET_BUCKET, BuildConfig.MEDIAPIPE_AUDIO_VERSION,
+        ).joinToString("|")
+        return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
 }
 
 private const val MEDIAPIPE_TARGET_BUCKET = 64
@@ -77,14 +95,18 @@ private class MediaPipeSpeechSession(
     private val tts: TextToSpeech,
     private val modelPath: String,
     private val delegate: SpeechDelegate,
+    private val journal: OperationJournal,
 ) : SpeechTaskSession {
     private val work = Any()
     private val lifecycle = Any()
     private var activeStream: TtsStream? = null
     private var closed = false
+    private var utterance = 0L
     private val voices by lazy {
         val diagnostic = SpeechDiagnostic(modelPath, delegate, state = "listing voices")
-        diagnostic.capture { tts.listVoices().filter { it.isDownloaded }.associateBy { it.voiceId } }
+        journal.begin("MediaPipe voices", modelPath, diagnostic.toString()).use {
+            diagnostic.capture { tts.listVoices().filter { it.isDownloaded }.associateBy { it.voiceId } }
+        }
     }
 
     override val voiceIds: Set<String>
@@ -100,11 +122,17 @@ private class MediaPipeSpeechSession(
                 diagnostic.capture {
                     synchronized(work) {
                         if (!caller.isActive) throw CancellationException()
-                        val stream = start(text, voiceId, locale, diagnostic)
-                        // Cancellation can arrive while native readNext is blocked.
-                        caller.invokeOnCancellation { cancel(stream) }
-                        stream.useAndRelease {
-                            diagnostic.drain(stream) { if (!caller.isActive) throw CancellationException() }
+                        val sequence = ++utterance
+                        val context = "utterance=$sequence characters=${text.length}"
+                        journal.begin("MediaPipe synthesis", modelPath, "$context $diagnostic").use { entry ->
+                            val stream = start(text, voiceId, locale, diagnostic, entry, context)
+                            stream.useAndRelease {
+                                // Keep close and cancellation serialized around the native handle.
+                                caller.invokeOnCancellation { runCatching { cancel(stream) }.onFailure { traceSpeech("cancel failed: $it") } }
+                                diagnostic.drain(stream, checkpoint = { entry.checkpoint("$context $diagnostic") }) {
+                                    if (!caller.isActive) throw CancellationException()
+                                }
+                            }.also { traceSpeech("$context $diagnostic ${nativeMemory()}") }
                         }
                     }
                 }
@@ -112,13 +140,17 @@ private class MediaPipeSpeechSession(
             caller.resumeWith(result)
         }
 
-    private fun start(text: String, voiceId: String, locale: String?, diagnostic: SpeechDiagnostic): TtsStream =
+    private fun start(
+        text: String, voiceId: String, locale: String?, diagnostic: SpeechDiagnostic,
+        entry: OperationJournal.Entry, context: String,
+    ): TtsStream =
         synchronized(lifecycle) {
             check(!closed) { "MediaPipe speech task is closed" }
             diagnostic.state = "selecting voice"
             val voice = checkNotNull(voices[voiceId]) { "Selected voice '$voiceId' is not embedded in the model" }
             diagnostic.voiceLocale = voice.locale
             diagnostic.state = "opening stream"
+            entry.checkpoint("$context $diagnostic ${nativeMemory()}")
             // SDK synthesizeStream starts the same JNI stream with all text and finishInput=true.
             // Let the SDK infer locale from the selected voice when there is no language override.
             tts.openStream(text, SynthesisOptions(voiceId = voiceId, locale = locale), finishInput = true)
@@ -148,7 +180,9 @@ private class MediaPipeSpeechSession(
             closed = true
             activeStream?.cancel()
         }
-        synchronized(work) { tts.close() }
+        synchronized(work) {
+            journal.begin("MediaPipe close", modelPath, "delegate=$delegate ${nativeMemory()}").use { tts.close() }
+        }
     }
 }
 
@@ -177,17 +211,20 @@ private class SpeechDiagnostic(
             throw error
         }
 
-    fun drain(stream: TtsStream, ensureActive: () -> Unit): SpeechAudio {
+    fun drain(stream: TtsStream, checkpoint: () -> Unit, ensureActive: () -> Unit): SpeechAudio {
         val chunks = mutableListOf<FloatArray>()
         state = "reading (finishInput=true)"
+        checkpoint()
         while (true) {
             ensureActive()
             val chunk = stream.readNext() ?: break
             accept(chunk, chunks)
+            if (chunksRead == 1 || chunksRead % 64 == 0 || chunk.isFinal) checkpoint()
         }
         ensureActive()
         termination = "readNext returned null (JNI exposes no separate terminal status)"
         state = "ended"
+        checkpoint()
         check(samplesRead > 0) { "MediaPipe generated no audio for the selected voice" }
         val samples = FloatArray(samplesRead)
         var offset = 0

@@ -2,7 +2,7 @@ package com.phonetts.app.speech
 
 import android.net.Uri
 import com.phonetts.app.AppGraph
-import com.phonetts.app.UserPickRequiredException
+import com.phonetts.core.model.ModelResolutionException
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.diagnostics.FailureExplainer
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +30,7 @@ class SideloadController(private val graph: AppGraph) {
                 onFailure = { e ->
                     // A failed auto-detection carries the DetectionFailureExplainer's narration
                     // (issue #19-2) - surfaced alongside the generic explained status.
-                    val explanation = (e as? UserPickRequiredException)?.explanation
+                    val explanation = (e as? ModelResolutionException)?.explanation
                     ImportResult.Failure(FailureExplainer.explain(e, FailureContext.IMPORTING), explanation)
                 },
             )

@@ -3,6 +3,7 @@ package com.phonetts.core.download.builtin
 import com.phonetts.core.download.hf.HfCatalog
 import com.phonetts.core.download.hf.HfDownloadItem
 import com.phonetts.core.download.hf.HfEndpoints
+import com.phonetts.core.model.ModelSource
 
 // A curated, one-tap-downloadable model: a specific Hugging Face repo + the exact files that
 // reconstruct a working model folder on device. Unlike a browsed repo, a built-in model names its
@@ -55,6 +56,7 @@ data class BuiltInModel(
                 relativePath = file.localName,
                 sizeBytes = file.sizeBytes,
                 expectedSha256 = file.sha256,
+                source = ModelSource(repoId, revision),
             )
         }
 }

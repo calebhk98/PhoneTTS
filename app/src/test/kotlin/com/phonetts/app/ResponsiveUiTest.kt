@@ -1,5 +1,7 @@
 package com.phonetts.app
 
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -24,6 +26,8 @@ import com.phonetts.app.compare.CompareScreen
 import com.phonetts.app.compare.CompareViewModel
 import com.phonetts.app.ui.TtsScreen
 import com.phonetts.app.ui.TtsViewModel
+import com.phonetts.app.ui.nav.AppDrawer
+import com.phonetts.app.ui.nav.SimpleScaffold
 import com.phonetts.app.ui.nav.VoicesTab
 import com.phonetts.app.ui.nav.VoicesTabs
 import com.phonetts.app.ui.theme.PhoneTtsTheme
@@ -96,7 +100,11 @@ class ResponsiveUiTest {
         store.put("reader", vm)
         vm.setText("A landscape document. Another sentence.")
         try {
-            compose.setContent { PhoneTtsTheme { TtsScreen(vm, {}) } }
+            compose.setContent {
+                PhoneTtsTheme {
+                    AppDrawer(rememberDrawerState(DrawerValue.Closed), Screen.MAIN, null, {}) { TtsScreen(vm, {}) }
+                }
+            }
             compose.onNodeWithText("A landscape document. Another sentence.").assertIsDisplayed()
             compose.onNodeWithContentDescription("Play").assertIsDisplayed()
             compose.onNodeWithContentDescription("Open navigation menu").assertIsDisplayed()
@@ -107,17 +115,18 @@ class ResponsiveUiTest {
 
     @Test
     fun hamburgerMenuStillOpensAndRoutesToBenchmarks() {
-        val store = ViewModelStore()
-        val vm = TtsViewModel(graph)
-        store.put("reader", vm)
-        var selected by mutableStateOf<Screen?>(null)
-        try {
-            compose.setContent { PhoneTtsTheme { TtsScreen(vm, { selected = it }) } }
-            compose.onNodeWithContentDescription("Open navigation menu").performClick()
-            compose.onNodeWithText("Benchmarks").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
-            compose.runOnIdle { assertEquals(Screen.BENCHMARK, selected) }
-        } finally {
-            store.clear()
+        var selected by mutableStateOf(Screen.LIBRARY)
+        compose.setContent {
+            PhoneTtsTheme {
+                AppDrawer(rememberDrawerState(DrawerValue.Closed), selected, null, { selected = it }) {
+                    SimpleScaffold(title = selected.name, onBack = {}) {}
+                }
+            }
         }
+        compose.onNodeWithContentDescription("Open navigation menu").performClick()
+        compose.onNodeWithText("Benchmarks").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(Screen.BENCHMARK, selected) }
+        compose.onNodeWithContentDescription("Open navigation menu").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Back").assertIsDisplayed()
     }
 }

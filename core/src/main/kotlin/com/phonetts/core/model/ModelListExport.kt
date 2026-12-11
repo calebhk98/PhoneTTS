@@ -87,7 +87,7 @@ object ModelListExport {
 
     private fun unresolvedLine(unresolved: UnresolvedModelUsage): String {
         val facts = mutableListOf("${ByteFormat.format(unresolved.sizeBytes)} · no engine yet")
-        repoLink(authoritativeRepoId = null, idToGuessFrom = unresolved.bundleId)?.let { facts += it }
+        repoLink(unresolved.source?.repoId, unresolved.bundleId)?.let { facts += it }
         return "• ${unresolved.bundleId} - ${facts.joinToString(" · ")}"
     }
 

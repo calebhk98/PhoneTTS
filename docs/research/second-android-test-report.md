@@ -1,0 +1,46 @@
+# PhoneTTS second Android test follow-up
+
+## Evidence from the Samsung SM-A176B
+
+The supplied report measured Qwen3-TTS 0.6B INT4 at RTF 11.11, Qwen3-TTS INT8 at 11.30, and Supertonic F1 at 0.59 on Android API 36 with 7.3 GB total RAM. INT4 won the tournament. Both Qwen models had been sideloaded after recommended downloads failed. Phonon, Pocket TTS, and Kokoro LiteRT produced some Home audio, then stopped or exited. In the tournament, their Tasks Audio 1.3.0 diagnostics showed CPU, bucket 64, no locale override, and zero PCM before `readNext()` returned null. The outcome establishes an empty stream in those tournament runs. It does not establish why a reader session stopped or whether the process exited.
+
+The published Tasks Audio 1.3.0 AAR has SHA-256 `0fc992f9448204faf079ba4eb4600e67f7ec3a0718e79fd33b58049021211a35`. Its Java bytecode passes `TtsStream.readNext()` directly to JNI and exposes no separate terminal status. The SDK’s `close()` cancels and destroys the native handle. PhoneTTS serializes handle cancellation and release, and holds the engine lease until the stream call has unwound.
+
+The reader could observe the buffer’s completion before the producer published its error. It now awaits the producer’s terminal result before reporting success. Separate engine and playback leases serialize native inference and output respectively. The engine lease covers load, synthesis, and cancellation cleanup. A/B and tournament playback can overlap the next generation, and tournament results still disqualify failed synthesis. Reader playback and generation remain independent during pause.
+
+MediaPipe’s compiled cache is keyed by model path, file size and modification time, delegate, bucket, and SDK version. The runtime keeps the existing bucket and default locale policy. The three affected providers allow an explicit voice locale for comparison. Qwen keeps its existing language/delegate defaults and pins. Every native task creation, voice enumeration, stream, and task close saves a breadcrumb. Stream breadcrumbs include the utterance sequence, length, voice, locale, and chunk/sample progress. Completing or cancelling normally removes the active record. On Android 11 and later, PhoneTTS correlates previous records with `ApplicationExitInfo` by PID and timestamp. User stops and missing exit records are reported as interruptions. Help includes these entries and their details.
+
+## Real-weight reference checks
+
+On Linux x86-64, upstream MediaPipe Tasks Audio Python 1.3.0 ran the same SHA-256-verified CPU exports as the Android app uses. The test used bucket 64 and a shared cache directory for this baseline. Each model generated four short requests alternating automatic and explicit locale, one six-sentence request, then a short request after switching through the model list again. Every run returned finite 24 kHz PCM with the final chunk flag. Sample counts describe this host run.
+
+| Model / voice | Explicit locale | Samples per short request | Samples, six sentences | RSS after first short / after six sentences |
+| --- | --- | ---: | ---: | --- |
+| Phonon / Claire | `fr-FR` | 69,120 | 418,560 | 423,936 / 423,984 KiB |
+| Pocket TTS / Alba | `en-US` | 49,920 | 295,680 | 699,992 / 700,956 KiB |
+| Kokoro CPU / Heart | `en-US` | 56,400 | 338,400 | 991,108 / 996,300 KiB |
+
+The Phonon export’s `list_voices()` reported Freya `en-US`, Claire `fr-FR`, Lukas `de-DE`, Sofia `es-ES`, and Lucas `pt-BR`. These are conditioning-voice locales. The export card describes the model itself as English. The desktop process began at 89,048 KiB RSS, retained 428,680 KiB after closing all three models in the first round, and retained 476,056 KiB after the second. This measures whole-process RSS, including mappings and allocator/runtime retention. Two cycles cannot establish a native leak. In a separate run with per-model caches, all three exports completed a unary warm-up, cancelled a longer stream after its first PCM chunk, and synthesized a new complete request on the same task with both bucket 64 and adaptive bucket 0. [Pinned export and metadata API](https://huggingface.co/litert-community/phonon-31m-en/blob/ee374c33f0f6f8ed1d9f761e21cdb97df6accfe8/README.md)
+
+Google’s Android sample build uses different Hugging Face commit IDs with identical expected full SHA-256 hashes for all three affected CPU exports. Its CPU setup uses bucket 64 and a shared cache directory. It performs a unary warm-up and supports unary and streaming user requests. PhoneTTS opens a separate finished-input stream per bounded sentence with no warm-up. On-device A/B comparison in the official sample remains pending because ADB listed zero devices. Treat differences in native memory retention, warm-up, bucket saturation, cancellation, and cache interaction as hypotheses until Android evidence supports them. [Sample export pins](https://github.com/google-ai-edge/mediapipe-samples/blob/4a99a2f51c0e91643956a5bce5870fee6251a335/examples/text_to_speech/android/app/download_models.gradle.kts) · [Google’s Android helper](https://github.com/google-ai-edge/mediapipe-samples/blob/4a99a2f51c0e91643956a5bce5870fee6251a335/examples/text_to_speech/android/app/src/main/java/com/google/mediapipe/tasks/audio/texttospeech/examples/TextToSpeechHelper.kt)
+
+The pinned Supertonic F1 export also passed PhoneTTS’s real-weight JVM integration test through the resolver, ONNX Runtime, and WAV writer. At 12 steps it produced 299,220 samples at 44.1 kHz, or 6.785 seconds of audio. The host measured 2.639 seconds to load and 3.344 seconds to synthesize and export, for RTF 0.493.
+
+## Recommended downloads
+
+Both immutable Qwen URLs resolved through the Hub CDN. The Hub declared 2,237,911,040 bytes for INT4 and 2,444,070,912 bytes for INT8, with linked hashes matching the pins. Both served HTTP 206 for an offset of 2,147,483,648 and for a separate open-ended request for the final 4,096 bytes. The final ranges were `2237906944–2237911039/2237911040` for INT4 and `2444066816–2444070911/2444070912` for INT8. The phone’s HTTP and storage records are still needed to establish its failure cause.
+
+New pinned transfers use a staging name until the byte count and SHA-256 checks pass. A valid short range response can be resumed from its validated end, and mismatches are rejected. The downloader retains the latest in-flight checkpoint plus detailed failure records, including expected, received, and locally written bytes, requested range, HTTP status and response headers, app storage location and free bytes, checksum result, and nested/suppressed exceptions. The catalog shows interrupted staged files with their local footprint and Browse can resume them.
+
+## Build and regression checks
+
+The PhoneTTS 0.1.17 debug APK built successfully and its APK Signature Scheme v2 signature verified. The main Gradle run passed 1,057 tests, including 118 Android unit tests, and passed ktlint and detekt. Six fixture-dependent integration cases were skipped in that run. The separate pinned Supertonic F1 run passed one of those cases. The concurrency regressions control task ordering directly to verify generation/playback overlap, serialization, reuse of cached audio, cancellation cleanup, and stale callbacks.
+
+## Physical-device verification still required
+
+1. Install the PhoneTTS debug APK and Google’s Android MediaPipe TTS sample from the linked revision on the SM-A176B. Use the three verified CPU exports. Run Qwen INT4/INT8 and Supertonic F1 in PhoneTTS as regression controls.
+2. For each affected export, compare a short request, a long single sentence, a passage of at least 50 sentences, and 10 repeated model switches. Use English controls (Freya, Alba, Heart) and an appropriate French prompt for Claire. Repeat with automatic and explicit locale. In Google’s sample, record unary warm-up, unary synthesis, and streaming separately. Compare bucket 64 and adaptive bucketing where the sample exposes it.
+3. Record playback and generation overlap in Home, paused Home, A/B, tournament replay, and during tab transitions. Stop and immediately switch while an inference read is active. Compare monotonic `PhoneTTS-Speech` timestamps with audible start and end behavior.
+4. Use `adb logcat -b all -v threadtime` while reproducing and collect `adb shell dumpsys activity exit-info com.phonetts` and `adb shell dumpsys meminfo com.phonetts` at the start, during repeats, after a switch, and after any exit. Compare Help’s copied diagnostic entry on relaunch. Record the OS exit reason and any tombstone signal, including SIGABRT or SIGSEGV. An interrupted record with no supporting exit evidence stays an interruption.
+5. On the phone, test each recommended Qwen variant with enough free space, then with an intentional swipe-away followed by a resume. Record the filesystem location, HTTP status and headers, byte counts, and checksum from Help for any failure. Verify that a staged file cannot be selected for synthesis and that the completed copy synthesizes.
+6. Check the drawer on Home, Library, all Voices tabs, Settings, Stats, Benchmarks, and Help. Verify that Back closes the drawer first and preserves reader text and selected Voices tab. Confirm bulk deletion on disposable unsupported downloads with the displayed local size and verify surviving entries are still available.

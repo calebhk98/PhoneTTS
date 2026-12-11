@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.Closeable
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The single authoritative snapshot for a [SpeechSession] - the SSOT the UI renders (mission:
@@ -170,6 +171,8 @@ class SpeechSession(
     // harmless.
     private val activeRun = MutableStateFlow<ConsumerRun?>(null)
 
+    private val localPlaybackLane = PlaybackLane()
+    private var playbackLease: PlaybackLane.Run? = null
     private var genJob: Job? = null
     private var playJob: Job? = null
 
@@ -232,6 +235,9 @@ class SpeechSession(
     fun play(
         sink: AudioSink,
         fromIndex: Int? = null,
+        lane: PlaybackLane = localPlaybackLane,
+        stopHardware: () -> Unit = {},
+        onPlayback: (PlaybackPhase, Throwable?) -> Unit = { _, _ -> },
     ) {
         check(sessionJob.isActive) { "SpeechSession is closed" }
         require(fromIndex == null || fromIndex >= 0) { "negative playback index" }
@@ -239,10 +245,18 @@ class SpeechSession(
         teardownCurrentRun()
         val run = ConsumerRun(BufferedPlayback(), startIndex)
         activeRun.value = run
+        val lease = lane.newRun(stopHardware, onPlayback)
+        playbackLease = lease
         playJob =
             sessionScope.launch(dispatcher) {
                 try {
-                    run.playback.play(producer.audio, sampleRate, sink, fromIndex = startIndex)
+                    lane.play(lease, sink) { output ->
+                        run.playback.play(producer.audio, sampleRate, output, fromIndex = startIndex)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // PlaybackLane reported the failure to this run's observer.
                 } finally {
                     run.markFinished()
                 }
@@ -254,6 +268,10 @@ class SpeechSession(
         sink: AudioSink,
         index: Int,
     ) = play(sink, index)
+
+    suspend fun awaitGenerationCompletion() {
+        genJob?.join()
+    }
 
     /** Wait for the current consumer to drain or be stopped. */
     suspend fun awaitPlaybackCompletion() {
@@ -287,13 +305,13 @@ class SpeechSession(
     override fun close() {
         teardownCurrentRun()
         genJob?.cancel()
-        genJob = null
         sessionJob.cancel()
     }
 
     private fun teardownCurrentRun() {
-        activeRun.value?.playback?.stop()
         playJob?.cancel()
-        playJob = null
+        activeRun.value?.playback?.stop()
+        playbackLease?.stop()
+        playbackLease = null
     }
 }

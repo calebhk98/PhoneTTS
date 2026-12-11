@@ -9,6 +9,9 @@ import com.phonetts.core.engine.VoiceEngine
 import com.phonetts.core.model.ModelBundle
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.model.ModelParameter
+import com.phonetts.core.model.ModelProblem
+import com.phonetts.core.model.ModelResolutionException
+import com.phonetts.core.model.ModelSource
 import com.phonetts.core.model.Origin
 import com.phonetts.core.model.ResourceCost
 import com.phonetts.core.runtime.SpeechDelegate
@@ -32,12 +35,38 @@ class PackagedSpeechEngine(
     override val id get() = spec.id
     override val displayName get() = spec.name
 
+    override fun runtimeUnavailableReason(): String? =
+        if (context.runtimes.get(SpeechTaskRuntime.MEDIAPIPE_ID)?.isAvailable() == true) {
+            null
+        } else {
+            "This model requires the MediaPipe speech runtime on an Android 9 or later ARM64 process."
+        }
+
     private val stateLock = Any()
     private val generation = Mutex()
     private var loaded: LoadedModel? = null
 
     override fun inspect(bundle: ModelBundle): EngineMatch? =
         spec.match(bundle)?.let { match -> EngineMatch(id, descriptor(bundle, match)) }
+
+    override fun explainRejection(bundle: ModelBundle): ModelResolutionException? {
+        val repository = bundle.source?.repoId ?: return null
+        val pins = spec.variants.filter { it.download?.repoId == repository }
+        if (pins.isEmpty()) return null
+        val downloaded = bundle.fileNames.mapNotNull(::declaredPrecision).toSet()
+        val supported = pins.mapNotNull { it.download?.filename?.let(::declaredPrecision) }.toSet()
+        if (downloaded.isEmpty() || supported.isEmpty() || downloaded.any { it in supported }) return null
+        return ModelResolutionException(
+            ModelProblem.INCOMPATIBLE_QUANTIZATION,
+            "Available variants for $repository: ${pins.joinToString { it.name }}. " +
+                "Download one of these exact exports.",
+        )
+    }
+
+    private fun declaredPrecision(filename: String): String? {
+        if (!filename.endsWith(".litertlm", ignoreCase = true)) return null
+        return PRECISION.find(filename.lowercase())?.value
+    }
 
     override fun forcedMatch(bundle: ModelBundle): EngineMatch =
         requireNotNull(inspect(bundle)) { "${spec.name} requires exactly one supported, intact model header" }
@@ -80,7 +109,9 @@ class PackagedSpeechEngine(
         val voice = requireNotNull(model.descriptor.voices.find { it.id == voiceId }) { "Unknown voice '$voiceId'" }
         // The runtime resolves the selected voice's native locale unless the descriptor
         // exposes a separate language choice (independent of the speaker).
-        val locale = spec.language?.let { it.choices[params.choiceIndex(it)] }
+        val locale =
+            spec.language?.let { it.choices[params.choiceIndex(it)] }
+                ?: voice.language.takeIf { spec.allowExplicitVoiceLocale && params.choiceIndex(VOICE_LOCALE) == 1 }
         return flow {
             // PhoneTTS uses one PCM chunk per sentence for seek, resume and export progress.
             for (sentence in TextChunker.intoSentences(text)) {
@@ -128,9 +159,11 @@ class PackagedSpeechEngine(
             parameters =
                 listOfNotNull(
                     spec.language,
+                    VOICE_LOCALE.takeIf { spec.allowExplicitVoiceLocale },
                     delegate.takeUnless { it.choices == listOf(SpeechDelegate.CPU.name) },
                 ),
             assetPaths = mapOf(MODEL_ASSET to match.path),
+            source = variant.download?.let { ModelSource(it.repoId, it.revision, variant.name) },
             resourceCost = variant.peakRamMebibytes?.let { ResourceCost.peakRamMebibytes(it) } ?: ResourceCost.UNKNOWN,
         )
     }
@@ -175,6 +208,15 @@ class PackagedSpeechEngine(
     }
 
     private companion object {
+        val PRECISION = Regex("""(?<![a-z0-9])(?:int[0-9]+|fp[0-9]+)(?![a-z0-9])""")
+        val VOICE_LOCALE =
+            ModelParameter(
+                id = "voiceLocaleMode",
+                displayName = "Voice locale",
+                kind = ModelParameter.Kind.CHOICE,
+                choices = listOf("Automatic", "Explicit voice locale"),
+                default = 0f,
+            )
         private const val MODEL_ASSET = "model"
         private const val DELEGATE_ID = "inferenceHardware"
     }

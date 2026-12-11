@@ -13,7 +13,15 @@ private val model =
         id = "phonon",
         name = "Phonon 31M",
         sampleRate = 24_000,
-        voices = listOf("freya", "claire", "lukas", "sofia", "lucas").map { Voice(it, it, "en-US") },
+        allowExplicitVoiceLocale = true,
+        voices =
+            listOf(
+                Voice("freya", "Freya", "en-US"),
+                Voice("claire", "Claire", "fr-FR"),
+                Voice("lukas", "Lukas", "de-DE"),
+                Voice("sofia", "Sofia", "es-ES"),
+                Voice("lucas", "Lucas", "pt-BR"),
+            ),
         variants =
             listOf(
                 PackagedSpeechVariant(

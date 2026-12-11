@@ -76,16 +76,23 @@ class BufferedPlayback {
         sink: AudioSink,
         fromIndex: Int = 0,
     ) {
-        activeSink = sink
-        sink.onFormat(sampleRate)
-        // Honor a pause requested before this run actually started the hardware.
-        if (paused.value) sink.pause()
-        var index = fromIndex
-        while (!stopped.value && !fullyDrained(audio, index)) {
-            index = advanceOnce(audio, sink, index)
+        awaitMore(audio, fromIndex)
+        if (stopped.value || fullyDrained(audio, fromIndex)) {
+            sink.onEnd()
+            return
         }
-        activeSink = null
-        sink.onEnd()
+        activeSink = sink
+        try {
+            sink.onFormat(sampleRate)
+            if (paused.value) sink.pause()
+            var index = fromIndex
+            while (!stopped.value && !fullyDrained(audio, index)) {
+                index = advanceOnce(audio, sink, index)
+            }
+            sink.onEnd()
+        } finally {
+            activeSink = null
+        }
     }
 
     // True once every generated chunk has been delivered AND generation has finished.
@@ -103,7 +110,7 @@ class BufferedPlayback {
     ): Int =
         when {
             paused.value -> {
-                paused.first { !it || stopped.value }
+                combine(paused, stopped) { isPaused, isStopped -> !isPaused || isStopped }.first { it }
                 index
             }
             index < audio.count.value -> {

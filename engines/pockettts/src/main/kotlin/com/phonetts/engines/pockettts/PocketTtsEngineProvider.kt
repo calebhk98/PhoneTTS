@@ -13,6 +13,7 @@ private val model =
         id = "pockettts",
         name = "Pocket TTS",
         sampleRate = 24_000,
+        allowExplicitVoiceLocale = true,
         voices =
             listOf("alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma")
                 .map { Voice(it, it, "en-US") },

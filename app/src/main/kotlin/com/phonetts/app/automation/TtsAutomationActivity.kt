@@ -63,10 +63,8 @@ class TtsAutomationActivity : ComponentActivity() {
 
         stream.use { out ->
             withContext(Dispatchers.IO) {
-                graph.engineManager.switchTo(plan.descriptor.engineId, plan.descriptor)
-                val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
                 encoder.encode(
-                    engine.synthesize(request.text, plan.voiceId, plan.params).requireSpeechPcm(),
+                    graph.engineManager.synthesize(plan.descriptor, plan.voiceId, request.text, plan.params).requireSpeechPcm(),
                     plan.descriptor.sampleRate,
                     out,
                 )

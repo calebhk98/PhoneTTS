@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.diagnostics.persistFailure
-import com.phonetts.app.diagnostics.recordFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.playback.GenerationNotifier
 import com.phonetts.app.speech.AppUpdateController
@@ -12,7 +11,6 @@ import com.phonetts.app.speech.ExportController
 import com.phonetts.app.speech.FavoritesController
 import com.phonetts.app.speech.ReaderPlaybackController
 import com.phonetts.app.speech.ReaderPreferencesController
-import com.phonetts.app.speech.ReportingSink
 import com.phonetts.app.speech.SideloadController
 import com.phonetts.app.speech.SpeechPlayer
 import com.phonetts.core.audio.AudioSink
@@ -305,7 +303,7 @@ class TtsViewModel(
                         playbackElapsedMillis = r.playbackElapsedMillis,
                         playbackTotalMillis = r.playbackTotalMillis,
                         stats = r.stats,
-                        status = r.status,
+                        status = r.playbackFailure ?: r.status,
                         resumeSentenceIndex = r.resumeSentenceIndex,
                     )
                 }
@@ -815,14 +813,7 @@ class TtsViewModel(
     // (issue #43).
     private fun playbackSink(s: UiState): AudioSink {
         val raw = if (s.tempoBoost) TransformingSink(player.sink, TempoStretch(s.tempoFactor)) else player.sink
-        // See ReportingSink's kdoc: SpeechSession's consumer coroutine has no catch of its own
-        // around a sink failure, so this is what turns a hardware AudioTrack error back into the
-        // friendly "Playback failed: …" status every screen used to show, instead of an uncaught
-        // exception in viewModelScope.
-        return ReportingSink(raw) { e ->
-            val status = graph.durableErrorLog.recordFailure("reader", e, FailureContext.PLAYING, s.selected?.displayName)
-            mutableState.update { it.copy(status = status) }
-        }
+        return raw
     }
 
     /** Pause audio playback; generation keeps running and filling the buffer. */

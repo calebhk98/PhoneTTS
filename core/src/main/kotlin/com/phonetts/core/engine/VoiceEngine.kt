@@ -2,6 +2,7 @@ package com.phonetts.core.engine
 
 import com.phonetts.core.model.ModelBundle
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.model.ModelResolutionException
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -13,6 +14,11 @@ import kotlinx.coroutines.flow.Flow
 interface VoiceEngine {
     val id: String
     val displayName: String
+
+    /** Device capability check. A successful check does not perform model inference. */
+    fun runtimeUnavailableReason(): String? = null
+
+    fun explainRejection(bundle: ModelBundle): ModelResolutionException? = null
 
     /**
      * Probe: given a downloaded bundle, can I run it? Return a match with everything

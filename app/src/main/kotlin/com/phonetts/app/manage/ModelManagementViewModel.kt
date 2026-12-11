@@ -298,19 +298,25 @@ class ModelManagementViewModel(
         }
     }
 
-    /** Delete an unidentified bundle's files (issue #8) - the user reclaiming space on a dead download. */
-    fun deleteUnresolved(bundleId: String) {
-        mutableState.update { it.copy(deletingUnresolvedIds = it.deletingUnresolvedIds + bundleId, error = null) }
+    fun deleteUnresolved(bundleId: String) = deleteUnresolved(setOf(bundleId))
+
+    fun deleteUnresolved(bundleIds: Set<String>) {
+        val state = mutableState.value
+        val ids = state.unresolved.map { it.bundleId }.toSet().intersect(bundleIds) - state.deletingUnresolvedIds
+        if (ids.isEmpty()) return
+        mutableState.update { it.copy(deletingUnresolvedIds = it.deletingUnresolvedIds + ids, error = null) }
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { modelManager.removeUnresolved(bundleId) } }
-                .onSuccess { mutableState.update { it.copy(deletingUnresolvedIds = it.deletingUnresolvedIds - bundleId) } }
-                .onFailure { e ->
-                    val error = FailureExplainer.explain(e, FailureContext.MANAGING_MODEL)
-                    mutableState.update {
-                        it.copy(deletingUnresolvedIds = it.deletingUnresolvedIds - bundleId, error = error)
-                    }
-                }
+            val failed = withContext(Dispatchers.IO) {
+                ids.filterNot { id -> runCatching { modelManager.removeUnresolved(id) }.getOrDefault(false) }
+            }
             refresh()
+            mutableState.update {
+                it.copy(
+                    deletingUnresolvedIds = it.deletingUnresolvedIds - ids,
+                    error = failed.takeIf { failures -> failures.isNotEmpty() }
+                        ?.joinToString(prefix = "Could not delete: "),
+                )
+            }
         }
     }
 
@@ -355,27 +361,24 @@ class ModelManagementViewModel(
      * generic "now storing models in…" confirmation so the user actually sees it.
      */
     fun chooseFolder(treeUri: Uri) {
-        when (val resolution = StorageLocation.resolve(treeUri)) {
-            is StorageLocation.Resolution.Usable -> {
-                val warning = modelManager.changeStorageLocation(resolution.path)
-                val message = warning ?: "Now storing models in ${resolution.path}"
-                mutableState.update { it.copy(storageMessage = message) }
-            }
-            is StorageLocation.Resolution.Unusable -> {
-                mutableState.update { it.copy(storageMessage = "Can't use that folder: ${resolution.reason}") }
+        viewModelScope.launch {
+            when (val resolution = withContext(Dispatchers.IO) { StorageLocation.resolve(treeUri) }) {
+                is StorageLocation.Resolution.Usable -> changeStorage(resolution.path)
+                is StorageLocation.Resolution.Unusable -> {
+                    mutableState.update { it.copy(storageMessage = "Can't use that folder: ${resolution.reason}") }
+                }
             }
         }
-        refresh()
     }
 
-    /**
-     * Revert to app-private storage (issue #4/#5). Like [chooseFolder], this now MIGRATES any
-     * models that were sitting under the custom folder back into app-private storage rather than
-     * abandoning them there.
-     */
     fun resetStorageLocation() {
-        val warning = modelManager.changeStorageLocation(null)
-        mutableState.update { it.copy(storageMessage = warning ?: "Back to app-private storage") }
+        viewModelScope.launch { changeStorage(null) }
+    }
+
+    private suspend fun changeStorage(path: String?) {
+        val warning = withContext(Dispatchers.IO) { modelManager.changeStorageLocation(path) }
+        val message = warning ?: path?.let { "Now storing models in $it" } ?: "Back to app-private storage"
+        mutableState.update { it.copy(storageMessage = message) }
         refresh()
     }
 

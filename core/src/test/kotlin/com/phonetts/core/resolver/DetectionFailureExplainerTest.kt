@@ -42,7 +42,7 @@ class DetectionFailureExplainerTest {
         assertTrue(report.missingCompanionFiles.containsAll(listOf("phoneme map", "voice/speaker table")))
         assertFalse(report.isBareWeightsFile)
         assertTrue(report.summary.contains("phoneme map"))
-        assertTrue(report.summary.contains("pick an engine", ignoreCase = true))
+        assertTrue(report.summary.contains("configuration", ignoreCase = true))
         assertFalse(report.summary.contains("spec"))
         assertFalse(report.summary.contains("inspect()"))
     }

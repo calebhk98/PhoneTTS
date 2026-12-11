@@ -1,7 +1,6 @@
 package com.phonetts.core.speech
 
 import com.phonetts.core.audio.buffer.GeneratedAudio
-import com.phonetts.core.audio.buffer.collectInto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,8 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
  *    it is done ([complete]), and whether it failed ([failure]).
  *
  * Fail-closed: a mid-document failure is captured in [failure] rather than thrown out of [run]
- * uncaught, and [GeneratedAudio.markComplete] still runs (via
- * [com.phonetts.core.audio.buffer.collectInto]) so every sentence generated before the failure
+ * uncaught. [GeneratedAudio.markComplete] runs after the terminal outcome is available, so every
+ * sentence generated before the failure
  * stays exactly as playable as if generation had finished normally - nothing already produced is
  * discarded, and a consumer parked at the live edge is released instead of hanging forever.
  * Cancelling the coroutine calling [run] (a deliberate stop of the whole session) is NOT swallowed
@@ -61,11 +60,13 @@ class SentenceProducer(
     @Suppress("TooGenericExceptionCaught")
     suspend fun run(flow: Flow<FloatArray>) {
         try {
-            flow.collectInto(audio)
+            flow.collect(audio::append)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (failure: Throwable) {
             failureState.value = failure
+        } finally {
+            audio.markComplete()
         }
     }
 }
