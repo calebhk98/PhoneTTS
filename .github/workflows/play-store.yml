@@ -20,6 +20,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check Play release version ordering
+        if: github.event_name == 'push'
+        env:
+          PREVIOUS_HEAD: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$PREVIOUS_HEAD" =~ ^0+$ ]]; then exit 0; fi
+          test "$(git rev-parse HEAD)" != "$PREVIOUS_HEAD"
+          git rev-list --first-parent HEAD | grep -Fx "$PREVIOUS_HEAD" >/dev/null
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -58,16 +67,28 @@ jobs:
         env:
           SIGNED_RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/play-store' }}
         run: |
+          set -euo pipefail
           scripts/fetch-bundletool.sh "$RUNNER_TEMP/bundletool.jar"
           build_tools=$(python3 -c 'import tomllib; print(tomllib.load(open("gradle/libs.versions.toml", "rb"))["versions"]["android-build-tools"])')
           args=()
           if [[ "$SIGNED_RELEASE" == true ]]; then args+=(--signed); fi
           python3 scripts/validate-android-release.py app/build/outputs/bundle/playRelease/app-play-release.aab \
             --bundletool "$RUNNER_TEMP/bundletool.jar" \
-            --zipalign "$ANDROID_HOME/build-tools/$build_tools/zipalign" "${args[@]}"
+            --zipalign "$ANDROID_HOME/build-tools/$build_tools/zipalign" "${args[@]}" | tee play-bundle-validation.txt
+      - name: Archive release inputs
+        run: |
+          scripts/archive-release-source.sh phonetts-source.tar.gz
+          ./gradlew :app:dependencies --configuration playReleaseRuntimeClasspath --no-daemon > play-runtime-dependencies.txt
+      - name: Prepare Play Console release notes
+        run: python3 scripts/play-release-notes.py app/build/generated/releaseNotes/whats-new.md > play-release-notes.txt
       - name: Upload Play bundle
         uses: actions/upload-artifact@v4
         with:
           name: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/play-store' && 'phonetts-play-signed' || 'phonetts-play-candidate' }}
-          path: app/build/outputs/bundle/playRelease/app-play-release.aab
+          path: |
+            app/build/outputs/bundle/playRelease/app-play-release.aab
+            play-release-notes.txt
+            play-bundle-validation.txt
+            play-runtime-dependencies.txt
+            phonetts-source.tar.gz
           if-no-files-found: error

@@ -36,9 +36,11 @@ data class HfUpdateStatus(
  * [HttpClient] and fixture JSON with no network involved.
  */
 class HfRevisionCheck(
-    private val http: HttpClient,
-    private val json: Json = HfCatalog.defaultJson,
+    http: HttpClient,
+    json: Json = HfCatalog.defaultJson,
 ) {
+    private val catalog = HfCatalog(http, json)
+
     /** Fetches the repo's current commit sha and compares it with [installedRevision]. */
     fun check(
         modelId: String,
@@ -49,8 +51,5 @@ class HfRevisionCheck(
     }
 
     /** Fetches and parses the repo's current model info, without comparing anything. */
-    fun fetchModelInfo(modelId: String): HfModelInfo {
-        val body = http.getText(HfEndpoints.modelInfoUrl(modelId), HfCatalog.USER_AGENT)
-        return json.decodeFromString(HfModelInfo.serializer(), body)
-    }
+    fun fetchModelInfo(modelId: String): HfModelInfo = catalog.modelInfo(modelId)
 }

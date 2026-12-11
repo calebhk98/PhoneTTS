@@ -102,22 +102,22 @@ including installing just the SDK command-line tools, are in [`docs/BUILDING.md`
 
 ## Installing on your phone
 
-PhoneTTS is not on the Play Store (it's a personal/offline app) - you build a debug APK and
-sideload it. **Full step-by-step instructions (building, installing over `adb`, the optional
+PhoneTTS is distributed through GitHub Releases. You can also build and sideload a GitHub APK.
+See the [Google Play preparation documents](docs/play/readiness-report.md) for the Play distribution. **Full step-by-step instructions (building, installing over `adb`, the optional
 native espeak-ng phonemizer, getting models onto the device, and the permissions the app
 requests) are in [`docs/BUILDING.md`](docs/BUILDING.md#getting-the-app-onto-a-phone-step-by-step).**
 
 Short version:
 
 ```bash
-ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleGithubDebug   # -> app-debug.apk
+ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleGithubDebug   # -> app-github-debug.apk
 adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
 ```
 
 Then open PhoneTTS and download a voice model from inside the app (models are never bundled in
 the APK - you pick and download them on first use, and they're stored privately on the device).
 You can also sideload a model folder, or import a document (.txt/.md/.html/.docx/.pdf) to read
-aloud. Everything after the download runs **fully offline** - no network is used during speech.
+aloud. PhoneTTS model synthesis runs offline after installation. Model browsing and downloads contact Hugging Face. Installed Android system voices use their provider's behavior.
 
 **Which models to download - and the gotchas** (which Hugging Face repos work, the exact files
 each engine needs, sizes, and troubleshooting) are in **[`docs/MODELS.md`](docs/MODELS.md)**.

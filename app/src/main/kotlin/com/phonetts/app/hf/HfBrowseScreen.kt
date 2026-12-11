@@ -52,7 +52,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -67,7 +66,6 @@ import com.phonetts.core.download.hf.DiagnosticsEntry
 import com.phonetts.core.download.hf.DownloadDiagnosticsLog
 import com.phonetts.core.download.hf.DiagnosticsKind
 import com.phonetts.core.download.hf.HfDownloadProgress
-import com.phonetts.core.download.hf.HfEndpoints
 import com.phonetts.core.download.hf.HfEngineClassifier
 import com.phonetts.core.download.hf.HfFileFormat
 import com.phonetts.core.download.hf.HfInstalledFilter
@@ -132,7 +130,10 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
     val log by viewModel.errors.collectAsState()
     val errors = remember(log) { log.filter { it.source == HfBrowseViewModel.DURABLE_ERROR_SOURCE } }
     val diagnostics = remember(log) { DownloadDiagnosticsLog.fromErrors(log) }
-    val uriHandler = LocalUriHandler.current
+    var licenseTarget by remember { mutableStateOf<ModelLicenseTarget?>(null) }
+    licenseTarget?.let {
+        ModelLicenseDialog(it, load = viewModel::modelLicense, onClose = { licenseTarget = null })
+    }
     var showErrorLog by remember { mutableStateOf(false) }
     var showDiagnosticsLog by remember { mutableStateOf(false) }
 
@@ -294,7 +295,7 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
                         RowActions(
                             onDownload = { viewModel.downloadBuiltIn(model) },
                             onCancel = { viewModel.cancelDownload(model.id) },
-                            onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(model.repoId)) },
+                            onLicense = { licenseTarget = ModelLicenseTarget(model.displayName, model.repoId) },
                         ),
                     failed = model.id in state.failedDownloadIds,
                 )
@@ -348,7 +349,7 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
                             RowActions(
                                 onDownload = { viewModel.downloadBuiltIn(voice) },
                                 onCancel = { viewModel.cancelDownload(voice.id) },
-                                onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(voice.repoId)) },
+                                onLicense = { licenseTarget = ModelLicenseTarget(voice.displayName, voice.repoId) },
                             ),
                         failed = voice.id in state.failedDownloadIds,
                     )
@@ -406,7 +407,7 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
                     RowActions(
                         onDownload = { viewModel.download(model) },
                         onCancel = { viewModel.cancelDownload(model.id) },
-                        onOpenPage = { uriHandler.openUri(HfEndpoints.modelPageUrl(model.id)) },
+                        onLicense = { licenseTarget = ModelLicenseTarget(model.id.substringAfterLast('/'), model.id, model.tags) },
                     ),
             )
         }
@@ -1072,7 +1073,7 @@ private fun DownloadReviewDialog(
 private data class RowActions(
     val onDownload: () -> Unit,
     val onCancel: () -> Unit,
-    val onOpenPage: () -> Unit,
+    val onLicense: () -> Unit,
 )
 
 private data class SizeState(
@@ -1105,7 +1106,7 @@ private fun RecommendedRow(
         }
         if (details) {
             SupportingText(model.repoId)
-            OpenPageLink(actions.onOpenPage)
+            TextButton(onClick = actions.onLicense) { Text("Source and license") }
         }
         DownloadProgress(progress, queued)
     }
@@ -1165,7 +1166,7 @@ private fun ModelRow(
                     if (tags.isNotEmpty()) SupportingText(tags.joinToString(" · "))
                 }
             }
-            OpenPageLink(actions.onOpenPage)
+            TextButton(onClick = actions.onLicense) { Text("Source and license") }
         }
         DownloadProgress(progress, queued)
     }
@@ -1198,11 +1199,6 @@ private fun formatPopularity(count: Int): String =
         count >= 1_000 -> "%.1fK".format(count / 1_000.0)
         else -> count.toString()
     }
-
-@Composable
-private fun OpenPageLink(onOpenPage: () -> Unit) {
-    TextButton(onClick = onOpenPage) { Text("View on Hugging Face ↗") }
-}
 
 /** A model card's Delete/Download row is followed by a progress bar when a download is in flight.
  * Shows bytes/ETA once a total size and a measured throughput are both known (issue #7) - never a

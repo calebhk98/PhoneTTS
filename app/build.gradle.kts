@@ -76,7 +76,10 @@ if (signPlay) {
         playAppId.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) {
         "Set PLAY_APPLICATION_ID to the approved Play package ID, distinct from com.phonetts."
     }
-    require(mainMerges > 0 && playVersionCode <= 2_100_000_000) { "Play releases need full Git history and a valid version code." }
+    require(commitOutput("rev-parse", "--is-shallow-repository") == "false" && mainMerges > 0 &&
+        playVersionCode <= 2_100_000_000) {
+        "Play releases need full Git history and a valid version code."
+    }
     val uploadStore = rootProject.file(checkNotNull(playSigning[0]))
     require(uploadStore.isFile) { "The Play upload keystore does not exist." }
     val upload = KeyStore.getInstance(uploadStore, checkNotNull(playSigning[1]).toCharArray())
@@ -87,6 +90,71 @@ if (signPlay) {
         "The committed GitHub certificate cannot sign a Play upload."
     }
 }
+
+// User-facing entries come from CHANGELOG.md. Use first-parent PR titles when the Unreleased
+// section has no entries. The same generated assets are bundled and used by release CI.
+val changelog = rootProject.layout.projectDirectory.file("CHANGELOG.md")
+val releaseAssets = layout.buildDirectory.dir("generated/releaseNotes")
+
+fun commitOutput(vararg args: String): String = runCatching {
+    val command = ProcessBuilder(listOf("git") + args).directory(rootDir)
+        .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    val content = command.inputStream.bufferedReader().use { it.readText() }.trim()
+    if (command.waitFor() == 0) content else ""
+}.getOrDefault("")
+
+fun noteGroup(title: String): String? = when {
+    title.matches(Regex("(?i)^(feat|add|introduce|support|improve)\\b.*")) -> "Features"
+    title.matches(Regex("(?i)^(fix|correct|resolve|prevent)\\b.*")) -> "Fixes"
+    title.matches(Regex("(?i)^(perf|optimize|speed up|reduce)\\b.*")) -> "Performance"
+    title.matches(Regex("(?i)^(compat|update|upgrade|migrate)\\b.*")) -> "Compatibility"
+    else -> null
+}
+
+fun previousReleaseTag(): String =
+    commitOutput("describe", "--tags", "--first-parent", "--match", "v[0-9]*", "--abbrev=0", "HEAD^")
+
+fun unreleasedChanges(changelog: String): String =
+    changelog.substringAfter("## Unreleased", "").substringBefore("\n## ").trim()
+
+fun mergedPullRequestNotes(previous: String): String {
+    if (previous.isEmpty()) return ""
+    val commits = commitOutput("log", "--first-parent", "--format=%s%n%b%x00", "$previous..HEAD")
+    val entries = commits.split('\u0000').mapNotNull { commit ->
+        val lines = commit.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        val subject = lines.firstOrNull() ?: return@mapNotNull null
+        when {
+            subject.startsWith("Merge pull request #") -> lines.getOrNull(1)
+            Regex(".* \\(#\\d+\\)$").matches(subject) -> subject.substringBeforeLast(" (#")
+            else -> null
+        }?.takeUnless { it.contains(Regex("(?i)^(test|ci|chore|build|docs|refactor)\\b")) }
+    }.distinct()
+    return entries.mapNotNull { title -> noteGroup(title)?.let { it to title } }
+        .groupBy({ it.first }, { it.second })
+        .entries.joinToString("\n\n") { (group, titles) ->
+            "### $group\n\n" + titles.joinToString("\n") { "- $it" }
+        }
+}
+
+val generateReleaseNotes = tasks.register("generateReleaseNotes") {
+    inputs.file(changelog)
+    inputs.property("head", providers.provider { commitOutput("rev-parse", "HEAD") })
+    inputs.property("previousTag", providers.provider { previousReleaseTag() })
+    outputs.dir(releaseAssets)
+    doLast {
+        val text = changelog.asFile.readText()
+        val previous = previousReleaseTag()
+        val unreleased = unreleasedChanges(text)
+        val previousUnreleased = unreleasedChanges(commitOutput("show", "$previous:CHANGELOG.md"))
+        val latest = unreleased.takeIf { entry ->
+            entry != previousUnreleased && entry.lineSequence().any { it.startsWith("- ") }
+        } ?: mergedPullRequestNotes(previous).ifBlank { "See the release history for earlier changes." }
+        val output = releaseAssets.get().asFile.apply { mkdirs() }
+        output.resolve("whats-new.md").writeText("$latest\n")
+        output.resolve("changelog.md").writeText(text)
+    }
+}
+
 
 android {
     namespace = "com.phonetts.app"
@@ -146,6 +214,9 @@ android {
 
     ndkVersion = libs.versions.android.ndk.get()
 
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/licenseNotices"))
+    sourceSets.getByName("main").assets.srcDir(releaseAssets)
+
     buildFeatures {
         compose = true
         buildConfig = true // exposes BuildConfig.VERSION_NAME to the in-app update check
@@ -189,8 +260,9 @@ android {
 
     packaging {
         resources {
-            // Pre-empt duplicate-file collisions between ONNX Runtime, PDFBox and Compose AARs.
-            excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/*.kotlin_module", "/META-INF/DEPENDENCIES")
+            // Preserve legal notices from all contributing AARs, including MediaPipe's notices.
+            merges += setOf("/META-INF/NOTICE*", "/META-INF/LICENSE*", "/META-INF/AL2.0", "/META-INF/LGPL2.1")
+            excludes += setOf("/META-INF/*.kotlin_module", "/META-INF/DEPENDENCIES")
         }
     }
 
@@ -248,6 +320,30 @@ android {
         }
     }
 }
+
+val licenseNotices = tasks.register<Sync>("collectLicenseNotices") {
+    from(rootProject.file("LICENSE")) {
+        rename { "PhoneTTS.txt" }
+    }
+    if (buildEspeak) {
+        from("src/main/cpp/espeak-ng") {
+            include("COPYING*")
+            rename { "espeak-ng-$it.txt" }
+        }
+        from("src/main/cpp/espeak-ng/build-native/_deps/sonic-git-src/LICENSE") {
+            rename { "sonic-LICENSE.txt" }
+        }
+    }
+    if (buildVoXtream3) from(rootProject.file("engines/voxtream3/LICENSE-VOXTREAM"))
+    if (buildNative) {
+        from(androidComponents.sdkComponents.ndkDirectory.map { it.file("NOTICE") }) {
+            rename { "Android-NDK-NOTICE.txt" }
+        }
+    }
+    into(layout.buildDirectory.dir("generated/licenseNotices/licenses"))
+}
+
+tasks.named("preBuild").configure { dependsOn(generateReleaseNotes, licenseNotices) }
 
 androidComponents {
     onVariants(selector().withFlavor("distribution" to "github").withBuildType("debug")) { variant ->

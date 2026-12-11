@@ -31,6 +31,15 @@ PLAY_PERMISSIONS = {
     "{package}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }
 
+EXPORTED_COMPONENTS = {
+    "com.phonetts.app.MainActivity",
+    "com.phonetts.app.automation.TtsAutomationActivity",
+    "androidx.media.session.MediaButtonReceiver",
+    "com.phonetts.app.playback.PlaybackWidgetProvider",
+    "com.phonetts.app.playback.ResumeTileService",
+    "androidx.profileinstaller.ProfileInstallReceiver",
+}
+
 
 def output(*args):
     return subprocess.check_output(args, text=True).strip()
@@ -53,6 +62,15 @@ def check_play_manifest(manifest_xml):
     app = manifest.find("application")
     if app is None or app.get(f"{ANDROID}debuggable") == "true":
         raise ValueError("Expected a release application")
+    exported = {
+        component.get(f"{ANDROID}name")
+        for component in app
+        if component.get(f"{ANDROID}exported") == "true"
+    }
+    if exported - EXPORTED_COMPONENTS:
+        raise ValueError(f"Unexpected Play exported components: {sorted(exported - EXPORTED_COMPONENTS)}")
+    if any(node.get(f"{ANDROID}name", "").startswith("backend:") for node in app.findall(".//meta-data")):
+        raise ValueError("Play manifest registers a remote telemetry backend")
     for provider in app.findall("provider"):
         if provider.get(f"{ANDROID}authorities") == f"{package}.fileprovider":
             raise ValueError("Play manifest contains the APK updater FileProvider")
@@ -64,6 +82,7 @@ def check_play_manifest(manifest_xml):
     else:
         raise ValueError("PlaybackService is missing")
     print(f"Manifest {package}: {', '.join(sorted(permissions))}")
+    return int(sdk.get(f"{ANDROID}minSdkVersion", "1"))
 
 
 def check_no_updater(archive):
@@ -116,7 +135,8 @@ def check_native_bundle(archive, work):
         check_elf(archive, library, work)
 
 
-def check_split_apks(apks, zipalign, work):
+def check_split_apks(apks, zipalign, min_sdk, work):
+    apksigner = str(Path(zipalign).with_name("apksigner"))
     with ZipFile(apks) as archive:
         entries = [name for name in archive.namelist() if name.endswith(".apk")]
         if not entries:
@@ -126,6 +146,7 @@ def check_split_apks(apks, zipalign, work):
             path = work / "split.apk"
             path.write_bytes(archive.read(name))
             subprocess.run([zipalign, "-c", "-P", "16", "4", str(path)], check=True)
+            subprocess.run([apksigner, "verify", "--min-sdk-version", str(min_sdk), str(path)], check=True)
             with ZipFile(path) as apk:
                 check_no_updater(apk)
 
@@ -134,7 +155,7 @@ def verify(args, work):
     bundletool = ("java", "-jar", args.bundletool)
     bundle = f"--bundle={args.bundle}"
     print(output(*bundletool, "validate", bundle))
-    check_play_manifest(output(*bundletool, "dump", "manifest", bundle))
+    min_sdk = check_play_manifest(output(*bundletool, "dump", "manifest", bundle))
     config = output(*bundletool, "dump", "config", bundle)
     if "PAGE_ALIGNMENT_16K" not in config:
         raise ValueError("Bundle does not request 16 KB APK packaging alignment")
@@ -146,8 +167,21 @@ def verify(args, work):
         check_no_updater(archive)
         check_native_bundle(archive, work)
     apks = work / "generated.apks"
-    print(output(*bundletool, "build-apks", bundle, f"--output={apks}"))
-    check_split_apks(apks, args.zipalign, work)
+    # Local split verification uses an ephemeral key. Google Play signs delivered APKs separately.
+    split_key = work / "apk-check.p12"
+    subprocess.run(
+        [
+            "keytool", "-genkeypair", "-storetype", "PKCS12", "-keystore", str(split_key),
+            "-storepass", "apk-check-only", "-alias", "apk-check", "-keyalg", "RSA",
+            "-keysize", "2048", "-validity", "2", "-dname", "CN=PhoneTTS split verification",
+        ],
+        check=True,
+    )
+    print(output(
+        *bundletool, "build-apks", bundle, f"--output={apks}", f"--ks={split_key}",
+        "--ks-pass=pass:apk-check-only", "--ks-key-alias=apk-check",
+    ))
+    check_split_apks(apks, args.zipalign, min_sdk, work)
 
 
 def main():
