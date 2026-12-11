@@ -1,6 +1,8 @@
 package com.phonetts.core.registry
 
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.model.ModelProblem
+import com.phonetts.core.model.ModelSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,7 +15,12 @@ import kotlinx.coroutines.flow.asStateFlow
  * detection declined it. Lets a "manage models" UI list it honestly (issue #8 - "downloaded, no
  * engine available") instead of it silently vanishing as if nothing were ever downloaded.
  */
-data class UnresolvedModel(val bundleId: String, val reason: String)
+data class UnresolvedModel(
+    val bundleId: String,
+    val reason: String,
+    val problem: ModelProblem = ModelProblem.UNRESOLVED,
+    val source: ModelSource? = null,
+)
 
 /**
  * The set of models the user can pick - the single source of truth the model dropdown reads
@@ -73,10 +80,12 @@ class ModelCatalog {
     fun markUnresolved(
         bundleId: String,
         reason: String,
+        problem: ModelProblem = ModelProblem.UNRESOLVED,
+        source: ModelSource? = null,
     ) {
         // Already identified (e.g. this call is a stale retry) - an honest identified entry wins.
         if (models.containsKey(bundleId)) return
-        unresolved[bundleId] = UnresolvedModel(bundleId, reason)
+        unresolved[bundleId] = UnresolvedModel(bundleId, reason, problem, source)
         bumpRevision()
     }
 
@@ -86,6 +95,9 @@ class ModelCatalog {
         unresolved.remove(bundleId)
         bumpRevision()
     }
+
+    @Synchronized
+    fun findUnresolved(bundleId: String): UnresolvedModel? = unresolved[bundleId]
 
     /** Every bundle currently on disk that no engine has claimed, in insertion order. */
     @Synchronized

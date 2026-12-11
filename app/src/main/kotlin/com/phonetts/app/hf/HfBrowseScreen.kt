@@ -1177,6 +1177,7 @@ private fun ModelStatus(localStatus: LocalModelStatus, failed: Boolean, progress
     val text = when (localStatus) {
         LocalModelStatus.ENGINE_CONFIGURED -> "Installed · Engine configured"
         LocalModelStatus.ENGINE_REQUIRED -> "Downloaded · Engine configuration required"
+        LocalModelStatus.INCOMPLETE -> "Download incomplete"
         LocalModelStatus.NOT_DOWNLOADED -> if (failed) "Download failed" else null
     }
     text?.let { SupportingText(it) }
@@ -1351,7 +1352,7 @@ private fun DownloadControl(
 ) {
     if (isDownloading) {
         TextButton(onClick = actions.onCancel) { Text("Cancel download") }
-    } else if (localStatus == LocalModelStatus.NOT_DOWNLOADED) {
+    } else if (localStatus in setOf(LocalModelStatus.NOT_DOWNLOADED, LocalModelStatus.INCOMPLETE)) {
         if (label == "Download files only…") {
             TextButton(onClick = actions.onDownload, enabled = enabled) { Text(label) }
         } else {

@@ -1,6 +1,7 @@
 package com.phonetts.core.sideload
 
 import com.phonetts.core.model.ModelBundle
+import com.phonetts.core.model.ModelSource
 import java.io.File
 
 /**
@@ -17,14 +18,28 @@ class DirectoryBundleReader(
         val root = File(location)
         require(root.isDirectory) { "sideload location is not a directory: $location" }
 
-        val files = root.walkTopDown().filter { it.isFile }.toList()
+        val sourceFile = root.resolve(ModelSource.FILE_NAME)
+        val source = sourceFile.takeIf { it.length() in 1..maxSideFileBytes }?.readText()?.let(ModelSource::decode)
+        val allFiles = root.walkTopDown().filter { it.isFile }.toList()
+        val staged =
+            allFiles.any {
+                it.name.endsWith(DOWNLOAD_SUFFIX) && it.name != ModelSource.FILE_NAME + DOWNLOAD_SUFFIX
+            }
+        val files = allFiles.filter { it != sourceFile && !it.name.endsWith(DOWNLOAD_SUFFIX) }
         val names = files.map { it.relativeName(root) }.toSet()
         val sideFiles =
             files
                 .filter { isSideFile(it) }
                 .associate { it.relativeName(root) to it.readText() }
 
-        return ModelBundle(id = root.name, fileNames = names, sideFiles = sideFiles, rootPath = root.absolutePath)
+        return ModelBundle(
+            id = root.name,
+            fileNames = names,
+            sideFiles = sideFiles,
+            rootPath = root.absolutePath,
+            source = source,
+            hasPendingDownload = staged || (source != null && files.isEmpty()),
+        )
     }
 
     // A file is a side file if it is non-empty, within the size cap, and not a known weight
@@ -38,6 +53,7 @@ class DirectoryBundleReader(
     private fun File.relativeName(root: File): String = relativeTo(root).path.replace(File.separatorChar, '/')
 
     companion object {
+        const val DOWNLOAD_SUFFIX = ".phonetts-download"
         const val DEFAULT_MAX_SIDE_FILE_BYTES = 1_000_000L
         private val WEIGHT_EXTENSIONS = setOf("onnx", "bin", "npz", "pt", "pth", "safetensors", "litertlm")
     }

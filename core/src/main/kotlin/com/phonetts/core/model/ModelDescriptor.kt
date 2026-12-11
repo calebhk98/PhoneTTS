@@ -72,6 +72,7 @@ data class ModelDescriptor(
      * cannot interpolate. Default false: a model is not blendable unless it says so.
      */
     val supportsVoiceBlend: Boolean = false,
+    val source: ModelSource? = null,
 ) {
     /** The speed knob if this model has one, else null (e.g. CosyVoice3 exposes no speed parameter). */
     val speedParameter: ModelParameter?

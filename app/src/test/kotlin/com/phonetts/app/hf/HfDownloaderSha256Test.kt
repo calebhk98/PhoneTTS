@@ -164,6 +164,44 @@ class HfDownloaderSha256Test {
     }
 
     @Test
+    fun `a staged pinned file survives interruption but is withheld from resolution until verified`() = runBlocking {
+        val dir = tmp.newFolder("staged")
+        val folder = File(dir, "models/staged-model").apply { mkdirs() }
+        val staged = File(folder, "model.bin" + DirectoryBundleReader.DOWNLOAD_SUFFIX)
+        staged.writeBytes(fileBytes.copyOf(20))
+        val bundle = DirectoryBundleReader().read(folder.absolutePath)
+        assertTrue(bundle.hasPendingDownload)
+        assertTrue(bundle.fileNames.isEmpty())
+
+        val downloader = HfDownloader(dir, claimingImporter(), freeBytes = { 1_000_000_000L })
+        val descriptor = downloader.downloadAndImport(
+            "staged-model", listOf(HfDownloadItem(url(), "model.bin", fileBytes.size.toLong(), realHash)),
+        )
+
+        assertEquals("staged-model", descriptor.modelId)
+        assertEquals(20, server.resumeOffset)
+        assertFalse(staged.exists())
+        assertTrue(File(folder, "model.bin").readBytes().contentEquals(fileBytes))
+    }
+
+    @Test
+    fun `consecutive valid partial responses resume and verify the complete file`() = runBlocking {
+        val dir = tmp.newFolder("segmented")
+        val folder = File(dir, "models/segmented-model").apply { mkdirs() }
+        val staged = File(folder, "model.bin" + DirectoryBundleReader.DOWNLOAD_SUFFIX)
+        staged.writeBytes(fileBytes.copyOf(20))
+        server.maxResponseBytes = 9
+        val downloader = HfDownloader(dir, claimingImporter(), freeBytes = { 1_000_000_000L })
+        val descriptor = downloader.downloadAndImport(
+            "segmented-model", listOf(HfDownloadItem(url(), "model.bin", fileBytes.size.toLong(), realHash)),
+        )
+
+        assertEquals("segmented-model", descriptor.modelId)
+        assertTrue(server.resumeOffset > 20)
+        assertTrue(File(folder, "model.bin").readBytes().contentEquals(fileBytes))
+    }
+
+    @Test
     fun `a null expected hash is tolerated - the download proceeds without pretending to verify`() =
         runBlocking {
             val items = listOf(HfDownloadItem(url = url(), relativePath = "model.bin", sizeBytes = null, expectedSha256 = null))
@@ -183,6 +221,7 @@ class HfDownloaderSha256Test {
  * module's unit-test compile classpath).
  */
 private class TinyHttpServer(private val bodyBytes: ByteArray) : AutoCloseable {
+    var maxResponseBytes = Int.MAX_VALUE
     @Volatile var resumeOffset = 0
         private set
     private val serverSocket = ServerSocket(0)
@@ -210,10 +249,11 @@ private class TinyHttpServer(private val bodyBytes: ByteArray) : AutoCloseable {
                 resumeOffset = line.substringAfter('=').substringBefore('-').toInt()
             }
         }
-        val body = bodyBytes.copyOfRange(resumeOffset, bodyBytes.size)
+        val end = (resumeOffset.toLong() + maxResponseBytes).coerceAtMost(bodyBytes.size.toLong()).toInt()
+        val body = bodyBytes.copyOfRange(resumeOffset, end)
         val status = if (resumeOffset > 0) "206 Partial Content" else "200 OK"
         val range = if (resumeOffset > 0) {
-            "Content-Range: bytes $resumeOffset-${bodyBytes.lastIndex}/${bodyBytes.size}\r\n"
+            "Content-Range: bytes $resumeOffset-${end - 1}/${bodyBytes.size}\r\n"
         } else {
             ""
         }

@@ -2,6 +2,10 @@ package com.phonetts.app.speech
 
 import com.phonetts.app.audio.AudioTrackSink
 import com.phonetts.core.audio.AudioSink
+import com.phonetts.app.diagnostics.traceSpeech
+import com.phonetts.core.speech.PlaybackLane
+import com.phonetts.core.speech.PlaybackPhase
+import java.util.concurrent.atomic.AtomicLong
 import com.phonetts.core.speech.SpeechSession
 
 /**
@@ -31,6 +35,8 @@ class SpeechPlayer(
     // Whichever SpeechSession is currently attached to [hardwareSink] - the ONE thing that may be
     // audible right now. Null before anything has ever played, or once [stop] tears it down.
     private var current: SpeechSession? = null
+    private val lane = PlaybackLane()
+    private val sequence = AtomicLong()
 
     /** The shared raw output. Wrap it (e.g. a playback-only `TransformingSink`, issue #43) per call
      * for a transform that should apply to just one screen's playback - the wrapper still ends up
@@ -47,18 +53,28 @@ class SpeechPlayer(
         session: SpeechSession,
         outputSink: AudioSink = sink,
         fromIndex: Int? = null,
+        subject: String = "speech",
+        onPlayback: (PlaybackPhase, Throwable?) -> Unit = { _, _ -> },
     ) {
         val previous = current
         if (previous != null && previous !== session) previous.stop()
         current = session
-        session.play(outputSink, fromIndex)
+        val id = sequence.incrementAndGet()
+        session.play(outputSink, fromIndex, lane, hardwareSink::stop) { phase, error ->
+            traceSpeech("playback ${phase.name} operation=$id subject=$subject")
+            onPlayback(phase, error)
+        }
     }
 
     /** Pause whichever session currently owns playback. A no-op if nothing is attached. */
-    fun pause(): Unit = run { current?.pause() }
+    fun pause(session: SpeechSession? = null) {
+        if (session == null || current === session) current?.pause()
+    }
 
     /** Resume whichever session currently owns playback. A no-op if nothing is attached. */
-    fun resume(): Unit = run { current?.resume() }
+    fun resume(session: SpeechSession? = null) {
+        if (session == null || current === session) current?.resume()
+    }
 
     /**
      * Immediate hardware stop (issue #45: a barge-in must take effect at once, not at the next
@@ -69,7 +85,6 @@ class SpeechPlayer(
     fun stop(session: SpeechSession? = null) {
         if (session != null && current !== session) return
         current?.stop()
-        hardwareSink.stop()
         current = null
     }
 
@@ -83,8 +98,10 @@ class SpeechPlayer(
     suspend fun playToCompletion(
         session: SpeechSession,
         outputSink: AudioSink = sink,
+        subject: String = "speech",
+        onPlayback: (PlaybackPhase, Throwable?) -> Unit = { _, _ -> },
     ) {
-        play(session, outputSink)
+        play(session, outputSink, subject = subject, onPlayback = onPlayback)
         session.awaitPlaybackCompletion()
     }
 

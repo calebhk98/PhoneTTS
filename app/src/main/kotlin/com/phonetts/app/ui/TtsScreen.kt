@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
@@ -48,7 +47,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,7 +61,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -73,7 +70,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -82,7 +78,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -131,14 +126,11 @@ private enum class ReaderPanel { VOICE, PLAYBACK, OUTPUT }
 fun TtsScreen(
     viewModel: TtsViewModel,
     onNavigate: (Screen) -> Unit,
-    appVersion: String? = null,
     sleepTimer: SleepTimerHandle = SleepTimerHandle.None,
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
     var showVoicePicker by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -164,74 +156,56 @@ fun TtsScreen(
             }
         }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = drawerState.isOpen,
-        drawerContent = {
-            NavDrawerContent(drawerState, appVersion) { destination ->
-                scope.launch { drawerState.close() }
-                if (destination != Screen.MAIN) onNavigate(destination)
-            }
-        },
-    ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wideAndShort = maxWidth >= 480.dp && maxHeight < 400.dp
-            val voiceRow: @Composable () -> Unit = {
-                ReaderVoiceRow(
-                    state,
-                    onBrowse = { onNavigate(Screen.BROWSE) },
-                    onChooseVoice = { showVoicePicker = true },
-                    onAdjust = { panel = ReaderPanel.VOICE },
-                )
-            }
-            val header: @Composable () -> Unit = {
-                ScreenHeader("PhoneTTS") {
-                    IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                        Icon(Icons.Filled.Menu, "Open navigation menu")
-                    }
-                }
-            }
-            Column(Modifier.fillMaxSize()) {
-                if (!keyboardVisible) {
-                    if (wideAndShort) {
-                        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                            Row(
-                                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(Modifier.weight(1f)) { header() }
-                                Box(Modifier.weight(1.5f)) { voiceRow() }
-                            }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wideAndShort = maxWidth >= 480.dp && maxHeight < 400.dp
+        val voiceRow: @Composable () -> Unit = {
+            ReaderVoiceRow(
+                state,
+                onBrowse = { onNavigate(Screen.BROWSE) },
+                onChooseVoice = { showVoicePicker = true },
+                onAdjust = { panel = ReaderPanel.VOICE },
+            )
+        }
+        val header: @Composable () -> Unit = { ScreenHeader("PhoneTTS") }
+        Column(Modifier.fillMaxSize()) {
+            if (!keyboardVisible) {
+                if (wideAndShort) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Row(
+                            Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.weight(1f)) { header() }
+                            Box(Modifier.weight(1.5f)) { voiceRow() }
                         }
-                    } else {
-                        header()
                     }
+                } else {
+                    header()
                 }
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    Column(Modifier.widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxSize()) {
-                        if (!keyboardVisible && !wideAndShort) voiceRow()
-                        ReaderDocument(
-                            state, viewModel, readerSentences, editing, { editing = it },
-                            onImport = { importLauncher.launch(IMPORT_MIME_TYPES) },
-                            onOutput = { panel = ReaderPanel.OUTPUT },
-                            onLibrary = { onNavigate(Screen.LIBRARY) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                if (!keyboardVisible) {
-                    BottomTransportBar(
-                        state, viewModel, readerSentences.size,
-                        onVoice = { panel = ReaderPanel.VOICE },
-                        onPlayback = { panel = ReaderPanel.PLAYBACK },
+            }
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                Column(Modifier.widthIn(max = PhoneTtsLayout.contentMaxWidth).fillMaxSize()) {
+                    if (!keyboardVisible && !wideAndShort) voiceRow()
+                    ReaderDocument(
+                        state, viewModel, readerSentences, editing, { editing = it },
+                        onImport = { importLauncher.launch(IMPORT_MIME_TYPES) },
                         onOutput = { panel = ReaderPanel.OUTPUT },
-                        inlineSeek = wideAndShort,
+                        onLibrary = { onNavigate(Screen.LIBRARY) },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
+            if (!keyboardVisible) {
+                BottomTransportBar(
+                    state, viewModel, readerSentences.size,
+                    onVoice = { panel = ReaderPanel.VOICE },
+                    onPlayback = { panel = ReaderPanel.PLAYBACK },
+                    onOutput = { panel = ReaderPanel.OUTPUT },
+                    inlineSeek = wideAndShort,
+                )
+            }
         }
     }
-
     // The keyboard hides the reader controls. Keep the picker outside those controls so
     // opening the IME for a search cannot remove the dialog from composition.
     if (showVoicePicker) {

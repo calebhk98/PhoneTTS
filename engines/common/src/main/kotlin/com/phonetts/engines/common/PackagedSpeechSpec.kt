@@ -38,6 +38,7 @@ data class PackagedSpeechSpec(
     val voices: List<Voice>,
     val variants: List<PackagedSpeechVariant>,
     val language: ModelParameter? = null,
+    val allowExplicitVoiceLocale: Boolean = false,
 ) {
     internal fun displayName(variant: PackagedSpeechVariant): String = "$name (${variant.name})"
 

@@ -7,6 +7,8 @@ import android.net.ConnectivityManager
 import androidx.test.core.app.ApplicationProvider
 import com.phonetts.app.PhoneTtsApplication
 import com.phonetts.app.playback.GenerationNotifier
+import com.phonetts.core.engine.SynthesisParams
+import com.phonetts.core.engine.VoiceEngine
 import com.phonetts.core.testing.FakeEngine
 import com.phonetts.core.testing.testDescriptor
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -47,6 +50,41 @@ class ReaderCrashRegressionTest {
 
     @Test
     fun readerSpillsAndCleansUpWithLongDocumentModeOn() = checkReaderSpill(true)
+
+    @Test
+    fun failureAfterPartialAudioRemainsVisibleAndDurable() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<PhoneTtsApplication>()
+        val graph = app.graph
+        val descriptor = testDescriptor("reader-partial", "reader-partial", sampleRate = 100)
+        val engine = object : VoiceEngine by FakeEngine(id = descriptor.engineId) {
+            override fun synthesize(text: String, voiceId: String, params: SynthesisParams) = flow {
+                emit(FloatArray(100) { 0.2f })
+                error("native stream returned no audio")
+            }
+        }
+        graph.engineRegistry.register(engine)
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = ReaderPlaybackController(graph, SpeechPlayer(), owner, GenerationNotifier(app))
+        try {
+            controller.generateOnly(
+                ReaderPlaybackController.Selection(descriptor, "v0", "First. Second.", emptyMap(), false),
+                "reader-partial-document", onEngineLoaded = {}, onModelLoaded = {},
+            )
+            withTimeout(10_000) {
+                controller.state.first { it.status?.contains("native stream returned no audio") == true }
+            }
+            assertTrue(graph.durableErrorLog.entries().any {
+                it.subject.orEmpty().contains("reader-partial") &&
+                    it.detail.orEmpty().contains("native stream returned no audio")
+            })
+            assertEquals(1, controller.state.value.sentencesReady)
+        } finally {
+            controller.abandon(null, null, 1f, null)
+            owner.cancel()
+            graph.engineManager.unloadCurrent()
+            graph.engineRegistry.unregister(engine.id)
+        }
+    }
 
     private fun checkReaderSpill(longDocumentMode: Boolean) =
         runBlocking {

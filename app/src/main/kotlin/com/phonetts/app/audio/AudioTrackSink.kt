@@ -136,7 +136,7 @@ class AudioTrackSink : AudioSink {
     @Synchronized
     private fun ensurePlaying(active: AudioTrack) {
         if (paused || track !== active) return
-        if (active.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { active.play() }
+        if (active.playState != AudioTrack.PLAYSTATE_PLAYING) active.play()
     }
 
     // AudioTrack.write(..., WRITE_BLOCKING) is documented to block until every requested sample is
@@ -274,12 +274,15 @@ class AudioTrackSink : AudioSink {
     override fun onEnd() {
         val active = track ?: return
         awaitPlaybackDrained(active)
-        // A barge-in (stop()/onFormat()) may have superseded this track while draining - it already
-        // tore the track down itself, so there is nothing left for this call to do.
-        if (track !== active) return
-        runCatching { active.stop() }
-        active.release()
-        track = null
+        synchronized(this) {
+            if (track !== active) return
+            track = null
+            try {
+                active.stop()
+            } finally {
+                active.release()
+            }
+        }
     }
 
     // Polls [active]'s hardware playback head until it has caught up with [framesWritten] (everything
@@ -297,7 +300,7 @@ class AudioTrackSink : AudioSink {
             val beforePause = System.nanoTime()
             if (!awaitResumed(active)) return
             deadlineNanos += System.nanoTime() - beforePause
-            if (System.nanoTime() >= deadlineNanos) return
+            check(System.nanoTime() < deadlineNanos) { "AudioTrack stopped advancing during playback" }
             Thread.sleep(DRAIN_POLL_MILLIS)
         }
     }

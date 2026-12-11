@@ -47,6 +47,9 @@ abstract class AbstractVoiceEngine(
      * The message [load] fails with when [isRuntimeAvailable] is false. Override to point at
      * something actionable (e.g. a native build flag); the default just names [engineLabel].
      */
+    final override fun runtimeUnavailableReason(): String? =
+        if (runCatching { isRuntimeAvailable() }.getOrDefault(false)) null else runtimeUnavailableMessage()
+
     protected open fun runtimeUnavailableMessage(): String = "$engineLabel's runtime is not available on this device"
 
     /** Pull weights into memory - the model-specific part of `load()` (see class KDoc). */

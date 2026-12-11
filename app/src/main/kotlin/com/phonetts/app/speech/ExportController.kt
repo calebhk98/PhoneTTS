@@ -62,9 +62,7 @@ class ExportController(
                 // output.use wraps the WHOLE body so the destination is finalized on every path,
                 // including a switchTo()/engine-load failure before any audio is even generated.
                 output.use {
-                    withContext(Dispatchers.IO) { graph.engineManager.switchTo(descriptor.engineId, descriptor) }
-                    val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-                    val tracked = engine.synthesize(text, voiceId, params).requireSpeechPcm().onEach { chunksDone++ }
+                    val tracked = graph.engineManager.synthesize(descriptor, voiceId, text, params).requireSpeechPcm().onEach { chunksDone++ }
                     withContext(Dispatchers.IO) { format.encode(tracked, descriptor.sampleRate, it, transforms) }
                 }
             }
@@ -91,10 +89,10 @@ class ExportController(
     ): Result<RtfResult> =
         runCatching {
             withContext(Dispatchers.IO) {
-                graph.engineManager.switchTo(descriptor.engineId, descriptor)
-                val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-                RtfEstimator.estimate(engine, voiceId, params, VOICE_SAMPLE_PHRASE, descriptor.sampleRate).also {
-                    check(it.isPlausibleSpeech) { "The voice generated only ${it.audioSecondsProduced} seconds of audio" }
+                graph.engineManager.withInference(descriptor, voiceId) { engine ->
+                    RtfEstimator.estimate(engine, voiceId, params, VOICE_SAMPLE_PHRASE, descriptor.sampleRate).also {
+                        check(it.isPlausibleSpeech) { "The voice generated only ${it.audioSecondsProduced} seconds of audio" }
+                    }
                 }
             }
         }
@@ -126,14 +124,12 @@ class ExportController(
         sink: FileSink,
     ): Boolean =
         runCatching {
-            withContext(Dispatchers.IO) { graph.engineManager.switchTo(descriptor.engineId, descriptor) }
-            val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
             val voiceId = descriptor.defaultVoiceId
             val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
             val output = sink.create(sampleBaseName(descriptor)) ?: error("could not create file")
             output.use {
                 withContext(Dispatchers.IO) {
-                    val audio = engine.synthesize(VOICE_SAMPLE_PHRASE, voiceId, params).requireSpeechPcm()
+                    val audio = graph.engineManager.synthesize(descriptor, voiceId, VOICE_SAMPLE_PHRASE, params).requireSpeechPcm()
                     format.encode(audio, descriptor.sampleRate, it)
                 }
             }

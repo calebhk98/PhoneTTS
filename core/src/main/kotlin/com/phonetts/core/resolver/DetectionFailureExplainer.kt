@@ -2,6 +2,10 @@ package com.phonetts.core.resolver
 
 import com.phonetts.core.engine.VoiceEngine
 import com.phonetts.core.model.ModelBundle
+import com.phonetts.core.model.ModelProblem
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** One companion-file category spec §6.2 names as what a self-describing bundle typically ships. */
 private data class CompanionFileCategory(
@@ -48,10 +52,6 @@ private enum class WeightFormatIssue(
         "It's an NVIDIA NeMo (.nemo) package, which none of this app's runtimes can load. It would need " +
             "offline conversion to ONNX before it could run here.",
     ),
-    TFLITE(
-        "It's a TensorFlow Lite (.tflite) model, which this app does not load today. It would need " +
-            "conversion to a supported format before it could run here.",
-    ),
     BARE_GGUF(
         "It's a GGUF weights file with no companion '.gguf.json' manifest. The native GGML engine needs " +
             "that sidecar (naming the backend and sample rate) to run a GGUF voice, so without it the " +
@@ -81,17 +81,69 @@ class DetectionFailureExplainer {
         val claimedByEngineIds = engines.filter { it.inspect(bundle) != null }.map { it.id }
         val findings = companionFileFindings(bundle)
         val formatIssue = weightFormatIssue(bundle)
-        val summary = buildSummary(bundle, engines.map { it.id }, claimedByEngineIds, findings, formatIssue)
+        val engineRejection = engines.firstNotNullOfOrNull { it.explainRejection(bundle) }
+        val engineIds = engines.map { it.id }
+        val architecture = unmatchedArchitecture(bundle, engineIds)
+        val reportedProblem =
+            when {
+                claimedByEngineIds.isNotEmpty() -> ModelProblem.UNRESOLVED
+                engineIds.isEmpty() -> ModelProblem.RUNTIME_UNAVAILABLE
+                else -> classify(companionIssue(bundle, findings), formatIssue, engineRejection?.problem, architecture)
+            }
+        val summary =
+            when (reportedProblem) {
+                ModelProblem.UNSUPPORTED_ARCHITECTURE ->
+                    "No installed engine recognizes the declared architecture '$architecture'. " +
+                        "Choose an Android export supported by PhoneTTS."
+                ModelProblem.INCOMPATIBLE_QUANTIZATION -> requireNotNull(engineRejection).explanation
+                else -> buildSummary(bundle, engineIds, claimedByEngineIds, findings, formatIssue)
+            }
         return DetectionFailureReport(
             bundleId = bundle.id,
-            checkedEngineIds = engines.map { it.id },
+            checkedEngineIds = engineIds,
             claimedByEngineIds = claimedByEngineIds,
             presentCompanionFiles = findings.presentCategories,
             missingCompanionFiles = findings.missingCategories,
             isBareWeightsFile = findings.isBareWeightsFile,
             weightFormatIssue = formatIssue?.summary,
             summary = summary,
+            problem = reportedProblem,
         )
+    }
+
+    private fun classify(
+        missingCompanions: Boolean,
+        formatIssue: WeightFormatIssue?,
+        engineProblem: ModelProblem?,
+        architecture: String?,
+    ): ModelProblem =
+        when {
+            formatIssue == WeightFormatIssue.BARE_GGUF -> ModelProblem.MISSING_COMPANIONS
+            formatIssue != null -> ModelProblem.UNSUPPORTED_FORMAT
+            engineProblem != null -> engineProblem
+            missingCompanions -> ModelProblem.MISSING_COMPANIONS
+            architecture != null -> ModelProblem.UNSUPPORTED_ARCHITECTURE
+            else -> ModelProblem.UNRESOLVED
+        }
+
+    private fun companionIssue(
+        bundle: ModelBundle,
+        findings: CompanionFileFindings,
+    ): Boolean = findings.isBareWeightsFile && bundle.hasExtension(ONNX_EXTENSION)
+
+    private fun unmatchedArchitecture(
+        bundle: ModelBundle,
+        engineIds: List<String>,
+    ): String? =
+        declaredArchitecture(bundle)?.takeIf { architecture ->
+            val name = architecture.lowercase().filter(Char::isLetterOrDigit)
+            engineIds.none { it.lowercase() in name }
+        }
+
+    private fun declaredArchitecture(bundle: ModelBundle): String? {
+        val text = bundle.sideFile("config.json") ?: return null
+        val config = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
+        return (config["model_type"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
     }
 
     private fun companionFileFindings(bundle: ModelBundle): CompanionFileFindings {
@@ -106,14 +158,13 @@ class DetectionFailureExplainer {
     private fun weightFormatIssue(bundle: ModelBundle): WeightFormatIssue? {
         // A bundle that actually ships a runnable ONNX graph isn't blocked by its format, whatever the
         // folder is named - the failure is then about companion files, so let that path explain it.
-        if (bundle.hasExtension(ONNX_EXTENSION)) return null
+        if (bundle.hasAnyExtension(ANDROID_GRAPH_EXTENSIONS)) return null
         // Apple formats first (definitive wrong-platform; their safetensors overlap raw PyTorch, hence
         // MLX before RAW_PYTORCH), then the convertible packages, then a GGUF missing its manifest.
         return when {
             bundle.mentions(MLX_TOKEN) -> WeightFormatIssue.APPLE_MLX
             COREML_TOKENS.any { bundle.mentions(it) } -> WeightFormatIssue.APPLE_COREML
             bundle.hasExtension(NEMO_EXTENSION) -> WeightFormatIssue.NVIDIA_NEMO
-            bundle.hasExtension(TFLITE_EXTENSION) -> WeightFormatIssue.TFLITE
             bundle.looksLikeRawPyTorch() -> WeightFormatIssue.RAW_PYTORCH
             bundle.isBareGguf() -> WeightFormatIssue.BARE_GGUF
             else -> null
@@ -142,14 +193,14 @@ class DetectionFailureExplainer {
         if (findings.isBareWeightsFile) {
             return "None of the ${checkedEngineIds.size} available engine(s) recognized '${bundle.id}'. " +
                 "It looks like a bare weights file with no extra files describing how to run it " +
-                "($COMPANION_FILE_LABEL_LIST are all missing), so the app can't safely guess which " +
-                "model this is. Try a download that includes those files, or pick an engine for it " +
-                "yourself below."
+                "($COMPANION_FILE_LABEL_LIST are all missing). " +
+                "Choose an export that includes the configuration required by its engine."
         }
-        return "None of the ${checkedEngineIds.size} available engine(s) recognized '${bundle.id}'. " +
-            "It's missing these usual files: ${findings.missingCategories.joinToString()} - without " +
-            "them the app can't tell which model this is with confidence. Try a download that " +
-            "includes those files, or pick an engine for it yourself below."
+        val missing =
+            findings.missingCategories.takeIf { it.isNotEmpty() }
+                ?.joinToString()?.let { " Common companion files absent: $it." }.orEmpty()
+        return "No available engine recognized '${bundle.id}'.$missing " +
+            "Check the export's file layout and configuration."
     }
 
     companion object {
@@ -176,9 +227,9 @@ class DetectionFailureExplainer {
 
 // Format signals, derived only from file extensions / bundle name (never a hardcoded model-name list).
 private const val ONNX_EXTENSION = "onnx"
+private val ANDROID_GRAPH_EXTENSIONS = setOf(ONNX_EXTENSION, "tflite", "pte", "litertlm")
 private const val GGUF_EXTENSION = "gguf"
 private const val NEMO_EXTENSION = "nemo"
-private const val TFLITE_EXTENSION = "tflite"
 private const val MLX_TOKEN = "mlx"
 
 // CoreML .mlpackage/.mlmodelc are DIRECTORIES whose inner files carry other extensions, so the
@@ -234,4 +285,5 @@ data class DetectionFailureReport(
     // The weight-format cause of the failure, if the bundle's files name one; null when the format
     // is fine and the failure is about missing companion files instead (issue #108).
     val weightFormatIssue: String? = null,
+    val problem: ModelProblem = ModelProblem.UNRESOLVED,
 )

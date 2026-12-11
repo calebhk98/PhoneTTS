@@ -2,6 +2,8 @@ package com.phonetts.app.manage
 
 import com.phonetts.core.engine.Voice
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.model.ModelProblem
+import com.phonetts.core.model.ModelSource
 import com.phonetts.core.model.Origin
 import com.phonetts.core.prefs.InMemoryPreferenceStore
 import com.phonetts.core.prefs.ResourceUsageStore
@@ -107,6 +109,26 @@ class ModelManagementViewModelConcurrentDeleteTest {
         releaseSlowDelete.countDown()
         awaitUntil(5_000) { slowModelId !in viewModel.state.value.deletingIds }
         assertEquals(emptySet<String>(), viewModel.state.value.deletingIds)
+    }
+
+    @Test
+    fun bulkDeletionKeepsFilesThatCouldNotBeDeletedAndIgnoresResolvedModels() {
+        val catalog = ModelCatalog()
+        catalog.markUnresolved("apple", "MLX export", ModelProblem.UNSUPPORTED_FORMAT, ModelSource("owner/apple", "main"))
+        catalog.markUnresolved("unresolved", "Missing files")
+        catalog.add(descriptor("working"))
+        val deleted = ConcurrentHashMap.newKeySet<String>()
+        val manager = ModelManager(
+            catalog, dirSizeBytes = { 100L }, deleteModelDir = { deleted.add(it); it == "apple" },
+        )
+        val vm = ModelManagementViewModel(manager, ResourceUsageStore(InMemoryPreferenceStore()), { 0L })
+        vm.deleteUnresolved(setOf("apple", "unresolved", "working"))
+        awaitUntil(5_000) { vm.state.value.deletingUnresolvedIds.isEmpty() }
+
+        assertEquals(setOf("apple", "unresolved"), deleted)
+        assertEquals(listOf("unresolved"), vm.state.value.unresolved.map { it.bundleId })
+        assertTrue(vm.state.value.error.orEmpty().contains("unresolved"))
+        assertEquals("working", vm.state.value.usage.single().descriptor.modelId)
     }
 
     private fun awaitUntil(

@@ -2,6 +2,7 @@ package com.phonetts.core.diagnostics
 
 import com.phonetts.core.download.hf.HfRateLimitedException
 import com.phonetts.core.download.hf.OfflineErrorHint
+import com.phonetts.core.model.ModelResolutionException
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -23,19 +24,18 @@ import java.net.UnknownHostException
  *
  * Deliberately pure and dependency-light: reuses [OfflineErrorHint] (the existing offline-detection
  * seam) rather than duplicating its marker list, and matches [HfRateLimitedException] by type since
- * both live in `:core`. It CANNOT reference `com.phonetts.app.UserPickRequiredException` the same way -
- * `:core` must never depend on `:app` - so that one is matched by simple class name, a deliberate,
- * documented cross-module string contract (the same pattern `RuntimeOptions.extras["method"]` already
- * uses between `:app` and an engine module - see `ExecuTorchRuntime`'s kdoc). Likewise ONNX Runtime's
- * `ai.onnxruntime.OrtException` is an Android-only library type `:core` cannot import, so it too is
- * matched by simple name.
+ * both live in `:core`. ONNX Runtime's `ai.onnxruntime.OrtException` is an Android library
+ * type `:core` cannot import, so it is matched by simple name.
  */
 object FailureExplainer {
     /** A friendly, actionable line for [throwable] that happened while [context] was under way. */
     fun explain(
         throwable: Throwable,
         context: FailureContext,
-    ): String = "${context.headline} - ${causeSentence(throwable)}${technicalDetail(throwable)}"
+    ): String {
+        if (throwable is ModelResolutionException) return "${throwable.problem.label}: ${throwable.explanation}"
+        return "${context.headline} - ${causeSentence(throwable)}${technicalDetail(throwable)}"
+    }
 
     // Tried in order of specificity; [unknown] is the only branch that can't return null, so this
     // always resolves to something useful even for a class none of the others recognize. Split into
@@ -46,7 +46,6 @@ object FailureExplainer {
 
     private fun byExceptionType(throwable: Throwable): String? =
         rateLimited(throwable)
-            ?: userPickRequired(throwable)
             ?: outOfMemory(throwable)
             ?: nativeRuntimeMissing(throwable)
             ?: fileNotFound(throwable)
@@ -64,15 +63,6 @@ object FailureExplainer {
     private fun rateLimited(throwable: Throwable): String? {
         if (throwable !is HfRateLimitedException) return null
         return "the server asked us to slow down (rate limited) - this is temporary and will retry automatically."
-    }
-
-    // com.phonetts.app.UserPickRequiredException (AppGraph.kt) - no engine could auto-identify a
-    // sideloaded/downloaded bundle. Its own `.explanation` (DetectionFailureExplainer's narration) is
-    // the detail surface here - TtsViewModel.sideloadFolder already extracts and shows it in a
-    // dedicated panel, so this headline only needs to point at the manual picker, not repeat it.
-    private fun userPickRequired(throwable: Throwable): String? {
-        if (throwable.javaClass.simpleName != "UserPickRequiredException") return null
-        return "we couldn't automatically identify this model - pick its engine manually from the list below."
     }
 
     // The whole reason this app targets budget hardware explicitly (spec: developed against a 4 GB

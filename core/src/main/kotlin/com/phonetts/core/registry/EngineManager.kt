@@ -1,65 +1,126 @@
 package com.phonetts.core.registry
 
+import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.VoiceEngine
 import com.phonetts.core.model.ModelDescriptor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.cancellation.CancellationException
 
-/**
- * Keeps exactly one [VoiceEngine] loaded at a time (spec §5.5). On [switchTo], the
- * previously loaded engine (if any) is unloaded before the next one is loaded, so peak
- * memory never holds two models' weights at once. Concurrent switches are serialized with
- * a [Mutex] so an in-flight switch always finishes its unload-then-load before the next
- * one starts.
- */
-class EngineManager(private val registry: EngineRegistry) {
+enum class InferencePhase { QUEUED, LOADING, GENERATING, READY, CANCELLED, FAILED }
+
+/** Owns the engine from load through the last native call, including cancellation cleanup. */
+class EngineManager(
+    private val registry: EngineRegistry,
+    private val trace: (String) -> Unit = {},
+) {
     private val mutex = Mutex()
+    private val sequence = AtomicLong()
 
-    /** The engine currently loaded, or null if none has been loaded yet. */
-    var currentEngine: VoiceEngine? = null
-        private set
+    @Volatile
+    private var current: Pair<ModelDescriptor, VoiceEngine>? = null
 
-    /** The descriptor the current engine was last loaded with, or null if none is loaded. */
-    var currentDescriptor: ModelDescriptor? = null
-        private set
+    val currentEngine: VoiceEngine? get() = current?.second
+    val currentDescriptor: ModelDescriptor? get() = current?.first
 
-    /**
-     * Switch the loaded engine to [engineId], loading it with [descriptor]. The previously
-     * loaded engine, if any, is unloaded first. Throws [IllegalStateException] if [engineId]
-     * is not registered in [registry]; the currently loaded engine is left untouched in that
-     * case.
-     */
     suspend fun switchTo(
         engineId: String,
         descriptor: ModelDescriptor,
     ) {
-        mutex.withLock {
-            // Already the loaded model: unload()+load() would just pay the weight-load cost again
-            // for no effect. This is what makes an explicit "load ahead of time" caller (e.g. a
-            // "load model" UI action before Generate/Play) actually save the next call anything.
-            if (currentEngine != null && currentDescriptor == descriptor) return@withLock
-            val next = registry.get(engineId) ?: error("no engine registered under id '$engineId'")
-            currentEngine?.unload()
-            // Clear state before load: if load() throws (corrupt/oversized model, missing asset),
-            // we must NOT leave currentEngine pointing at the already-unloaded previous engine, or a
-            // caller would treat a non-null currentEngine as "ready" and get a crash on synthesize().
-            currentEngine = null
-            currentDescriptor = null
-            next.load(descriptor)
-            currentEngine = next
-            currentDescriptor = descriptor
+        mutex.withLock { load(engineId, descriptor) }
+    }
+
+    fun synthesize(
+        descriptor: ModelDescriptor,
+        voiceId: String,
+        text: String,
+        params: SynthesisParams,
+        onPhase: (InferencePhase) -> Unit = {},
+        onLoaded: suspend (VoiceEngine) -> Unit = {},
+    ): Flow<FloatArray> =
+        flow {
+            withInference(descriptor, voiceId, onPhase) { engine ->
+                onLoaded(engine)
+                emitAll(engine.synthesize(text, voiceId, params))
+            }
+        }
+
+    suspend fun <T> withInference(
+        descriptor: ModelDescriptor,
+        subject: String,
+        onPhase: (InferencePhase) -> Unit = {},
+        block: suspend (VoiceEngine) -> T,
+    ): T {
+        val id = sequence.incrementAndGet()
+
+        fun phase(value: InferencePhase) {
+            trace("inference ${value.name} operation=$id model=${descriptor.modelId} subject=$subject")
+            onPhase(value)
+        }
+        phase(InferencePhase.QUEUED)
+        var entered = false
+        try {
+            return mutex.withLock {
+                entered = true
+                runCatching {
+                    if (currentDescriptor != descriptor) phase(InferencePhase.LOADING)
+                    val engine = load(descriptor.engineId, descriptor)
+                    phase(InferencePhase.GENERATING)
+                    val result = block(engine)
+                    currentCoroutineContext().ensureActive()
+                    phase(InferencePhase.READY)
+                    result
+                }.onFailure {
+                    phase(if (it is CancellationException) InferencePhase.CANCELLED else InferencePhase.FAILED)
+                }.getOrThrow()
+            }
+        } catch (cancelled: CancellationException) {
+            if (!entered) phase(InferencePhase.CANCELLED)
+            throw cancelled
         }
     }
 
-    /**
-     * Unload the current engine (if any) and clear the loaded state, so nothing keeps pointing at
-     * torn-down weights. Used when a model is deleted while it happens to be the loaded one. Call
-     * from the UI thread; it is not serialized against [switchTo] because a delete and a switch
-     * are user actions that don't overlap in this single-user app.
-     */
-    fun unloadCurrent() {
-        currentEngine?.unload()
-        currentEngine = null
-        currentDescriptor = null
+    private suspend fun load(
+        engineId: String,
+        descriptor: ModelDescriptor,
+    ): VoiceEngine {
+        val next = registry.get(engineId) ?: error("no engine registered under id '$engineId'")
+        if (currentDescriptor == descriptor && currentEngine === next) return next
+        unload()
+        runCatching {
+            next.load(descriptor)
+            currentCoroutineContext().ensureActive()
+        }.onFailure { failure ->
+            runCatching(next::unload).exceptionOrNull()?.let(failure::addSuppressed)
+        }.getOrThrow()
+        current = descriptor to next
+        return next
+    }
+
+    suspend fun unloadCurrent() {
+        withUnloadedModel { }
+    }
+
+    /** Serialize model-file changes with synthesis, including when the target is waiting to load. */
+    internal suspend fun <T> withUnloadedModel(
+        modelId: String? = null,
+        action: (Boolean) -> T,
+    ): T =
+        mutex.withLock {
+            val wasLoaded = current != null && (modelId == null || currentDescriptor?.modelId == modelId)
+            if (wasLoaded) unload()
+            action(wasLoaded)
+        }
+
+    private fun unload() {
+        val previous = current
+        current = null
+        previous?.second?.unload()
     }
 }

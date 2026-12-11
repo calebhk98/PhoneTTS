@@ -261,13 +261,12 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
             // per-model benchmark off the main thread (issue #18-4b).
             withContext(Dispatchers.IO) {
                 val loadStartNanos = System.nanoTime()
-                graph.engineManager.switchTo(descriptor.engineId, descriptor)
-                val modelLoadSeconds = (System.nanoTime() - loadStartNanos) / NANOS_PER_SECOND
-                val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-                val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
-                val rtf =
-                    RtfEstimator.estimate(engine, descriptor.defaultVoiceId, params, BENCH_PHRASE, descriptor.sampleRate)
-                modelLoadSeconds to rtf
+                graph.engineManager.withInference(descriptor, descriptor.defaultVoiceId) { engine ->
+                    val modelLoadSeconds = (System.nanoTime() - loadStartNanos) / NANOS_PER_SECOND
+                    val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
+                    val rtf = RtfEstimator.estimate(engine, descriptor.defaultVoiceId, params, BENCH_PHRASE, descriptor.sampleRate)
+                    modelLoadSeconds to rtf
+                }
             }
         }.fold(
             onSuccess = { (modelLoadSeconds, result) ->

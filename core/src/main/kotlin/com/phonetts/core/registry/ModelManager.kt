@@ -2,6 +2,8 @@ package com.phonetts.core.registry
 
 import com.phonetts.core.model.ManageModelFacts
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.model.ModelProblem
+import com.phonetts.core.model.ModelSource
 import com.phonetts.core.model.Origin
 import com.phonetts.core.prefs.StorageLocationPreference
 import com.phonetts.core.resolver.OverrideStore
@@ -35,6 +37,8 @@ data class UnresolvedModelUsage(
     val bundleId: String,
     val sizeBytes: Long,
     val reason: String,
+    val problem: ModelProblem = ModelProblem.UNRESOLVED,
+    val source: ModelSource? = null,
 )
 
 /**
@@ -286,12 +290,14 @@ class ModelManager(
      * ever downloaded. These are never selectable (rule 4: `inspect()` fails closed, never guessed).
      */
     fun unresolvedUsage(): List<UnresolvedModelUsage> =
-        catalog.listUnresolved().map { UnresolvedModelUsage(it.bundleId, dirSizeBytes(it.bundleId), it.reason) }
+        catalog.listUnresolved().map {
+            UnresolvedModelUsage(it.bundleId, dirSizeBytes(it.bundleId), it.reason, it.problem, it.source)
+        }
 
     /** Delete an unresolved bundle's files and forget it - the user freeing space on a dead download. */
     fun removeUnresolved(bundleId: String): Boolean {
         val filesDeleted = deleteModelDir(bundleId)
-        catalog.clearUnresolved(bundleId)
+        if (filesDeleted) catalog.clearUnresolved(bundleId)
         return filesDeleted
     }
 
@@ -329,19 +335,29 @@ class ModelManager(
      * the callback reports (e.g. a migration warning), or null if nothing needs surfacing / no
      * callback is wired.
      */
-    fun changeStorageLocation(absolutePath: String?): String? {
+    suspend fun changeStorageLocation(absolutePath: String?): String? {
+        val manager = engineManager ?: return changeLocation(absolutePath)
+        return manager.withUnloadedModel { changeLocation(absolutePath) }
+    }
+
+    private fun changeLocation(absolutePath: String?): String? {
         val previous = storageLocation?.customBasePath()
         storageLocation?.setCustomBasePath(absolutePath)
         return onStorageLocationChanged?.invoke(previous, absolutePath)
     }
 
     /** Remove [modelId] from the catalog, delete its weights, and clean up all references to it. */
-    fun remove(modelId: String): ModelRemoval {
+    suspend fun remove(modelId: String): ModelRemoval =
+        engineManager?.withUnloadedModel(modelId) { removeFiles(modelId, it) } ?: removeFiles(modelId, false)
+
+    private fun removeFiles(
+        modelId: String,
+        engineUnloaded: Boolean,
+    ): ModelRemoval {
         if (catalog.get(modelId) == null) {
             return ModelRemoval(modelId, removedFromCatalog = false, filesDeleted = false, engineUnloaded = false)
         }
 
-        val engineUnloaded = unloadIfCurrent(modelId)
         val filesDeleted = deleteModelDir(modelId)
         catalog.remove(modelId)
         clearOverride(modelId)
@@ -352,15 +368,6 @@ class ModelManager(
             filesDeleted = filesDeleted,
             engineUnloaded = engineUnloaded,
         )
-    }
-
-    private fun unloadIfCurrent(modelId: String): Boolean {
-        val manager = engineManager ?: return false
-        if (manager.currentDescriptor?.modelId != modelId) return false
-        // Use EngineManager's own unload so its currentEngine/currentDescriptor are cleared too -
-        // calling currentEngine.unload() directly would leave the manager reporting stale state.
-        manager.unloadCurrent()
-        return true
     }
 
     private fun clearOverride(modelId: String) {

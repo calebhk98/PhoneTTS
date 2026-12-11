@@ -186,13 +186,14 @@ class MixVoicesViewModel(
     ): Boolean {
         val result =
             runCatching {
-                // switchTo()/engine.load() blocks on synchronous weight loading (issue #18-4b).
-                withContext(Dispatchers.IO) { graph.engineManager.switchTo(model.engineId, model) }
-                val engine = graph.engineManager.currentEngine ?: error("engine failed to load")
-                val blend = engine as? BlendableVoices ?: error("this model can't blend voices")
-                val voice = blend.addBlendedVoice(spec) ?: error("pick two of this model's voices")
-                engine.synthesize(phrase, voice.id, SynthesisParams(model.parameters.associate { it.id to it.default }))
-                    .requireSpeechPcm().collect(audio::append)
+                withContext(Dispatchers.IO) {
+                    graph.engineManager.withInference(model, spec.name) { engine ->
+                        val blend = engine as? BlendableVoices ?: error("this model can't blend voices")
+                        val voice = blend.addBlendedVoice(spec) ?: error("pick two of this model's voices")
+                        engine.synthesize(phrase, voice.id, SynthesisParams(model.parameters.associate { it.id to it.default }))
+                            .requireSpeechPcm().collect(audio::append)
+                    }
+                }
             }
                 .onFailure { e ->
                     val status = graph.durableErrorLog.persistFailure("voice mix", e, FailureContext.GENERATING, model.displayName)

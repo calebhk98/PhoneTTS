@@ -1,5 +1,7 @@
 package com.phonetts.app.compare
 
+import com.phonetts.core.registry.InferencePhase
+import com.phonetts.core.speech.PlaybackPhase
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -243,6 +245,7 @@ private fun AbCompareSection(
             onSelectModel = viewModel::selectModelA,
             onSelectVoice = viewModel::selectVoiceA,
             playing = state.playing == CompareViewModel.Slot.A,
+            operation = clipStatus(state.generation[CompareViewModel.Slot.A], state.playback[CompareViewModel.Slot.A]),
             result = state.resultA,
             locked = state.busy,
             onReplay = viewModel::replayA,
@@ -255,6 +258,7 @@ private fun AbCompareSection(
             onSelectModel = viewModel::selectModelB,
             onSelectVoice = viewModel::selectVoiceB,
             playing = state.playing == CompareViewModel.Slot.B,
+            operation = clipStatus(state.generation[CompareViewModel.Slot.B], state.playback[CompareViewModel.Slot.B]),
             result = state.resultB,
             locked = state.busy,
             onReplay = viewModel::replayB,
@@ -274,6 +278,7 @@ private fun SlotCard(
     onSelectModel: (ModelDescriptor) -> Unit,
     onSelectVoice: (String) -> Unit,
     playing: Boolean,
+    operation: String?,
     result: CompareViewModel.ResultMetrics?,
     locked: Boolean,
     onReplay: () -> Unit,
@@ -281,7 +286,7 @@ private fun SlotCard(
 ) {
     Panel {
         Text(
-            if (playing) "Voice $label - playing…" else "Voice $label",
+            operation?.let { "Voice $label · $it" } ?: "Voice $label",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.primary,
         )
@@ -389,6 +394,12 @@ private fun TournamentSection(
         }
 
         if (t.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (t.running) {
+            val labels = mapOf(t.slot1Id to "Voice 1", t.slot2Id to "Voice 2")
+            if (t.generation.any { (id, phase) -> id !in labels && phase == InferencePhase.GENERATING }) {
+                SupportingText("Generating an upcoming voice")
+            }
+        }
         t.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 
@@ -544,6 +555,8 @@ private fun BlindSlotsRow(
             entryId = t.slot1Id,
             ready = t.slot1Ready,
             playing = t.playingSlot == 1,
+            generation = t.generation[t.slot1Id],
+            playback = t.playback[t.slot1Id],
             flagged = t.slot1Flagged,
             canPick = t.canPick,
             onPick = onPick,
@@ -555,6 +568,8 @@ private fun BlindSlotsRow(
             entryId = t.slot2Id,
             ready = t.slot2Ready,
             playing = t.playingSlot == 2,
+            generation = t.generation[t.slot2Id],
+            playback = t.playback[t.slot2Id],
             flagged = t.slot2Flagged,
             canPick = t.canPick,
             onPick = onPick,
@@ -577,6 +592,8 @@ private fun BlindSlot(
     entryId: String?,
     ready: Boolean,
     playing: Boolean,
+    generation: InferencePhase?,
+    playback: PlaybackPhase?,
     flagged: Boolean,
     canPick: Boolean,
     onPick: (Int) -> Unit,
@@ -584,12 +601,7 @@ private fun BlindSlot(
     onFlag: (Int) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val label =
-            when {
-                playing -> "Voice $slot - playing…"
-                ready -> "Voice $slot - ready"
-                else -> "Voice $slot - generating…"
-            }
+        val label = "Voice $slot · ${clipStatus(generation, playback) ?: "Queued"}"
         Text(label, style = MaterialTheme.typography.bodyMedium)
         Button(onClick = { onPick(slot) }, enabled = canPick) { Text("Choose $slot") }
         OutlinedButton(onClick = { entryId?.let(onReplay) }, enabled = ready && !playing) { Text("Replay $slot") }
@@ -598,6 +610,16 @@ private fun BlindSlot(
         }
     }
 }
+
+private fun clipStatus(generation: InferencePhase?, playback: PlaybackPhase?): String? =
+    when (playback) {
+        PlaybackPhase.QUEUED -> "Queued for playback"
+        PlaybackPhase.PLAYING -> "Playing"
+        PlaybackPhase.COMPLETED -> "Played"
+        PlaybackPhase.CANCELLED -> "Playback cancelled"
+        PlaybackPhase.FAILED -> "Playback failed"
+        null -> generation?.name?.lowercase()?.replaceFirstChar { it.titlecase() }
+    }
 
 @Composable
 private fun RankingTable(

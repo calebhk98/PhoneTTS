@@ -1,6 +1,8 @@
 package com.phonetts.core.sideload
 
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.model.ModelProblem
+import com.phonetts.core.model.ModelResolutionException
 import com.phonetts.core.registry.ModelCatalog
 import com.phonetts.core.resolver.Resolver
 
@@ -25,12 +27,29 @@ class ModelImporter(
     private val reader: BundleReader,
     private val resolver: Resolver,
     private val catalog: ModelCatalog,
+    private val unavailableRuntime: (ModelDescriptor) -> String? = { null },
 ) {
     fun import(location: String): ModelDescriptor {
         val bundle = reader.read(location)
-        return runCatching { resolver.resolve(bundle) }
+        return runCatching {
+            if (bundle.hasPendingDownload) {
+                throw ModelResolutionException(
+                    ModelProblem.DOWNLOAD_INCOMPLETE,
+                    "Resume the download from Browse to verify and finish it.",
+                )
+            }
+            validate(resolver.resolve(bundle).withSource(bundle.source))
+        }
             .onSuccess { catalog.add(it) }
-            .onFailure { e -> catalog.markUnresolved(bundle.id, e.message ?: "could not identify this model") }
+            .onFailure { error ->
+                val failure = error as? ModelResolutionException
+                catalog.markUnresolved(
+                    bundle.id,
+                    failure?.explanation ?: error.message ?: "Could not identify this model",
+                    failure?.problem ?: ModelProblem.UNRESOLVED,
+                    bundle.source,
+                )
+            }
             .getOrThrow()
     }
 
@@ -49,8 +68,16 @@ class ModelImporter(
         engineId: String,
     ): ModelDescriptor {
         val bundle = reader.read(location)
-        val descriptor = resolver.resolveWithChosenEngine(bundle, engineId)
+        val descriptor = validate(resolver.resolveWithChosenEngine(bundle, engineId).withSource(bundle.source))
         catalog.add(descriptor)
         return descriptor
     }
+
+    private fun validate(descriptor: ModelDescriptor): ModelDescriptor {
+        val reason = unavailableRuntime(descriptor) ?: return descriptor
+        throw ModelResolutionException(ModelProblem.RUNTIME_UNAVAILABLE, reason)
+    }
+
+    private fun ModelDescriptor.withSource(fallback: com.phonetts.core.model.ModelSource?): ModelDescriptor =
+        if (source == null && fallback != null) copy(source = fallback) else this
 }

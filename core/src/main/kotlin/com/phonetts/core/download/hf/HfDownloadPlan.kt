@@ -1,6 +1,7 @@
 package com.phonetts.core.download.hf
 
 import com.phonetts.core.download.SafePath
+import com.phonetts.core.model.ModelSource
 
 /**
  * One file to fetch: where from ([url]) and where it goes inside the model folder ([relativePath]).
@@ -17,6 +18,7 @@ data class HfDownloadItem(
     val relativePath: String,
     val sizeBytes: Long?,
     val expectedSha256: String? = null,
+    val source: ModelSource? = null,
 )
 
 /**
@@ -107,6 +109,7 @@ object HfDownloadPlan {
                     url = HfEndpoints.resolveUrl(modelId, revision, entry.path),
                     relativePath = entry.path,
                     sizeBytes = entry.size,
+                    source = ModelSource(modelId, revision),
                 )
             }
 

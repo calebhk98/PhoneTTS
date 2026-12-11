@@ -16,11 +16,12 @@ import androidx.compose.ui.Modifier
 import com.phonetts.app.Screen
 import com.phonetts.app.ui.nav.BottomDestination
 import com.phonetts.app.ui.nav.SettingsRow
+import com.phonetts.app.ui.nav.parentBottomDestination
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SupportingText
 
 @Composable
-fun NavDrawerContent(drawerState: DrawerState, appVersion: String?, onNavigate: (Screen) -> Unit) {
+fun NavDrawerContent(drawerState: DrawerState, appVersion: String?, screen: Screen, onNavigate: (Screen) -> Unit) {
     ModalDrawerSheet(drawerState) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(PhoneTtsLayout.margin),
@@ -32,13 +33,13 @@ fun NavDrawerContent(drawerState: DrawerState, appVersion: String?, onNavigate: 
             BottomDestination.entries.forEach { destination ->
                 NavigationDrawerItem(
                     label = { Text(destination.label) },
-                    selected = destination == BottomDestination.HOME,
+                    selected = destination == screen.parentBottomDestination(),
                     onClick = { onNavigate(destination.screen) },
                 )
             }
             HorizontalDivider(Modifier.padding(vertical = PhoneTtsLayout.gap))
             SettingsRow.entries.forEach { row ->
-                NavigationDrawerItem(label = { Text(row.label) }, selected = false, onClick = { onNavigate(row.screen) })
+                NavigationDrawerItem(label = { Text(row.label) }, selected = row.screen == screen, onClick = { onNavigate(row.screen) })
             }
         }
     }

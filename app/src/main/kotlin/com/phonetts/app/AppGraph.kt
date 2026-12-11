@@ -1,5 +1,8 @@
 package com.phonetts.app
 
+import com.phonetts.core.model.ModelResolutionException
+import com.phonetts.app.diagnostics.OperationJournal
+import com.phonetts.app.diagnostics.traceSpeech
 import android.content.Context
 import com.phonetts.app.audio.export.ExportFormats
 import com.phonetts.app.device.DeviceInfo
@@ -55,15 +58,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Raised when no engine can identify a bundle and no manual pick is wired yet (see resolver).
- * [explanation] is [com.phonetts.core.resolver.DetectionFailureExplainer]'s narration of WHY -
- * which engines were asked, which (if any) companion files the bundle has - so the UI can surface
- * it to the user instead of a bare "could not identify" (issue #19-2).
- */
-class UserPickRequiredException(bundleId: String, val explanation: String) :
-    Exception("could not identify model '$bundleId' - a manual engine pick is required")
-
-/**
  * :app's [PlatformServices] implementation: the one Android-shaped fact ([appContext]) that a
  * discovered [com.phonetts.core.engine.EngineProvider] may need but that :core is forbidden from
  * knowing about (e.g. `SystemTtsEngineProvider`, which wraps an installed OS `TextToSpeech`
@@ -84,6 +78,7 @@ class AppGraph(context: Context) {
     // application Context, and there is no reason to hide the already-app-scoped context from them.
     val appContext = context.applicationContext
     val durableErrorLog = durableErrorLogFor(appContext)
+    internal val operationJournal = OperationJournal(appContext, FilesDurableStore(durableDir(appContext)), durableErrorLog)
 
 
     // Both pluggable backends live in one registry (spec §5.3): the ONNX Runtime the Tier-A/B
@@ -94,7 +89,7 @@ class AppGraph(context: Context) {
     val runtimeRegistry =
         RuntimeRegistry().apply {
             register(OnnxRuntime())
-            register(MediaPipeSpeechRuntime(appContext.cacheDir, durableErrorLog))
+            register(MediaPipeSpeechRuntime(appContext.cacheDir, durableErrorLog, operationJournal))
             register(NativeCosyVoiceRuntime())
             // Registered UNCONDITIONALLY (never hidden behind a flag): ExecuTorch ships in the APK
             // via its Maven AAR, and the ggml bridge is present too. Both report isAvailable()=false
@@ -129,7 +124,7 @@ class AppGraph(context: Context) {
 
     val engineRegistry =
         EngineRegistry().also { registry -> EngineLoader.seed(registry, engineContext, discoveredProviders) }
-    val engineManager = EngineManager(engineRegistry)
+    val engineManager = EngineManager(engineRegistry, ::traceSpeech)
     val catalog = ModelCatalog()
 
     // A small dedicated scope for the one-shot system-TTS discovery [hydrate] kicks off below.
@@ -143,14 +138,14 @@ class AppGraph(context: Context) {
 
     // Read-only "why did detection fail" narration (issue #19-2): explain() only calls the same
     // VoiceEngine.inspect() probe the resolver already used and changes no state, so it is safe to
-    // invoke right here, on the failure path, before surfacing a [UserPickRequiredException].
+    // invoke right here, on the failure path, before surfacing a [ModelResolutionException].
     val detectionFailureExplainer = DetectionFailureExplainer()
 
     private val overrideStore = PrefsOverrideStore(appContext)
     private val resolver =
         Resolver(engineRegistry.list(), overrideStore) { bundle ->
             val report = detectionFailureExplainer.explain(bundle, engineRegistry.list())
-            throw UserPickRequiredException(bundle.id, report.summary)
+            throw ModelResolutionException(report.problem, report.summary)
         }
 
     // Backs every preferences-derived feature below, including where models are stored (issue
@@ -167,7 +162,9 @@ class AppGraph(context: Context) {
     fun modelsBaseDir(): java.io.File =
         storageLocationPreference.customBasePath()?.let { java.io.File(it) } ?: appContext.filesDir
 
-    val importer = ModelImporter(DirectoryBundleReader(), resolver, catalog)
+    val importer = ModelImporter(DirectoryBundleReader(), resolver, catalog) { descriptor ->
+        engineRegistry.get(descriptor.engineId)?.runtimeUnavailableReason()
+    }
     val fileTextImporter = FileTextImporter(appContext)
     val sideloadCoordinator = SideloadCoordinator(appContext, importer, ::modelsBaseDir)
     val hfCatalog = HfCatalog(HttpUrlConnectionClient())
@@ -175,7 +172,7 @@ class AppGraph(context: Context) {
     // A `var`, not a `val`: HfDownloader captures its base dir at construction (its own File field
     // is fixed - that class is owned elsewhere and deliberately untouched here), so relocating
     // storage (issue #4/#5) rebuilds it via [relocateStorage] rather than mutating it in place.
-    var hfDownloader: HfDownloader = HfDownloader(modelsBaseDir(), importer, errorLog = durableErrorLog)
+    var hfDownloader: HfDownloader = HfDownloader(modelsBaseDir(), importer, errorLog = durableErrorLog, journal = operationJournal)
         private set
 
     // Checks GitHub Releases for a newer APK than the running build (BuildConfig.VERSION_NAME) and
@@ -203,7 +200,6 @@ class AppGraph(context: Context) {
             engineManager = engineManager,
             storageLocation = storageLocationPreference,
             onStorageLocationChanged = ::relocateStorage,
-            selectableEnginesProvider = { resolver.selectableEngines() },
             assignEngineAction = { bundleId, engineId -> assignEngineToBundle(bundleId, engineId) },
         )
 
@@ -245,8 +241,7 @@ class AppGraph(context: Context) {
             )
 
         // rule #6: one engine loaded at a time, and its weights may live under the OLD base dir.
-        engineManager.unloadCurrent()
-        hfDownloader = HfDownloader(modelsBaseDir(), importer, errorLog = durableErrorLog)
+        hfDownloader = HfDownloader(modelsBaseDir(), importer, errorLog = durableErrorLog, journal = operationJournal)
         // The old catalog may name models that no longer resolve at the new location (or, thanks to
         // the migration above, now genuinely do) - cleared and immediately re-scanned rather than
         // trusting stale entries, exactly [hydrate]'s own job, just triggered mid-session.
@@ -396,6 +391,7 @@ class AppGraph(context: Context) {
      * session (issue #4/#5) is honored on this launch with no extra wiring.
      */
     fun hydrate() {
+        appScope.launch(Dispatchers.IO) { operationJournal.recover() }
         // The folder re-import scales with how many models the user has downloaded (each folder is a
         // directory walk + a resolve across every registered engine). Run it OFF the main thread so a
         // large library can't stall the first frame for many seconds at launch: the catalog bumps its

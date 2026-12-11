@@ -1,6 +1,8 @@
 package com.phonetts.app.speech
 
 import com.phonetts.app.diagnostics.persistFailure
+import com.phonetts.app.diagnostics.recordFailure
+import com.phonetts.app.diagnostics.traceSpeech
 import com.phonetts.app.AppGraph
 import com.phonetts.app.playback.GenerationNotifier
 import com.phonetts.core.audio.AudioSink
@@ -15,6 +17,7 @@ import com.phonetts.core.metrics.WordCounter
 import com.phonetts.core.metrics.trackGeneration
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.prefs.DocumentPosition
+import com.phonetts.core.registry.InferencePhase
 import com.phonetts.core.speech.SpeechSession
 import com.phonetts.core.text.TextChunker
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +27,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -93,6 +95,7 @@ class ReaderPlaybackController(
         val playbackTotalMillis: Long = 0,
         val stats: GenerationStats? = null,
         val status: String? = null,
+        val playbackFailure: String? = null,
         val resumeSentenceIndex: Int? = null,
     )
 
@@ -117,7 +120,8 @@ class ReaderPlaybackController(
 
         fun covers(sentence: Int): Boolean {
             if (sentence < fromSentence) return false
-            return sentence - fromSentence < session.state.value.sentencesReady
+            val index = sentence - fromSentence
+            return index < session.state.value.sentencesReady || (index == 0 && session.state.value.generationError == null)
         }
 
         fun bufferIndexFor(sentence: Int): Int = sentence - fromSentence
@@ -125,6 +129,7 @@ class ReaderPlaybackController(
         fun sampleCountUpTo(localIndex: Int): Long = session.producer.audio.sampleCountUpTo(localIndex)
     }
 
+    @Volatile
     private var attempt: Attempt? = null
     private var generationJob: Job? = null
     private var progressJob: Job? = null
@@ -163,13 +168,25 @@ class ReaderPlaybackController(
         setTotalEstimate(selection, startSentenceIndex)
         val reusable = attempt?.takeIf { it.key == key && it.covers(startSentenceIndex) }
         if (reusable != null) {
-            player.play(reusable.session, outputSink, reusable.bufferIndexFor(startSentenceIndex))
+            if (reusable.bufferIndexFor(startSentenceIndex) < reusable.session.producer.ready.value) {
+                traceSpeech("cache hit reader model=${selection.descriptor.modelId} sentence=$startSentenceIndex")
+            }
+            playAttempt(reusable, outputSink, reusable.bufferIndexFor(startSentenceIndex))
             return
         }
         val fresh = createAttempt(selection, startSentenceIndex)
-        mutableState.update { it.copy(status = "Loading voice…", stats = null) }
-        player.play(fresh.session, outputSink, fromIndex = 0)
+        mutableState.update { it.copy(status = null, stats = null) }
+        playAttempt(fresh, outputSink, index = 0)
         launchGeneration(fresh, selection, startSentenceIndex, documentId, onEngineLoaded, onModelLoaded)
+    }
+
+    private fun playAttempt(target: Attempt, sink: AudioSink, index: Int) {
+        mutableState.update { it.copy(playbackFailure = null) }
+        player.play(target.session, sink, index, subject = "reader ${target.key.modelId}") { _, error ->
+            if (error == null) return@play
+            val message = graph.durableErrorLog.recordFailure("reader", error, FailureContext.PLAYING, target.key.modelId)
+            if (attempt === target) mutableState.update { it.copy(playbackFailure = message) }
+        }
     }
 
     /** Generate [selection] WITHOUT playing it (the "Generate" action) - the same one generation
@@ -181,15 +198,15 @@ class ReaderPlaybackController(
         onModelLoaded: (String?) -> Unit,
     ) {
         val fresh = createAttempt(selection, startSentenceIndex = 0)
-        mutableState.update { it.copy(status = "Generating…", stats = null) }
+        mutableState.update { it.copy(status = null, playbackFailure = null, stats = null) }
         launchGeneration(fresh, selection, startSentenceIndex = 0, documentId, onEngineLoaded, onModelLoaded)
     }
 
     /** Pause whichever run is currently attached to the shared player. */
-    fun pause() = player.pause()
+    fun pause() { attempt?.session?.let(player::pause) }
 
     /** Resume whichever run is currently attached to the shared player - no re-synthesis. */
-    fun resume() = player.resume()
+    fun resume() { attempt?.session?.let(player::resume) }
 
     /**
      * Stop audible playback NOW (hardware halt + consumer teardown) and remember where it got to.
@@ -285,7 +302,7 @@ class ReaderPlaybackController(
                         documentId,
                         onEngineLoaded,
                     )
-                onModelLoaded(if (ok) selection.descriptor.modelId else null)
+                if (attempt === fresh) onModelLoaded(if (ok) selection.descriptor.modelId else null)
             }
     }
 
@@ -301,36 +318,54 @@ class ReaderPlaybackController(
         onEngineLoaded: (ModelDescriptor) -> Unit,
     ): Boolean {
         val totalSentencesHint = TextChunker.intoSentences(effectiveText).size
-        val loaded =
-            runCatching {
-                // switchTo()/engine.load() blocks on synchronous weight loading (issue #18-4b) - off
-                // Main so generation never freezes the UI.
-                withContext(Dispatchers.IO) { graph.engineManager.switchTo(descriptor.engineId, descriptor) }
-                graph.engineManager.currentEngine ?: error("engine failed to load")
-            }
-        val engine = loaded.getOrNull()
-        if (engine == null) {
-            recordFailure(attempt, descriptor, voiceId, paramValues, documentId, startSentenceIndex, loaded.exceptionOrNull()!!)
-            return false
-        }
-        onEngineLoaded(descriptor)
         val params = SynthesisParams(paramValues)
         val totalWords = WordCounter.count(effectiveText)
-        notifier.start(totalSentencesHint)
-        val flow =
-            flow { emitAll(engine.synthesize(effectiveText, voiceId, params)) }
-                .requireSpeechPcm()
+        val synthesis = graph.engineManager.synthesize(
+            descriptor, voiceId, effectiveText, params,
+            onPhase = { phase ->
+                val label = when (phase) {
+                    InferencePhase.QUEUED -> "Queued for generation…"
+                    InferencePhase.LOADING -> "Loading voice…"
+                    InferencePhase.GENERATING -> "Generating…"
+                    else -> null
+                }
+                if (label != null && this.attempt === attempt) mutableState.update { it.copy(status = label) }
+            },
+            onLoaded = {
+                withContext(scope.coroutineContext.minusKey(Job)) {
+                    if (this@ReaderPlaybackController.attempt === attempt) {
+                        onEngineLoaded(descriptor)
+                        notifier.start(totalSentencesHint)
+                    }
+                }
+            },
+        )
+        val flow = flow {
+            val subject = "${descriptor.modelId}, voice=$voiceId"
+            graph.operationJournal.begin(
+                "reader generation", subject, "sentence=$startSentenceIndex remainingSentences=$totalSentencesHint",
+            ).use { entry ->
+                emitAll(synthesis.requireSpeechPcm().onEach {
+                    val count = attempt.session.producer.ready.value
+                    if (count % BREADCRUMB_SENTENCE_INTERVAL == 0) {
+                        entry.checkpoint("sentence=${startSentenceIndex + count} remainingSentences=$totalSentencesHint")
+                    }
+                })
+            }
+        }
                 .trackGeneration(descriptor.sampleRate, totalWords = totalWords, totalChunks = totalSentencesHint)
                 .onEach { (_, stats) ->
+                    if (this.attempt !== attempt) return@onEach
                     notifier.update(stats)
                     // "Loading voice…"/"Generating…" only cover the gap before audio exists; once
                     // the first chunk lands, the live stats readout takes over.
                     mutableState.update { it.copy(stats = stats, status = null) }
                 }.map { it.first }
         attempt.session.start(flow, totalSentencesHint)
-        attempt.session.state.first { it.isComplete || it.generationError != null }
+        attempt.session.awaitGenerationCompletion()
+        if (this.attempt !== attempt) return false
         notifier.clear()
-        val error = attempt.session.state.value.generationError
+        val error = attempt.session.producer.failure.value
         if (error != null) {
             recordFailure(attempt, descriptor, voiceId, paramValues, documentId, startSentenceIndex, error)
             return false
@@ -354,10 +389,11 @@ class ReaderPlaybackController(
         startSentenceIndex: Int,
         error: Throwable,
     ) {
-        notifier.clear()
+        if (this.attempt === attempt) notifier.clear()
         val status = graph.durableErrorLog.persistFailure(
             "reader", error, FailureContext.GENERATING, "${descriptor.displayName} (${descriptor.modelId}), voice=$voiceId",
         )
+        if (this.attempt !== attempt) return
         val s = attempt.session.state.value
         val heard = minOf(s.sentencesReady, s.currentSentence)
         val resumeIndex = startSentenceIndex + heard
@@ -452,6 +488,7 @@ class ReaderPlaybackController(
 
     private companion object {
         const val MILLIS_PER_SECOND = 1000L
+        const val BREADCRUMB_SENTENCE_INTERVAL = 8
 
         // Seconds of audio kept resident in RAM before long-document mode spills older chunks to
         // disk (issue #34) - same policy constant the old TtsViewModel used.

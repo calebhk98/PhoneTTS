@@ -1,10 +1,13 @@
 package com.phonetts.app.compare
 
 import com.phonetts.core.audio.buffer.GeneratedAudio
+import com.phonetts.core.registry.InferencePhase
+import com.phonetts.core.speech.PlaybackPhase
 import com.phonetts.core.store.DurableErrorLog
 import com.phonetts.core.store.FavoritesStore
 import com.phonetts.core.store.InMemoryDurableStore
 import com.phonetts.core.testing.testDescriptor
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -134,10 +137,66 @@ class TournamentControllerTest {
         assertTrue(DurableErrorLog(run.store).entries().isEmpty())
     }
 
+    @Test
+    fun secondVoiceAndPrefetchCompleteWhileFirstVoiceIsPlayingAndReplaysUseCache() = runTest {
+        val finishFirstPlayback = CompletableDeferred<Unit>()
+        val generated = mutableListOf<String>()
+        var firstStarted = false
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 4, audition = {
+            if (!firstStarted) {
+                firstStarted = true
+                finishFirstPlayback.await()
+            }
+        }) {
+            generated += it
+            validAudio()
+        }
+        run.controller.start()
+        runCurrent()
+
+        assertTrue(firstStarted)
+        assertEquals(1, run.state.playingSlot)
+        assertTrue(run.state.slot2Ready)
+        assertEquals(4, generated.size)
+        assertEquals(1, run.played.size)
+        finishFirstPlayback.complete(Unit)
+        runCurrent()
+        assertTrue(run.state.canPick)
+
+        run.controller.replayEntry(requireNotNull(run.state.slot1Id))
+        runCurrent()
+        run.controller.pickWinner(1)
+        runCurrent()
+        assertEquals(4, generated.distinct().size)
+        assertEquals(4, generated.size)
+    }
+
+    @Test
+    fun latePlaybackUpdateFromAnAbandonedRunCannotOverwriteTheNewPairing() = runTest {
+        val observers = mutableListOf<(PlaybackPhase, Throwable?) -> Unit>()
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 2, trackedPlay = { observer ->
+            observers += observer
+            observer(PlaybackPhase.PLAYING, null)
+            awaitCancellation()
+        }) { validAudio() }
+        run.controller.start()
+        runCurrent()
+        val stale = observers.single()
+        run.controller.stop()
+        run.controller.start()
+        runCurrent()
+        val current = run.state
+        stale(PlaybackPhase.COMPLETED, null)
+        assertEquals(current, run.state)
+        run.controller.stop()
+    }
+
     private class Fixture(
         scope: CoroutineScope,
         ioDispatcher: CoroutineDispatcher,
         count: Int,
+        audition: suspend () -> Unit = {},
+        trackedPlay: (suspend ((PlaybackPhase, Throwable?) -> Unit) -> Unit)? = null,
         audio: (String) -> Flow<FloatArray>,
     ) {
         val store = InMemoryDurableStore()
@@ -146,8 +205,22 @@ class TournamentControllerTest {
             private set
         val controller = TournamentController(
             scope = scope,
-            generate = { descriptor, _, _ -> audio(descriptor.modelId) },
-            play = { generated, _ -> played += generated },
+            generate = { descriptor, _, _, phase ->
+                flow {
+                    phase(InferencePhase.GENERATING)
+                    audio(descriptor.modelId).collect { emit(it) }
+                }
+            },
+            play = { generated, _, _, observer ->
+                if (trackedPlay == null) {
+                    played += generated
+                    observer(PlaybackPhase.PLAYING, null)
+                    audition()
+                    observer(PlaybackPhase.COMPLETED, null)
+                } else {
+                    trackedPlay(observer)
+                }
+            },
             save = { _, _, _ -> error("unexpected save") },
             currentText = { "Tournament example." },
             currentState = { state },

@@ -137,6 +137,7 @@ data class DownloadReview(
 
 enum class LocalModelStatus {
     NOT_DOWNLOADED,
+    INCOMPLETE,
     ENGINE_CONFIGURED,
     ENGINE_REQUIRED,
 }

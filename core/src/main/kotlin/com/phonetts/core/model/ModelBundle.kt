@@ -15,6 +15,8 @@ data class ModelBundle(
     val fileNames: Set<String>,
     val sideFiles: Map<String, String> = emptyMap(),
     val rootPath: String? = null,
+    val source: ModelSource? = null,
+    val hasPendingDownload: Boolean = false,
 ) {
     /** True if a file with this exact relative name is present in the bundle. */
     fun hasFile(name: String): Boolean = name in fileNames

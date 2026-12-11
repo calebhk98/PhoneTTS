@@ -1,6 +1,8 @@
 package com.phonetts.core.diagnostics
 
 import com.phonetts.core.download.hf.HfRateLimitedException
+import com.phonetts.core.model.ModelProblem
+import com.phonetts.core.model.ModelResolutionException
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -73,15 +75,12 @@ class FailureExplainerTest {
     }
 
     @Test
-    fun userPickRequiredIsMatchedByNameSinceCoreCannotImportAppsExceptionType() {
-        // :core cannot depend on :app's com.phonetts.app.UserPickRequiredException - a same-simple-name
-        // stand-in proves the matching is name-based, exactly as documented.
-        class UserPickRequiredException : Exception("could not identify model 'x' - a manual engine pick is required")
+    fun unsupportedFormatReportsItsSpecificReason() {
+        val issue = ModelResolutionException(ModelProblem.UNSUPPORTED_FORMAT, "Choose an Android export.")
+        val message = FailureExplainer.explain(issue, FailureContext.IMPORTING)
 
-        val message = FailureExplainer.explain(UserPickRequiredException(), FailureContext.IMPORTING)
-
-        assertTrue(message.contains("couldn't automatically identify"), message)
-        assertTrue(message.contains("pick its engine manually"), message)
+        assertTrue(message.contains("Unsupported file format"), message)
+        assertTrue(message.contains("Choose an Android export"), message)
     }
 
     @Test

@@ -110,7 +110,6 @@ class ScreenSmokeTest {
                 TtsScreen(
                     viewModel = ttsViewModel,
                     onNavigate = {},
-                    appVersion = "test",
                     sleepTimer = SleepTimerHandle.None,
                 )
             },
