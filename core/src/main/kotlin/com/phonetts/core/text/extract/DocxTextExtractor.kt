@@ -30,10 +30,12 @@ class DocxTextExtractor : TextExtractor {
     private fun readZipEntry(
         bytes: ByteArray,
         entryName: String,
-    ): String? =
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip -> readZipEntry(zip, entryName) }
+    ): String? = ZipInputStream(ByteArrayInputStream(bytes)).use { zip -> readZipEntry(zip, entryName) }
 
-    private fun readZipEntry(zip: ZipInputStream, entryName: String): String? {
+    private fun readZipEntry(
+        zip: ZipInputStream,
+        entryName: String,
+    ): String? {
         var remaining = BoundedDocumentRead.DEFAULT_LIMIT_BYTES
         var entry = zip.nextEntry
         while (entry != null) {

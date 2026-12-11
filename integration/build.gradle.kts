@@ -23,7 +23,7 @@ dependencies {
     // Desktop ONNX Runtime (the JVM twin of the app's onnxruntime-android) so the end-to-end
     // auto-load test can run the REAL engines' synthesize() over a real model on plain JVM,
     // exactly as the app would on-device - only the platform backend differs, not our code.
-    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+    testImplementation(libs.onnxruntime.jvm)
 
     // Every engine module on the test classpath - discovered by ServiceLoader, never named here.
     // This comment used to sit directly above five hand-written module names, and the other ten

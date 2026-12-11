@@ -21,7 +21,7 @@ Use the [readiness report](readiness-report.md), [licensing review](licensing.md
 
 Change shared code through reviewed pull requests to `main`. Open a normal merge from `main` to `play-store`; preserve the first-parent history of the release branch. Play version codes are 100,000 plus the first-parent commit count, so each forward first-parent release commit increases the code. Rebuilding the same commit retains its code. To ship a rollback, make a new revert commit and verify its higher code. The GitHub version calculation and package updater remain in place.
 
-The Play workflow tests the flavor, builds the eSpeak-enabled release, validates its merged manifest and packaged native libraries, validates AAB/APK alignment, and uploads the bundle and `en-US` notes to the GitHub Actions run. Review the run before using the artifact. PR validation uses no Play credentials. The workflow prepares artifacts for future testing-track upload and does not invoke Play publishing APIs.
+The Play workflow tests the flavor, builds the eSpeak-enabled release, validates its merged manifest and packaged native libraries, validates AAB/APK alignment, and uploads the bundle and `en-US` notes to the GitHub Actions run. Review the run before using the artifact. PR validation uses no Play credentials. Keep user-facing entries in `CHANGELOG.md`. The build uses a changed Unreleased section or groups relevant merged PR titles for notes. The workflow prepares artifacts for future testing-track upload and does not invoke Play publishing APIs.
 
 For a local owner-authorized Release build, use JDK 17 and the Android SDK. Install the Gradle-pinned SDK/NDK and prepare eSpeak source and phoneme data with `scripts/prepare-android-native.sh`. Export `PLAY_APPLICATION_ID` and the four signing inputs listed by Gradle, using `PLAY_UPLOAD_KEYSTORE` for the local file path in place of the base64 secret. Load credentials from a vault or an interactive shell and keep them out of command history and project properties.
 
@@ -46,3 +46,7 @@ Verify the upload certificate with `keytool -printcert -jarfile app/build/output
 6. Submit production only after owner review and production access. For subsequent updates, use staged rollout where available and monitor pre-launch/device feedback. Halt a rollout if needed and prepare a forward fix or revert with a greater code. Locally incrementing or reuploading a previously used code does not downgrade Play installations.
 
 Future automated uploads should use an explicitly requested internal or closed track only, via the supported Android Publisher API, a scoped account with only testing-track permissions, and a protected GitHub environment. Keep production submission manual.
+
+## Proposed media playback declaration
+
+For the media playback foreground service, explain that a user starts speech in the Reader and can keep listening while the app is backgrounded or the screen is locked. The service keeps the active playback controls available through Android's media session. Interrupting the service can stop playback and remove those controls. Users can stop the session in the Reader or with the media controls. Record the demonstration from the actual device-tested release using the [store listing worksheet](store-listing.md).

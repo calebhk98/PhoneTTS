@@ -35,6 +35,7 @@ sealed interface AutomationResult {
  */
 object AutomationPlanner {
     const val MAX_TEXT_CHARS = 100_000
+
     /**
      * Resolve [request] against the models in [catalog] (typically `ModelCatalog.list()`).
      * Guard-claused (never-nesting): each precondition returns an [AutomationResult.Invalid] early.

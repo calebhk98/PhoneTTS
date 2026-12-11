@@ -18,18 +18,20 @@ data class HfModelInfo(
     val gated: JsonElement? = null,
 ) {
     val publisher: String? get() = author?.takeIf { it.isNotBlank() } ?: id.substringBefore('/', "").ifBlank { null }
-    val licenseId: String? get() = cardString("license") ?: tags.firstNotNullOfOrNull {
-        it.removePrefix("license:").takeIf { license -> it.startsWith("license:") && license.isNotBlank() }
-    }
+    val licenseId: String? get() =
+        cardString("license") ?: tags.firstNotNullOfOrNull {
+            it.removePrefix("license:").takeIf { license -> it.startsWith("license:") && license.isNotBlank() }
+        }
     val licenseName: String? get() = cardString("license_name")
     val requiresAccess: Boolean get() = (gated as? JsonPrimitive)?.contentOrNull?.let { it in GATED_VALUES } == true
 
-    val licenseLink: String? get() = cardString("license_link")?.let { link ->
-        runCatching {
-            val uri = URI(HfEndpoints.modelPageUrl(id) + "/blob/${HfCatalog.DEFAULT_REVISION}/").resolve(link)
-            uri.toString().takeIf { uri.scheme == "https" && uri.host != null && uri.userInfo == null }
-        }.getOrNull()
-    }
+    val licenseLink: String? get() =
+        cardString("license_link")?.let { link ->
+            runCatching {
+                val uri = URI(HfEndpoints.modelPageUrl(id) + "/blob/${HfCatalog.DEFAULT_REVISION}/").resolve(link)
+                uri.toString().takeIf { uri.scheme == "https" && uri.host != null && uri.userInfo == null }
+            }.getOrNull()
+        }
 
     val knownRestrictions: List<String> get() {
         val cc = licenseId?.lowercase().orEmpty()

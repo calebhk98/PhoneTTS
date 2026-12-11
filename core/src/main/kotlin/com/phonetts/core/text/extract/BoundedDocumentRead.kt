@@ -7,7 +7,10 @@ import java.io.InputStream
 object BoundedDocumentRead {
     const val DEFAULT_LIMIT_BYTES = 32 * 1024 * 1024
 
-    fun read(input: InputStream, limitBytes: Int = DEFAULT_LIMIT_BYTES): ByteArray {
+    fun read(
+        input: InputStream,
+        limitBytes: Int = DEFAULT_LIMIT_BYTES,
+    ): ByteArray {
         require(limitBytes >= 0)
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)

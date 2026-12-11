@@ -111,8 +111,13 @@ fun noteGroup(title: String): String? = when {
     else -> null
 }
 
-fun mergedPullRequestNotes(): String {
-    val previous = commitOutput("describe", "--tags", "--first-parent", "--match", "v[0-9]*", "--abbrev=0", "HEAD^")
+fun previousReleaseTag(): String =
+    commitOutput("describe", "--tags", "--first-parent", "--match", "v[0-9]*", "--abbrev=0", "HEAD^")
+
+fun unreleasedChanges(changelog: String): String =
+    changelog.substringAfter("## Unreleased", "").substringBefore("\n## ").trim()
+
+fun mergedPullRequestNotes(previous: String): String {
     if (previous.isEmpty()) return ""
     val commits = commitOutput("log", "--first-parent", "--format=%s%n%b%x00", "$previous..HEAD")
     val entries = commits.split('\u0000').mapNotNull { commit ->
@@ -134,15 +139,16 @@ fun mergedPullRequestNotes(): String {
 val generateReleaseNotes = tasks.register("generateReleaseNotes") {
     inputs.file(changelog)
     inputs.property("head", providers.provider { commitOutput("rev-parse", "HEAD") })
-    inputs.property("previousTag", providers.provider {
-        commitOutput("describe", "--tags", "--first-parent", "--match", "v[0-9]*", "--abbrev=0", "HEAD^")
-    })
+    inputs.property("previousTag", providers.provider { previousReleaseTag() })
     outputs.dir(releaseAssets)
     doLast {
         val text = changelog.asFile.readText()
-        val unreleased = text.substringAfter("## Unreleased", "").substringBefore("\n## ").trim()
-        val latest = unreleased.takeIf { entry -> entry.lineSequence().any { it.startsWith("- ") } }
-            ?: mergedPullRequestNotes().ifBlank { "See the release history for earlier changes." }
+        val previous = previousReleaseTag()
+        val unreleased = unreleasedChanges(text)
+        val previousUnreleased = unreleasedChanges(commitOutput("show", "$previous:CHANGELOG.md"))
+        val latest = unreleased.takeIf { entry ->
+            entry != previousUnreleased && entry.lineSequence().any { it.startsWith("- ") }
+        } ?: mergedPullRequestNotes(previous).ifBlank { "See the release history for earlier changes." }
         val output = releaseAssets.get().asFile.apply { mkdirs() }
         output.resolve("whats-new.md").writeText("$latest\n")
         output.resolve("changelog.md").writeText(text)
