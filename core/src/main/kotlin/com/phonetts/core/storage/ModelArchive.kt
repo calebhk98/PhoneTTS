@@ -43,7 +43,12 @@ object ModelArchive {
         return Export(exportable.size, folders.size - exportable.size)
     }
 
-    private fun writeFile(zip: ZipOutputStream, root: File, file: File, checkActive: () -> Unit) {
+    private fun writeFile(
+        zip: ZipOutputStream,
+        root: File,
+        file: File,
+        checkActive: () -> Unit,
+    ) {
         checkActive()
         zip.putNextEntry(ZipEntry(file.relativeTo(root).invariantSeparatorsPath))
         file.inputStream().use { source -> cancellable(source, checkActive).copyTo(zip) }
@@ -80,7 +85,11 @@ object ModelArchive {
         }
     }
 
-    private fun checkCompletion(zip: ZipInputStream, entry: ZipEntry, hasModels: Boolean) {
+    private fun checkCompletion(
+        zip: ZipInputStream,
+        entry: ZipEntry,
+        hasModels: Boolean,
+    ) {
         require(!entry.isDirectory && hasModels && zip.read() == -1 && zip.nextEntry == null) {
             "Invalid model backup completion marker."
         }
@@ -109,12 +118,16 @@ object ModelArchive {
         return stage.resolve(segments.first())
     }
 
-    private fun entriesOrNull(root: File, model: File): List<File>? {
-        val entries = model.walkTopDown().onEnter { folder ->
-            require(folder.canonicalFile == folder.absoluteFile) { "A model contains a filesystem link." }
-            if (folder != model) pathSegments(folder.relativeTo(root).invariantSeparatorsPath)
-            true
-        }.onFail { _, error -> throw error }.filter { it != model }.take(MAX_ENTRIES + 1).toList()
+    private fun entriesOrNull(
+        root: File,
+        model: File,
+    ): List<File>? {
+        val entries =
+            model.walkTopDown().onEnter { folder ->
+                require(folder.canonicalFile == folder.absoluteFile) { "A model contains a filesystem link." }
+                if (folder != model) pathSegments(folder.relativeTo(root).invariantSeparatorsPath)
+                true
+            }.onFail { _, error -> throw error }.filter { it != model }.take(MAX_ENTRIES + 1).toList()
         require(entries.size <= MAX_ENTRIES) { "Too many entries in the model folder." }
         if (entries.isEmpty() || entries.any { it.name.endsWith(DirectoryBundleReader.DOWNLOAD_SUFFIX) }) return null
         return entries.filter { it.isFile }.onEach { file ->
@@ -130,16 +143,22 @@ object ModelArchive {
         return segments
     }
 
-    private fun cancellable(input: InputStream, checkActive: () -> Unit) =
-        object : InputStream() {
-            override fun read(): Int {
-                checkActive()
-                return input.read()
-            }
-
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                checkActive()
-                return input.read(buffer, offset, length)
-            }
+    private fun cancellable(
+        input: InputStream,
+        checkActive: () -> Unit,
+    ) = object : InputStream() {
+        override fun read(): Int {
+            checkActive()
+            return input.read()
         }
+
+        override fun read(
+            buffer: ByteArray,
+            offset: Int,
+            length: Int,
+        ): Int {
+            checkActive()
+            return input.read(buffer, offset, length)
+        }
+    }
 }

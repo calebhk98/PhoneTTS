@@ -15,44 +15,54 @@ import kotlin.test.assertFalse
 
 class ModelArchiveTest {
     @Test
-    fun roundTripPreservesFoldersAndSkipsInterruptedDownloads() = withStorage { root, stage ->
-        root.resolve("model/runtime").mkdirs()
-        root.resolve("model/model.onnx").writeText("weights")
-        root.resolve("model/runtime/config.json").writeText("{}")
-        root.resolve("incomplete").mkdir()
-        root.resolve("incomplete/model.onnx${DirectoryBundleReader.DOWNLOAD_SUFFIX}").writeText("partial")
-        val bytes = ByteArrayOutputStream()
+    fun roundTripPreservesFoldersAndSkipsInterruptedDownloads() =
+        withStorage { root, stage ->
+            root.resolve("model/runtime").mkdirs()
+            root.resolve("model/model.onnx").writeText("weights")
+            root.resolve("model/runtime/config.json").writeText("{}")
+            root.resolve("incomplete").mkdir()
+            root.resolve("incomplete/model.onnx${DirectoryBundleReader.DOWNLOAD_SUFFIX}").writeText("partial")
+            val bytes = ByteArrayOutputStream()
 
-        val export = ModelArchive.write(root, bytes)
-        val restored = ModelArchive.extract(bytes.toByteArray().inputStream(), stage, { AMPLE_BYTES })
+            val export = ModelArchive.write(root, bytes)
+            val restored = ModelArchive.extract(bytes.toByteArray().inputStream(), stage, { AMPLE_BYTES })
 
-        assertEquals(ModelArchive.Export(1, 1), export)
-        assertEquals(listOf("model"), restored.map { it.name })
-        assertEquals("weights", stage.resolve("model/model.onnx").readText())
-        assertEquals("{}", stage.resolve("model/runtime/config.json").readText())
-    }
+            assertEquals(ModelArchive.Export(1, 1), export)
+            assertEquals(listOf("model"), restored.map { it.name })
+            assertEquals("weights", stage.resolve("model/model.onnx").readText())
+            assertEquals("{}", stage.resolve("model/runtime/config.json").readText())
+        }
 
     @Test
-    fun rejectsPathsOutsideTheStagingDirectory() = withStorage { _, stage ->
-        for (name in listOf("../outside", "model/../outside", "model\\outside", "model/./same")) {
-            assertFailsWith<IllegalArgumentException> { ModelArchive.extract(archive(name), stage, { AMPLE_BYTES }) }
+    fun rejectsPathsOutsideTheStagingDirectory() =
+        withStorage { _, stage ->
+            for (name in listOf("../outside", "model/../outside", "model\\outside", "model/./same")) {
+                assertFailsWith<IllegalArgumentException> {
+                    ModelArchive.extract(
+                        archive(name),
+                        stage,
+                        { AMPLE_BYTES },
+                    )
+                }
+            }
+            assertFalse(stage.parentFile.resolve("outside").exists())
         }
-        assertFalse(stage.parentFile.resolve("outside").exists())
-    }
 
     @Test
-    fun refusesBackupsWithoutCompletionMarker() = withStorage { _, stage ->
-        assertFailsWith<IllegalStateException> {
-            ModelArchive.extract(archive("model/weights"), stage, { AMPLE_BYTES })
+    fun refusesBackupsWithoutCompletionMarker() =
+        withStorage { _, stage ->
+            assertFailsWith<IllegalStateException> {
+                ModelArchive.extract(archive("model/weights"), stage, { AMPLE_BYTES })
+            }
         }
-    }
 
     @Test
-    fun enforcesStorageBudgetDuringExtraction() = withStorage { _, stage ->
-        assertFailsWith<IOException> {
-            ModelArchive.extract(archive("model/weights"), stage, { 0L })
+    fun enforcesStorageBudgetDuringExtraction() =
+        withStorage { _, stage ->
+            assertFailsWith<IOException> {
+                ModelArchive.extract(archive("model/weights"), stage, { 0L })
+            }
         }
-    }
 
     private fun withStorage(block: (File, File) -> Unit) {
         val temp = createTempDirectory().toFile()
