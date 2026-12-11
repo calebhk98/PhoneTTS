@@ -18,7 +18,6 @@ import com.phonetts.app.sideload.SideloadCoordinator
 import com.phonetts.app.store.FilesDurableStore
 import com.phonetts.app.text.EspeakPhonemizer
 import com.phonetts.app.textimport.FileTextImporter
-import com.phonetts.app.update.ApkUpdateDownloader
 import com.phonetts.core.download.hf.HfCatalog
 import com.phonetts.core.engine.EngineContext
 import com.phonetts.core.engine.PlatformServices
@@ -51,7 +50,6 @@ import com.phonetts.core.store.DurableErrorLog
 import com.phonetts.core.store.FavoritesStore
 import com.phonetts.core.sideload.ModelImporter
 import com.phonetts.core.storage.ModelStorageMigrator
-import com.phonetts.core.update.UpdateChecker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -174,16 +172,6 @@ class AppGraph(context: Context) {
     // storage (issue #4/#5) rebuilds it via [relocateStorage] rather than mutating it in place.
     var hfDownloader: HfDownloader = HfDownloader(modelsBaseDir(), importer, errorLog = durableErrorLog, journal = operationJournal)
         private set
-
-    // Checks GitHub Releases for a newer APK than the running build (BuildConfig.VERSION_NAME) and
-    // only ever OFFERS it - never force-updates (the UI shows a dismissible banner). Fail-closed.
-    val updateChecker = UpdateChecker(HttpUrlConnectionClient())
-
-    // Fetches that APK ourselves, with progress + SHA-256 verification, rather than handing the URL
-    // to the browser - GitHub's asset URL redirects to a short-lived signed link that a queued or
-    // retried browser download outlives, which is why those downloads "never finished". See
-    // ApkUpdateDownloader's kdoc.
-    val apkUpdateDownloader = ApkUpdateDownloader(appContext.cacheDir, durableErrorLog)
 
     // Manage (list sizes / delete) downloaded models. File I/O is injected so :core stays pure;
     // deleting the loaded model unloads it first and forgets its saved override (PrefsOverrideStore

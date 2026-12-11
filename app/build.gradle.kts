@@ -1,8 +1,5 @@
-// Android application module. This is NOT in the default build (settings.gradle.kts keeps
-// include(":app") commented out) until an Android SDK is available. It hosts the platform
-// side of the app: Compose UI, the AudioTrack sink, ONNX/LLM runtimes, concrete engines, the
-// SharedPreferences-backed OverrideStore, and the downloader. All model facts still come from
-// :core descriptors - never hardcoded here.
+import java.security.KeyStore
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -42,8 +39,7 @@ val buildNative = buildEspeak || buildCosyVoice
 // out full history (fetch-depth: 0) so the count is correct there.
 val VERSION_MAJOR_MINOR = "0.1"
 // Anchored to 2 so the first automated release (main's first-parent count reaches 4 once this lands)
-// is 0.1.2 - clearing the already published 0.1.0/0.1.1. Keep in sync with `base=` in
-// .github/workflows/android.yml.
+// is 0.1.2, clearing the already published 0.1.0/0.1.1.
 val VERSION_BASE_MERGES = 2
 
 fun mainMergeCount(): Int =
@@ -67,15 +63,40 @@ val versionParts = VERSION_MAJOR_MINOR.split(".")
 val autoVersionCode =
     (versionParts[0].toInt() * 1_000_000 + versionParts[1].toInt() * 1_000 + patchNumber).coerceAtLeast(1)
 
+val sdkApi = libs.versions.android.sdk.get().toInt()
+val playAppId = providers.environmentVariable("PLAY_APPLICATION_ID").orNull
+val playSigningNames = listOf("PLAY_UPLOAD_KEYSTORE", "PLAY_KEYSTORE_PASSWORD", "PLAY_KEY_ALIAS", "PLAY_KEY_PASSWORD")
+val playSigning = playSigningNames.map { providers.environmentVariable(it).orNull }
+val signPlay = playSigning.any { it != null }
+val githubKeystore = rootProject.file("keystore/phonetts-debug.keystore")
+val playVersionCode = 100_000 + mainMerges
+if (signPlay) {
+    require(playSigning.all { !it.isNullOrBlank() }) { "Set all Play signing environment variables." }
+    require(!playAppId.isNullOrBlank() && playAppId != "com.phonetts" &&
+        playAppId.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) {
+        "Set PLAY_APPLICATION_ID to the approved Play package ID, distinct from com.phonetts."
+    }
+    require(mainMerges > 0 && playVersionCode <= 2_100_000_000) { "Play releases need full Git history and a valid version code." }
+    val uploadStore = rootProject.file(checkNotNull(playSigning[0]))
+    require(uploadStore.isFile) { "The Play upload keystore does not exist." }
+    val upload = KeyStore.getInstance(uploadStore, checkNotNull(playSigning[1]).toCharArray())
+    val alias = checkNotNull(playSigning[2])
+    require(upload.isKeyEntry(alias)) { "The Play upload alias must identify a signing key." }
+    val committed = KeyStore.getInstance(githubKeystore, "android".toCharArray())
+    require(!upload.getCertificate(alias).encoded.contentEquals(committed.getCertificate("androiddebugkey").encoded)) {
+        "The committed GitHub certificate cannot sign a Play upload."
+    }
+}
+
 android {
     namespace = "com.phonetts.app"
-    compileSdk = 35
+    compileSdk = sdkApi
 
     defaultConfig {
         applicationId = "com.phonetts"
         buildConfigField("String", "MEDIAPIPE_AUDIO_VERSION", "\"${libs.versions.mediapipe.tasks.audio.get()}\"")
         minSdk = 24
-        targetSdk = 35
+        targetSdk = sdkApi
         versionCode = autoVersionCode
         versionName = autoVersionName
 
@@ -123,12 +144,7 @@ android {
         }
     }
 
-    // Pinned once a real build (issue #13) confirmed a known-good version: this is the NDK AGP
-    // auto-selected and successfully compiled/linked the espeak-ng JNI bridge against (arm64-v8a +
-    // armeabi-v7a) end to end. Pinning keeps CI and local builds deterministic instead of AGP
-    // silently downloading whatever its own default happens to be. Any NDK r23+ works for CMake
-    // 3.22.1 compatibility; bump deliberately if a future native bridge needs a newer one.
-    ndkVersion = "27.0.12077973"
+    ndkVersion = libs.versions.android.ndk.get()
 
     buildFeatures {
         compose = true
@@ -179,33 +195,44 @@ android {
     }
 
     signingConfigs {
-        // A STABLE debug key committed at keystore/phonetts-debug.keystore, so every build - local or
-        // CI, on any machine - signs with the SAME certificate. Without this, each CI runner
-        // auto-generates its own throwaway ~/.android/debug.keystore, so consecutive released APKs had
-        // DIFFERENT signatures and Android refused to update one over another ("App not installed" /
-        // signatures-do-not-match), forcing a full uninstall+reinstall for every update. This is a
-        // debug certificate with the well-known "android" password and grants no security, so
-        // committing it is safe for a personal, sideloaded app. (A real Play release key would live in
-        // a CI secret instead - see issue #51.)
-        getByName("debug") {
-            storeFile = rootProject.file("keystore/phonetts-debug.keystore")
+        // Existing APK releases and local GitHub builds must keep the same certificate.
+        create("githubDistribution") {
+            storeFile = githubKeystore
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        if (signPlay) {
+            create("playUpload") {
+                storeFile = rootProject.file(checkNotNull(playSigning[0]))
+                storePassword = playSigning[1]
+                keyAlias = playSigning[2]
+                keyPassword = playSigning[3]
+            }
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            signingConfig = signingConfigs.getByName("githubDistribution")
+            buildConfigField("boolean", "GITHUB_DISTRIBUTION", "true")
+        }
+        create("play") {
+            dimension = "distribution"
+            applicationId = playAppId ?: "com.phonetts.play"
+            versionCode = playVersionCode
+            if (signPlay) signingConfig = signingConfigs.getByName("playUpload")
+            buildConfigField("boolean", "GITHUB_DISTRIBUTION", "false")
+        }
     }
 
     buildTypes {
-        // The published APK is the DEBUG build (see .github/workflows/android.yml), so the stable
-        // signingConfig above is what actually ships; it's applied to the debug type automatically.
         release {
-            // R8/shrinking is OFF until validated on-device: proguard-rules.pro already carries the
-            // critical keeps (ServiceLoader EngineProviders, kotlinx.serialization) for when it's enabled.
+            // Keep the current R8 behavior until engine discovery is tested with shrinking.
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Sign release with the same stable key so a release APK is also installable over a debug
-            // one during personal sideloading (CI ships debug today; this keeps them interchangeable).
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -219,6 +246,12 @@ android {
                 version = "3.22.1"
             }
         }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withFlavor("distribution" to "github").withBuildType("debug")) { variant ->
+        checkNotNull(variant.signingConfig).setConfig(android.signingConfigs.getByName("githubDistribution"))
     }
 }
 
