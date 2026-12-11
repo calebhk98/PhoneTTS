@@ -8,7 +8,7 @@ import com.phonetts.app.playback.GenerationNotifier
 import com.phonetts.core.audio.AudioSink
 import com.phonetts.core.audio.buffer.ChunkSpill
 import com.phonetts.core.audio.buffer.GeneratedAudio
-import com.phonetts.core.audio.requireSpeechPcm
+import com.phonetts.core.audio.requirePositionedSpeechPcm
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.metrics.GenerationStats
@@ -18,6 +18,7 @@ import com.phonetts.core.metrics.trackGeneration
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.prefs.DocumentPosition
 import com.phonetts.core.registry.InferencePhase
+import com.phonetts.core.speech.SentenceChunkIndex
 import com.phonetts.core.speech.SpeechSession
 import com.phonetts.core.text.TextChunker
 import kotlinx.coroutines.CoroutineScope
@@ -47,7 +48,7 @@ import kotlinx.coroutines.withContext
  * One [Attempt] (a [SpeechSession] plus the document sentence its buffer starts at) is retained at a
  * time, keyed by model+voice+text+params ([GenKey]) exactly like the old `GenSession`/`GenKey` pair -
  * so skipping/seeking within one document reuses the same generation instead of restarting it, and a
- * document/voice/param change abandons the old one via [Attempt.covers] failing to match.
+ * document/voice/param change abandons the old one via a missing buffered sentence.
  *
  * Playback goes through the shared [player] ([SpeechPlayer]) so this screen barges in on (and is
  * barged in on by) Compare/Mix Voices sharing the same physical output.
@@ -118,13 +119,21 @@ class ReaderPlaybackController(
     ) {
         var lastRecordedSamples = 0L
 
-        fun covers(sentence: Int): Boolean {
-            if (sentence < fromSentence) return false
-            val index = sentence - fromSentence
-            return index < session.state.value.sentencesReady || (index == 0 && session.state.value.generationError == null)
+        val chunkIndex = SentenceChunkIndex()
+
+        fun bufferIndexFor(sentence: Int): Int? {
+            val snapshot = session.state.value
+            val index = chunkIndex.firstChunkOf(sentence - fromSentence, snapshot.sentencesReady)
+            return index ?: 0.takeIf { sentence == fromSentence && snapshot.generationError == null }
         }
 
-        fun bufferIndexFor(sentence: Int): Int = sentence - fromSentence
+        fun documentSentence(
+            chunk: Int,
+            available: Int,
+        ): Int = fromSentence + chunkIndex.sentenceAt(chunk, available)
+
+        fun readySentenceCount(available: Int): Int =
+            if (available == 0) 0 else chunkIndex.sentenceAt(available - 1, available) + 1
 
         fun sampleCountUpTo(localIndex: Int): Long = session.producer.audio.sampleCountUpTo(localIndex)
     }
@@ -166,12 +175,13 @@ class ReaderPlaybackController(
     ) {
         val key = keyFor(selection)
         setTotalEstimate(selection, startSentenceIndex)
-        val reusable = attempt?.takeIf { it.key == key && it.covers(startSentenceIndex) }
-        if (reusable != null) {
-            if (reusable.bufferIndexFor(startSentenceIndex) < reusable.session.producer.ready.value) {
+        val reusable = attempt?.takeIf { it.key == key }
+        val offset = reusable?.bufferIndexFor(startSentenceIndex)
+        if (reusable != null && offset != null) {
+            if (offset < reusable.session.producer.ready.value) {
                 traceSpeech("cache hit reader model=${selection.descriptor.modelId} sentence=$startSentenceIndex")
             }
-            playAttempt(reusable, outputSink, reusable.bufferIndexFor(startSentenceIndex))
+            playAttempt(reusable, outputSink, offset)
             return
         }
         val fresh = createAttempt(selection, startSentenceIndex)
@@ -298,7 +308,6 @@ class ReaderPlaybackController(
                         selection.voiceId,
                         selection.paramValues,
                         effectiveText,
-                        startSentenceIndex,
                         documentId,
                         onEngineLoaded,
                     )
@@ -313,14 +322,13 @@ class ReaderPlaybackController(
         voiceId: String,
         paramValues: Map<String, Float>,
         effectiveText: String,
-        startSentenceIndex: Int,
         documentId: String,
         onEngineLoaded: (ModelDescriptor) -> Unit,
     ): Boolean {
         val totalSentencesHint = TextChunker.intoSentences(effectiveText).size
         val params = SynthesisParams(paramValues)
         val totalWords = WordCounter.count(effectiveText)
-        val synthesis = graph.engineManager.synthesize(
+        val synthesis = graph.engineManager.synthesizeWithPositions(
             descriptor, voiceId, effectiveText, params,
             onPhase = { phase ->
                 val label = when (phase) {
@@ -340,22 +348,26 @@ class ReaderPlaybackController(
                 }
             },
         )
+        var sentence = -1
         val flow = flow {
             val subject = "${descriptor.modelId}, voice=$voiceId"
             graph.operationJournal.begin(
-                "reader generation", subject, "sentence=$startSentenceIndex remainingSentences=$totalSentencesHint",
+                "reader generation", subject, "sentence=${attempt.fromSentence} remainingSentences=$totalSentencesHint",
             ).use { entry ->
-                emitAll(synthesis.requireSpeechPcm().onEach {
-                    val count = attempt.session.producer.ready.value
-                    if (count % BREADCRUMB_SENTENCE_INTERVAL == 0) {
-                        entry.checkpoint("sentence=${startSentenceIndex + count} remainingSentences=$totalSentencesHint")
+                emitAll(synthesis.requirePositionedSpeechPcm().map { chunk ->
+                    if (sentence != chunk.sentenceIndex && chunk.sentenceIndex % BREADCRUMB_SENTENCE_INTERVAL == 0) {
+                        entry.checkpoint("sentence=${attempt.fromSentence + chunk.sentenceIndex} remainingSentences=$totalSentencesHint")
                     }
+                    sentence = chunk.sentenceIndex
+                    attempt.chunkIndex.append(sentence)
+                    chunk.samples
                 })
             }
         }
                 .trackGeneration(descriptor.sampleRate, totalWords = totalWords, totalChunks = totalSentencesHint)
-                .onEach { (_, stats) ->
+                .onEach { (_, measured) ->
                     if (this.attempt !== attempt) return@onEach
+                    val stats = measured.copy(chunksDone = sentence + 1)
                     notifier.update(stats)
                     // "Loading voice…"/"Generating…" only cover the gap before audio exists; once
                     // the first chunk lands, the live stats readout takes over.
@@ -367,7 +379,7 @@ class ReaderPlaybackController(
         notifier.clear()
         val error = attempt.session.producer.failure.value
         if (error != null) {
-            recordFailure(attempt, descriptor, voiceId, paramValues, documentId, startSentenceIndex, error)
+            recordFailure(attempt, descriptor, voiceId, paramValues, documentId, error)
             return false
         }
         graph.documentMemory.forget(documentId)
@@ -376,9 +388,7 @@ class ReaderPlaybackController(
         return true
     }
 
-    // The resume point must follow what has been HEARD, not what has been generated (issue #28's
-    // original bug) - min(sentencesReady, currentSentence) is exactly that: currentSentence only
-    // ever advances via the consumer actually delivering a chunk to the sink.
+    // Map the consumer's played chunk position to the document sentence for error recovery.
     @Suppress("LongParameterList")
     private suspend fun recordFailure(
         attempt: Attempt,
@@ -386,7 +396,6 @@ class ReaderPlaybackController(
         voiceId: String,
         paramValues: Map<String, Float>,
         documentId: String,
-        startSentenceIndex: Int,
         error: Throwable,
     ) {
         if (this.attempt === attempt) notifier.clear()
@@ -395,8 +404,7 @@ class ReaderPlaybackController(
         )
         if (this.attempt !== attempt) return
         val s = attempt.session.state.value
-        val heard = minOf(s.sentencesReady, s.currentSentence)
-        val resumeIndex = startSentenceIndex + heard
+        val resumeIndex = attempt.documentSentence(s.currentSentence, s.sentencesReady)
         val speed = SynthesisParams(paramValues).speed
         graph.documentMemory.record(DocumentPosition(documentId, descriptor.engineId, voiceId, speed, resumeIndex, descriptor.modelId))
         mutableState.update {
@@ -415,7 +423,8 @@ class ReaderPlaybackController(
     ) {
         val a = attempt ?: return
         if (descriptor == null || voiceId == null || documentId == null) return
-        val heard = a.fromSentence + a.session.state.value.currentSentence
+        val snapshot = a.session.state.value
+        val heard = a.documentSentence(snapshot.currentSentence, snapshot.sentencesReady)
         if (heard <= 0) return
         graph.documentMemory.record(DocumentPosition(documentId, descriptor.engineId, voiceId, speed, heard, descriptor.modelId))
         mutableState.update { it.copy(resumeSentenceIndex = heard) }
@@ -443,8 +452,9 @@ class ReaderPlaybackController(
                             playing = s.isPlaying,
                             paused = s.isPaused,
                             generating = s.isGenerating,
-                            sentencesReady = s.sentencesReady,
-                            currentSentenceIndex = if (active) attempt.fromSentence + s.currentSentence else null,
+                            sentencesReady = attempt.readySentenceCount(s.sentencesReady),
+                            currentSentenceIndex =
+                                if (active) attempt.documentSentence(s.currentSentence, s.sentencesReady) else null,
                             playbackElapsedMillis = if (active) elapsedMillis else it.playbackElapsedMillis,
                         )
                     }

@@ -4,6 +4,7 @@ import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.core.audio.export.AudioEncoder
 import com.phonetts.core.audio.transform.TransformChain
+import com.phonetts.core.audio.requirePositionedSpeechPcm
 import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.engine.SynthesisParams
@@ -12,7 +13,7 @@ import com.phonetts.core.metrics.RtfResult
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.prefs.DocumentPosition
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
 
@@ -62,7 +63,12 @@ class ExportController(
                 // output.use wraps the WHOLE body so the destination is finalized on every path,
                 // including a switchTo()/engine-load failure before any audio is even generated.
                 output.use {
-                    val tracked = graph.engineManager.synthesize(descriptor, voiceId, text, params).requireSpeechPcm().onEach { chunksDone++ }
+                    val tracked =
+                        graph.engineManager.synthesizeWithPositions(descriptor, voiceId, text, params)
+                            .requirePositionedSpeechPcm().map { chunk ->
+                                chunksDone = chunk.sentenceIndex + 1
+                                chunk.samples
+                            }
                     withContext(Dispatchers.IO) { format.encode(tracked, descriptor.sampleRate, it, transforms) }
                 }
             }

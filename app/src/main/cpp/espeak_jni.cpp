@@ -6,7 +6,7 @@
 // NOT reentrant across threads; see docs/research/espeak-ng.md §6.1):
 //
 //   nativeInit(dataPath)                  -> sample rate (>=0) on success, negative on failure
-//   nativeTextToPhonemesIpa(text, voice)  -> IPA phoneme string, or null on failure
+//   nativeTextToPhonemesIpa(text, voice, segmented) -> IPA phoneme string, or null on failure
 //
 // PHONETTS_HAVE_ESPEAK is defined by CMakeLists.txt only when the espeak-ng source tree was
 // present at configure time and actually linked in. When it is NOT defined, every function
@@ -77,15 +77,23 @@ Java_com_phonetts_app_text_EspeakNative_nativeTextToPhonemesIpa(
     JNIEnv *env,
     jclass /*clazz*/,
     jstring text,
-    jstring voice
+    jstring voice,
+    jboolean segmented
 ) {
 #ifdef PHONETTS_HAVE_ESPEAK
     std::lock_guard<std::mutex> lock(g_espeakMutex);
 
     const char *voiceName = env->GetStringUTFChars(voice, nullptr);
-    const espeak_ERROR voiceResult = espeak_SetVoiceByName(voiceName);
+    if (voiceName == nullptr) return nullptr;
+    espeak_ERROR voiceResult = espeak_SetVoiceByName(voiceName);
+    if (segmented && voiceResult != EE_OK) {
+        espeak_VOICE spec{};
+        spec.languages = voiceName;
+        voiceResult = espeak_SetVoiceByProperties(&spec);
+    }
     env->ReleaseStringUTFChars(voice, voiceName);
     if (voiceResult != EE_OK) {
+        if (segmented) return nullptr;
         // Not fatal: fall through and phonemize with whatever voice is already active rather
         // than failing closed here — an unrecognized language code should degrade, not crash.
         __android_log_print(ANDROID_LOG_WARN, kLogTag, "espeak_SetVoiceByName failed: %d", voiceResult);
@@ -101,18 +109,21 @@ Java_com_phonetts_app_text_EspeakNative_nativeTextToPhonemesIpa(
     const char *textPtr = textCopy.c_str();
     std::string phonemes;
     int iterations = 0;
+    const int mode = espeakPHONEMES_IPA | (segmented ? ('|' << 8) : 0);
     while (textPtr != nullptr && iterations++ < kMaxClauseIterations) {
         const char *clause =
-            espeak_TextToPhonemes(reinterpret_cast<const void **>(&textPtr), espeakCHARS_UTF8, espeakPHONEMES_IPA);
+            espeak_TextToPhonemes(reinterpret_cast<const void **>(&textPtr), espeakCHARS_UTF8, mode);
         if (clause == nullptr) continue;
         if (!phonemes.empty()) phonemes += ' ';
         phonemes += clause;
     }
+    if (segmented && textPtr != nullptr) return nullptr;
     return toJavaString(env, phonemes);
 #else
     (void)env;
     (void)text;
     (void)voice;
+    (void)segmented;
     __android_log_print(
         ANDROID_LOG_WARN, kLogTag, "nativeTextToPhonemesIpa: espeak-ng was not built in (stub library)");
     return nullptr;

@@ -16,3 +16,13 @@ interface Phonemizer {
         language: String,
     ): String
 }
+
+/** IPA with `|` between complete phones, spaces between words, and explicit voice failures. */
+interface SegmentedPhonemizer : Phonemizer {
+    val canSegment: Boolean
+
+    fun phonemizeSegmented(
+        text: String,
+        language: String,
+    ): String
+}

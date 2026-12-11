@@ -4,6 +4,7 @@ import com.phonetts.core.model.ModelBundle
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.model.ModelResolutionException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * An engine loads weights and runs inference for one model family (spec §5.1).
@@ -60,6 +61,17 @@ interface VoiceEngine {
         voiceId: String,
         params: SynthesisParams,
     ): Flow<FloatArray>
+
+    /** The same PCM stream with source sentence positions for consumers that seek by sentence. */
+    fun synthesizeWithPositions(
+        text: String,
+        voiceId: String,
+        params: SynthesisParams,
+    ): Flow<SynthesisChunk> =
+        flow {
+            var sentenceIndex = 0
+            synthesize(text, voiceId, params).collect { emit(SynthesisChunk(it, sentenceIndex++)) }
+        }
 
     /**
      * Convenience for the common "just a speed" call (keeps the many existing call sites terse).

@@ -1,12 +1,12 @@
-# Top-level CMake for PhoneTTS's native JNI bridges. There are two independent, opt-in bridges,
+# Top-level CMake for PhoneTTS's opt-in native JNI bridges,
 # each built only when Gradle passes the matching define (see app/build.gradle.kts):
 #
 #   -DPHONETTS_BUILD_ESPEAK=ON     (from -PwithEspeak=true)     -> the espeak-ng phonemizer, below
 #   -DPHONETTS_BUILD_COSYVOICE=ON  (from -PwithCosyVoice=true)  -> the CrispASR ggml CosyVoice3 TTS
 #                                                                  bridge, in cosyvoice/CMakeLists.txt
+#   -DPHONETTS_BUILD_VOXTREAM3=ON (from -PwithVoXtream3=true) -> the VoXtream3 llama.cpp bridge
 #
-# Neither native tree is vendored in git; each is fetched, pinned, by its own helper script and each
-# builds a fail-closed STUB .so when its source is absent, so the app always assembles.
+# Native dependencies are fetched by scripts that pin their source revisions.
 #
 # --- espeak-ng phonemization JNI bridge (Blocker 1 — the shared text frontend for
 #     Piper/KittenTTS/Kokoro, spec §5.2). See docs/espeak-ng-integration.md for the full story.
@@ -88,4 +88,8 @@ endif() # PHONETTS_BUILD_ESPEAK
 #     builds CrispASR's cosyvoice3_tts (or a fail-closed stub). See docs/COSYVOICE2.md.
 if(PHONETTS_BUILD_COSYVOICE)
     add_subdirectory(cosyvoice)
+endif()
+
+if(PHONETTS_BUILD_VOXTREAM3)
+    add_subdirectory(voxtream3)
 endif()
