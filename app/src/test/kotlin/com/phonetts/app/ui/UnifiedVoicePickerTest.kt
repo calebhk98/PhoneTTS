@@ -1,11 +1,9 @@
 package com.phonetts.app.ui
 
 import android.view.ViewGroup
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,6 +18,7 @@ import com.phonetts.app.PhoneTtsApplication
 import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.engine.Voice
 import com.phonetts.core.testing.testDescriptor
+import com.phonetts.app.testing.createRobolectricComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -31,7 +30,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w360dp-h640dp-mdpi")
 class UnifiedVoicePickerTest {
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = createRobolectricComposeRule()
 
     @Test
     fun voiceSearchRemainsOpenWhenImeInsetsHideTheVoiceRow() {

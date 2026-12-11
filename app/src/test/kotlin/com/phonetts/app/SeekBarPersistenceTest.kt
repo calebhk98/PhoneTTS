@@ -5,13 +5,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.phonetts.app.ui.BottomTransportBar
 import com.phonetts.app.ui.TtsViewModel
 import com.phonetts.core.testing.testDescriptor
+import com.phonetts.app.testing.createRobolectricComposeRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class SeekBarPersistenceTest {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createRobolectricComposeRule()
 
     @Test
     fun seekBarRemainsVisibleBeforeGenerationWhilePausedAndAfterStop() {
