@@ -18,7 +18,7 @@ internal fun createRobolectricComposeRule() = AndroidComposeTestRule(Robolectric
     activity
 }
 
-internal class RobolectricComposeHost : TestRule {
+class RobolectricComposeHost : TestRule {
     val scenarioRule = ActivityScenarioRule(ComponentActivity::class.java)
 
     override fun apply(base: Statement, description: Description): Statement =
