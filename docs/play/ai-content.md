@@ -2,7 +2,7 @@
 
 PhoneTTS covers several uses. Conventional Android system voices read the supplied text. PhoneTTS neural engines synthesize speech locally. Some supported bundle formats and runtimes can use a reference voice or prepared voice prompt. That last case can produce audio resembling a real person and needs separate review.
 
-Google Play's AI-generated content guidance requires covered apps to prevent prohibited content and to let users flag offensive generated content for the developer without leaving the app. Its published examples do not settle every offline speech or voice-reference use case. The maintainer should confirm which engines and inputs are covered, ask Google Play for clarification when needed, and review deceptive behavior, intellectual property and consent for narrowly scoped voice prompts. Track the decision on issue [#188](https://github.com/calebhk98/PhoneTTS/issues/188). [Google Play guidance](https://support.google.com/googleplay/android-developer/answer/13985936)
+Google Play's AI-generated content guidance requires covered apps to prevent prohibited content and to let users flag offensive generated content for the developer without leaving the app. Its published examples do not settle every offline speech or voice-reference use case. The maintainer should confirm which engines and inputs are covered, ask Google Play for clarification when needed, and review deceptive behavior, intellectual property and consent for narrowly scoped voice prompts. Track the decision on issue [#189](https://github.com/calebhk98/PhoneTTS/issues/189). [Google Play guidance](https://support.google.com/googleplay/android-developer/answer/13985936)
 
 ## Proposed safeguards and reporting
 
