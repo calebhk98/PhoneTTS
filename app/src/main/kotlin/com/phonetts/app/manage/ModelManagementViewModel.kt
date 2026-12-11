@@ -101,6 +101,7 @@ class ModelManagementViewModel(
     // fail-open rationale as [benchmarkHistory]/[deviceName] above. See the class kdoc NOTE.
     private val sessionState: SessionStateStore? = null,
     private val transferModelBackup: (suspend (Uri, Boolean) -> String)? = null,
+    catalogRevision: StateFlow<Int>? = null,
 ) : ViewModel() {
     data class UiState(
         val usage: List<ModelUsage> = emptyList(),
@@ -162,6 +163,9 @@ class ModelManagementViewModel(
 
     init {
         refresh()
+        if (catalogRevision != null) {
+            viewModelScope.launch(Dispatchers.IO) { catalogRevision.collect { refresh() } }
+        }
     }
 
     /**

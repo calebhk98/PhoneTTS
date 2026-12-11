@@ -24,7 +24,7 @@ class ModelArchiveTest {
         val bytes = ByteArrayOutputStream()
 
         val export = ModelArchive.write(root, bytes)
-        val restored = ModelArchive.extract(bytes.toByteArray().inputStream(), stage, ::ampleSpace)
+        val restored = ModelArchive.extract(bytes.toByteArray().inputStream(), stage, { AMPLE_BYTES })
 
         assertEquals(ModelArchive.Export(1, 1), export)
         assertEquals(listOf("model"), restored.map { it.name })
@@ -35,14 +35,16 @@ class ModelArchiveTest {
     @Test
     fun rejectsPathsOutsideTheStagingDirectory() = withStorage { _, stage ->
         for (name in listOf("../outside", "model/../outside", "model\\outside", "model/./same")) {
-            assertFailsWith<IllegalArgumentException> { ModelArchive.extract(archive(name), stage, ::ampleSpace) }
+            assertFailsWith<IllegalArgumentException> { ModelArchive.extract(archive(name), stage, { AMPLE_BYTES }) }
         }
         assertFalse(stage.parentFile.resolve("outside").exists())
     }
 
     @Test
     fun refusesBackupsWithoutCompletionMarker() = withStorage { _, stage ->
-        assertFailsWith<IllegalStateException> { ModelArchive.extract(archive("model/weights"), stage, ::ampleSpace) }
+        assertFailsWith<IllegalStateException> {
+            ModelArchive.extract(archive("model/weights"), stage, { AMPLE_BYTES })
+        }
     }
 
     @Test
@@ -71,5 +73,7 @@ class ModelArchiveTest {
         return bytes.toByteArray().inputStream()
     }
 
-    private fun ampleSpace() = 1_000_000_000L
+    private companion object {
+        const val AMPLE_BYTES = 1_000_000_000L
+    }
 }
