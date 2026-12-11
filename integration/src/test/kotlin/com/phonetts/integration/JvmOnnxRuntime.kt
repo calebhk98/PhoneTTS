@@ -29,8 +29,10 @@ class JvmOnnxRuntime : Runtime {
         modelPath: String,
         options: RuntimeOptions,
     ): InferenceSession {
-        val sessionOptions = OrtSession.SessionOptions().apply { setIntraOpNumThreads(options.intraOpThreads) }
-        return JvmOnnxSession(environment, environment.createSession(modelPath, sessionOptions))
+        return OrtSession.SessionOptions().use { sessionOptions ->
+            sessionOptions.setIntraOpNumThreads(options.intraOpThreads)
+            JvmOnnxSession(environment, environment.createSession(modelPath, sessionOptions))
+        }
     }
 }
 
@@ -39,8 +41,9 @@ private class JvmOnnxSession(
     private val session: OrtSession,
 ) : InferenceSession {
     override fun run(inputs: Map<String, Tensor>): Map<String, Tensor> {
-        val onnxInputs = inputs.mapValues { (_, tensor) -> toOnnx(tensor) }
+        val onnxInputs = LinkedHashMap<String, OnnxTensor>()
         try {
+            inputs.forEach { (name, tensor) -> onnxInputs[name] = toOnnx(tensor) }
             session.run(onnxInputs).use { result ->
                 val outputs = LinkedHashMap<String, Tensor>()
                 for (entry in result) outputs[entry.key] = fromOnnx(entry.value)

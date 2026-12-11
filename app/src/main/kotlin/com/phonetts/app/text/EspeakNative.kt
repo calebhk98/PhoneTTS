@@ -28,5 +28,6 @@ internal object EspeakNative {
     external fun nativeTextToPhonemesIpa(
         text: String,
         voice: String,
+        segmented: Boolean = false,
     ): String?
 }

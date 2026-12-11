@@ -1,7 +1,9 @@
 package com.phonetts.core.registry
 
+import com.phonetts.core.engine.SynthesisChunk
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.VoiceEngine
+import com.phonetts.core.engine.synthesizeWithPositions
 import com.phonetts.core.model.ModelDescriptor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -48,6 +50,21 @@ class EngineManager(
             withInference(descriptor, voiceId, onPhase) { engine ->
                 onLoaded(engine)
                 emitAll(engine.synthesize(text, voiceId, params))
+            }
+        }
+
+    fun synthesizeWithPositions(
+        descriptor: ModelDescriptor,
+        voiceId: String,
+        text: String,
+        params: SynthesisParams,
+        onPhase: (InferencePhase) -> Unit = {},
+        onLoaded: suspend (VoiceEngine) -> Unit = {},
+    ): Flow<SynthesisChunk> =
+        flow {
+            withInference(descriptor, voiceId, onPhase) { engine ->
+                onLoaded(engine)
+                emitAll(engine.synthesizeWithPositions(text, voiceId, params))
             }
         }
 

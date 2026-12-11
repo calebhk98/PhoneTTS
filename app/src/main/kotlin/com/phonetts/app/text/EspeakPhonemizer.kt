@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.phonetts.core.text.EspeakIpaNormalizer
 import com.phonetts.core.text.Phonemizer
+import com.phonetts.core.text.SegmentedPhonemizer
 
 /**
  * The real, espeak-ng-backed [Phonemizer] (spec §5.2) shared by the Piper/KittenTTS/Kokoro
@@ -22,7 +23,7 @@ import com.phonetts.core.text.Phonemizer
 class EspeakPhonemizer(
     context: Context,
     private val fallback: Phonemizer = PassthroughPhonemizer(),
-) : Phonemizer {
+) : SegmentedPhonemizer {
     private val appContext = context.applicationContext
     private val lock = Any()
     private val available = initializeOrFallback()
@@ -45,6 +46,21 @@ class EspeakPhonemizer(
             return fallback.phonemize(text, language)
         }
         return EspeakIpaNormalizer.normalize(raw)
+    }
+
+    override val canSegment: Boolean get() = available
+
+    override fun phonemizeSegmented(
+        text: String,
+        language: String,
+    ): String {
+        check(available) { "eSpeak NG phoneme segmentation is unavailable" }
+        if (text.isBlank()) return ""
+        return synchronized(lock) {
+            checkNotNull(EspeakNative.nativeTextToPhonemesIpa(text, toEspeakVoice(language), segmented = true)) {
+                "eSpeak NG could not phonemize '$language'"
+            }
+        }
     }
 
     private fun initializeOrFallback(): Boolean {

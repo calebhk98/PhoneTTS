@@ -9,12 +9,14 @@ plugins {
     alias(libs.plugins.kotlin.compose) // Kotlin 2.0+ Compose compiler plugin
 }
 
+val buildVoXtream3 = (project.findProperty("withVoXtream3") as String?)?.toBooleanStrictOrNull() ?: false
+
 // The espeak-ng JNI bridge needs the NDK + CMake, which aren't present in every build
 // environment (core-only CI, or an SDK install without the NDK). Gate the native build on an
 // explicit opt-in so `:app` still assembles everywhere; when it's off, EspeakNative simply fails
 // to loadLibrary and EspeakPhonemizer falls back to PassthroughPhonemizer (logged, never crashes).
 // Real device builds pass -PwithEspeak=true after running scripts/fetch-espeak-ng.sh.
-val buildEspeak = (project.findProperty("withEspeak") as String?)?.toBooleanStrictOrNull() ?: false
+val buildEspeak = buildVoXtream3 || (project.findProperty("withEspeak") as String?)?.toBooleanStrictOrNull() == true
 
 // The CosyVoice native ggml TTS bridge (spec §5.3 second runtime) links CrispASR's cosyvoice3_tts
 // (Qwen2 LLM + flow + HiFT + BPE, all ggml) and is gated the exact same way as espeak: opt-in via
@@ -23,7 +25,7 @@ val buildEspeak = (project.findProperty("withEspeak") as String?)?.toBooleanStri
 // simply isn't offered - the app still assembles everywhere. See docs/COSYVOICE2.md.
 val buildCosyVoice = (project.findProperty("withCosyVoice") as String?)?.toBooleanStrictOrNull() ?: false
 
-// Either native bridge pulls in the NDK + CMake externalNativeBuild; configure it if either is on.
+// Each selected native bridge uses the NDK and CMake.
 val buildNative = buildEspeak || buildCosyVoice
 
 // Auto-versioning: the patch number is the count of MERGES to main, so every merged PR bumps the
@@ -80,7 +82,7 @@ android {
         // Ship only the ABIs real target devices use (the Galaxy A16 is arm64-v8a) - keeps the
         // APK from carrying ONNX Runtime's x86 native libs that no phone needs.
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += if (buildVoXtream3) listOf("arm64-v8a") else listOf("arm64-v8a", "armeabi-v7a")
         }
 
         // Native JNI bridges (docs/espeak-ng-integration.md, docs/COSYVOICE2.md). Only configured
@@ -93,6 +95,9 @@ android {
                     // c++_shared keeps one copy of the STL shared across native libs in the APK
                     // instead of statically duplicating it into each libphonetts_*.so.
                     arguments += "-DANDROID_STL=c++_shared"
+                    if (buildVoXtream3) {
+                        arguments += listOf("-DPHONETTS_BUILD_VOXTREAM3=ON", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                    }
                     if (buildEspeak) arguments += "-DPHONETTS_BUILD_ESPEAK=ON"
                     if (buildCosyVoice) arguments += "-DPHONETTS_BUILD_COSYVOICE=ON"
 
@@ -109,6 +114,7 @@ android {
                     // JNI .so's we actually package sidesteps the whole broken cross-build data
                     // step.
                     val nativeTargets = mutableListOf<String>()
+                    if (buildVoXtream3) nativeTargets += "phonetts_voxtream3"
                     if (buildEspeak) nativeTargets += "phonetts_espeak"
                     if (buildCosyVoice) nativeTargets += "phonetts_cosyvoice"
                     targets(*nativeTargets.toTypedArray())
