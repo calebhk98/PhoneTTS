@@ -33,13 +33,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.BuildConfig
 import com.phonetts.app.backup.BackupSection
+import com.phonetts.app.support.AboutSupport
 import com.phonetts.app.ui.nav.SettingsRow
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
@@ -168,6 +168,19 @@ fun SettingsScreen(
             )
         }
 
+        SettingsSection("Automation") {
+            var automationEnabled by remember { mutableStateOf(viewModel.externalAutomationEnabled()) }
+            SettingToggle(
+                "Allow external synthesis",
+                "Apps such as Tasker can generate audio when their request grants access to an output file.",
+                automationEnabled,
+                { enabled ->
+                    viewModel.setExternalAutomationEnabled(enabled)
+                    automationEnabled = enabled
+                },
+            )
+        }
+
         SettingsSection("Backup and restore") { BackupSection(showHeading = false) }
 
         SettingsSection("Advanced tools") {
@@ -176,7 +189,10 @@ fun SettingsScreen(
                 NavigationRow(row, onClick = { onNavigateRow(row) })
             }
         }
-        UpdatesSection(updateInfo, updateActions)
+        SettingsSection("About & Support") {
+            AboutSupport(updateInfo.currentVersion, updateInfo.repoUrl, state.selected)
+        }
+        if (BuildConfig.GITHUB_DISTRIBUTION) UpdatesSection(updateInfo, updateActions)
     }
 }
 
@@ -294,17 +310,12 @@ private fun UpdatesSection(
     info: SettingsUpdateInfo,
     actions: SettingsUpdateActions,
 ) {
-    val uriHandler = LocalUriHandler.current
-    SettingsSection("About & updates") {
-        Text("Version ${info.currentVersion}", style = MaterialTheme.typography.bodyMedium)
-        if (BuildConfig.GITHUB_DISTRIBUTION) {
-            TextButton(onClick = actions.onCheckForUpdates) { Text("Check for updates") }
-            info.update?.let { available ->
-                UpdateActions(available, info.updateDownload, actions.onDownloadUpdate, actions.onCancelUpdateDownload)
-            }
-            info.checkStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    SettingsSection("Application updates") {
+        TextButton(onClick = actions.onCheckForUpdates) { Text("Check for updates") }
+        info.update?.let { available ->
+            UpdateActions(available, info.updateDownload, actions.onDownloadUpdate, actions.onCancelUpdateDownload)
         }
-        TextButton(onClick = { uriHandler.openUri(info.repoUrl) }) { Text("View on GitHub") }
+        info.checkStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 }
 

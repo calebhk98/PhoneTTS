@@ -70,11 +70,25 @@ jobs:
               print(f"tag={tag}", file=output)
               print(f"file={destination}", file=output)
           PY
+      - name: Prepare release notes
+        run: |
+          cp app/build/generated/releaseNotes/whats-new.md release-notes.md
+          cat >> release-notes.md <<'NOTES'
+
+          Download the APK and open it to install PhoneTTS. Android may ask you to allow installations from your browser or file manager.
+
+          This build includes the eSpeak NG phonemizer. Speech models are downloaded or imported separately.
+          NOTES
+      - name: Archive release source inputs
+        run: scripts/archive-release-source.sh phonetts-source.tar.gz
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: phonetts-apk
-          path: ${{ steps.apk.outputs.file }}
+          path: |
+            ${{ steps.apk.outputs.file }}
+            release-notes.md
+            phonetts-source.tar.gz
           if-no-files-found: error
     outputs:
       tag: ${{ steps.apk.outputs.tag }}
@@ -97,9 +111,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           prerelease: ${{ github.ref_type != 'tag' && github.ref != 'refs/heads/main' }}
           name: PhoneTTS ${{ needs.apk.outputs.tag }}
-          files: ${{ needs.apk.outputs.file }}
+          files: |
+            ${{ needs.apk.outputs.file }}
+            phonetts-source.tar.gz
           fail_on_unmatched_files: true
-          body: |
-            Download the APK and open it to install PhoneTTS. Android may ask you to allow installations from your browser or file manager.
-
-            This build includes the eSpeak NG phonemizer. Speech models are downloaded or imported separately.
+          body_path: release-notes.md

@@ -1,7 +1,9 @@
 package com.phonetts.app.automation
 
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import com.phonetts.app.diagnostics.persistFailure
@@ -13,6 +15,7 @@ import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.automation.AutomationPlanner
 import com.phonetts.core.automation.AutomationRequest
 import com.phonetts.core.automation.AutomationResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,16 +38,42 @@ class TtsAutomationActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val graph = (application as PhoneTtsApplication).graph
-        val request = AutomationIntent.parse(intent)
+        if (!graph.externalAutomationEnabled()) {
+            report(Outcome(false, null, "Enable external synthesis in PhoneTTS Settings first."))
+            return
+        }
+        val request = runCatching { AutomationIntent.parse(intent) }.getOrNull()
+        if (request == null || intent.action != AutomationIntent.ACTION) {
+            report(Outcome(false, null, "Invalid PhoneTTS synthesis request."))
+            return
+        }
+        val output = grantedOutput(request)
+        if (output == null) {
+            report(Outcome(false, null, "Supply a content URI and grant temporary write access to that URI."))
+            return
+        }
         lifecycleScope.launch {
-            val outcome =
-                runCatching { synthesizeToFile(graph, request) }
-                    .getOrElse {
-                        val message = graph.durableErrorLog.persistFailure("automation", it, FailureContext.EXPORTING)
-                        Outcome(success = false, outputUri = null, error = message)
-                    }
+            val outcome = try {
+                withContext(Dispatchers.IO) { synthesizeToFile(graph, request, output) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val message = graph.durableErrorLog.persistFailure("automation", failure, FailureContext.EXPORTING)
+                Outcome(false, null, message)
+            }
             report(outcome)
         }
+    }
+
+    private fun grantedOutput(request: AutomationRequest): Uri? {
+        val uri = request.outputUri?.let(Uri::parse) ?: return null
+        if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.authority == "$packageName.fileprovider") return null
+        val write = AndroidIntent.FLAG_GRANT_WRITE_URI_PERMISSION
+        if (intent.flags and write == 0) return null
+        val clips = intent.clipData
+        val included = intent.data == uri || (0 until (clips?.itemCount ?: 0)).any { clips?.getItemAt(it)?.uri == uri }
+        if (!included) return null
+        return uri.takeIf { checkUriPermission(it, Process.myPid(), Process.myUid(), write) == PackageManager.PERMISSION_GRANTED }
     }
 
     // Plan the request against the live catalog, then drain the ONE synthesis flow into the caller's
@@ -52,23 +81,21 @@ class TtsAutomationActivity : ComponentActivity() {
     private suspend fun synthesizeToFile(
         graph: AppGraph,
         request: AutomationRequest,
+        uri: Uri,
     ): Outcome {
         val planned = AutomationPlanner.plan(request, graph.catalog.list())
         if (planned is AutomationResult.Invalid) return Outcome(false, null, planned.reason)
         val plan = (planned as AutomationResult.Planned).plan
 
-        val uri = Uri.parse(request.outputUri)
         val stream = contentResolver.openOutputStream(uri) ?: error("Cannot open the requested audio output")
         val encoder = encoderFor(graph, uri)
 
         stream.use { out ->
-            withContext(Dispatchers.IO) {
-                encoder.encode(
-                    graph.engineManager.synthesize(plan.descriptor, plan.voiceId, request.text, plan.params).requireSpeechPcm(),
-                    plan.descriptor.sampleRate,
-                    out,
-                )
-            }
+            encoder.encode(
+                graph.engineManager.synthesize(plan.descriptor, plan.voiceId, request.text, plan.params).requireSpeechPcm(),
+                plan.descriptor.sampleRate,
+                out,
+            )
         }
         return Outcome(true, request.outputUri, null)
     }

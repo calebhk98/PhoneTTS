@@ -346,6 +346,10 @@ class TtsViewModel(
         updateController?.dismissUpdate()
     }
 
+    fun externalAutomationEnabled(): Boolean = graph.externalAutomationEnabled()
+
+    fun setExternalAutomationEnabled(enabled: Boolean) = graph.setExternalAutomationEnabled(enabled)
+
     fun refreshModels() {
         val models = graph.catalog.list()
         // Only relevant the FIRST time a selection is made (app start): prefer the globally saved

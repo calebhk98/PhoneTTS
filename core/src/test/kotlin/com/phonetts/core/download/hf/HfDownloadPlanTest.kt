@@ -108,6 +108,14 @@ class HfDownloadPlanTest {
     }
 
     @Test
+    fun excludesExecutableArtifactsFromModelDownloads() {
+        val paths = listOf("tools/Helper.APK", "model.dex", "helper.jar", "lib/native.so.1", "install.sh", "model.onnx")
+        val files = paths.map { HfTreeEntry(type = "file", path = it) }
+
+        assertEquals(listOf("model.onnx"), HfDownloadPlan.forFiles("owner/repo", files).map { it.relativePath })
+    }
+
+    @Test
     fun classifiesWeightFilesAsEssentialAndEverythingElseAsNot() {
         // Issue #102: a per-item download failure is only fatal for an actual weight file - a
         // config/tokenizer/voice-sample failure must be recoverable (see HfDownloader).

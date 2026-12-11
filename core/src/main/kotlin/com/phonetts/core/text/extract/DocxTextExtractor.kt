@@ -30,12 +30,22 @@ class DocxTextExtractor : TextExtractor {
     private fun readZipEntry(
         bytes: ByteArray,
         entryName: String,
-    ): String? =
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            generateSequence { zip.nextEntry }
-                .firstOrNull { it.name == entryName }
-                ?.let { zip.readBytes().toString(Charsets.UTF_8) }
+    ): String? = ZipInputStream(ByteArrayInputStream(bytes)).use { zip -> readZipEntry(zip, entryName) }
+
+    private fun readZipEntry(
+        zip: ZipInputStream,
+        entryName: String,
+    ): String? {
+        var remaining = BoundedDocumentRead.DEFAULT_LIMIT_BYTES
+        var entry = zip.nextEntry
+        while (entry != null) {
+            val bytesInEntry = BoundedDocumentRead.read(zip, remaining)
+            if (entry.name == entryName) return bytesInEntry.toString(Charsets.UTF_8)
+            remaining -= bytesInEntry.size
+            entry = zip.nextEntry
         }
+        return null
+    }
 
     // Walk text runs and paragraph breaks in order; ignore all other tags.
     private fun xmlToText(xml: String): String {

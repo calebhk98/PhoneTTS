@@ -9,6 +9,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import com.phonetts.app.ui.nav.AppDrawer
 import com.phonetts.app.diagnostics.OperationJournal
+import android.util.Log
 import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
@@ -83,6 +84,8 @@ import com.phonetts.core.model.ModelParameter
 import com.phonetts.core.prefs.AppTheme
 import com.phonetts.core.text.DocumentId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -209,12 +212,17 @@ class MainActivity : ComponentActivity() {
     private fun keepServiceStartedWhilePlaying() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.CREATED) {
-                ttsViewModel.state.collect { state ->
-                    if (!state.playing) return@collect
-                    ContextCompat.startForegroundService(
-                        this@MainActivity,
-                        Intent(this@MainActivity, PlaybackService::class.java),
-                    )
+                ttsViewModel.state.map { it.playing }.distinctUntilChanged().collect { playing ->
+                    if (!playing) return@collect
+                    try {
+                        ContextCompat.startForegroundService(
+                            this@MainActivity,
+                            Intent(this@MainActivity, PlaybackService::class.java),
+                        )
+                    } catch (restricted: IllegalStateException) {
+                        // Android can deny foreground launch if a user leaves during engine startup.
+                        Log.w("PhoneTTS", "Android denied background playback service startup", restricted)
+                    }
                 }
             }
         }

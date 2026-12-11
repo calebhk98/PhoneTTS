@@ -210,6 +210,9 @@ class HfBrowseViewModel(
         }
     }
 
+    internal suspend fun modelLicense(repoId: String) =
+        withContext(Dispatchers.IO) { catalog.modelInfo(repoId) }
+
     /** The current results after [HfBrowseUiState.sort]/[HfBrowseUiState.tagFilter] are applied - a
      * pure recompute over already-fetched data (issue #6), never a second network call. Takes
      * [state] explicitly (rather than reading [mutableState] internally) so the Compose call site

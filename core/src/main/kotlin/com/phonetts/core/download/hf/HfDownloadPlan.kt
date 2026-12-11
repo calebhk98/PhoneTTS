@@ -48,10 +48,14 @@ object HfDownloadPlan {
             "md", "rst", "ipynb",
             // source code
             "py", "pyc", "pyx", "js", "ts", "jsx", "tsx", "c", "cc", "cpp", "h", "hpp",
-            "cu", "m", "mm", "java", "rs", "go",
+            "cu", "m", "mm", "java", "rs", "go", "sh", "bat", "ps1",
+            // compiled code and install packages
+            "apk", "apks", "xapk", "aab", "dex", "jar", "aar", "so", "dll", "dylib", "exe",
             // repo-card media
             "png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico", "mp4", "mov", "avi", "webm",
         )
+
+    private val VERSIONED_SHARED_LIBRARY = Regex("""\.so(?:\.\d+)+$""", RegexOption.IGNORE_CASE)
 
     // Exact filenames that are unambiguous training/CI/packaging bookkeeping. Matched by literal
     // name (never by extension, since `.json`/`.txt`/`.bin`/`.pt` are all real payload extensions).
@@ -127,6 +131,7 @@ object HfDownloadPlan {
         val name = path.substringAfterLast('/')
         val extension = name.substringAfterLast('.', missingDelimiterValue = "").lowercase()
         return extension in NON_PAYLOAD_EXTENSIONS ||
+            VERSIONED_SHARED_LIBRARY.containsMatchIn(name) ||
             name in NON_PAYLOAD_EXACT_NAMES ||
             name.startsWith(TFEVENTS_PREFIX) ||
             path.startsWith(GITHUB_DIR_PREFIX)
