@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,6 +31,7 @@ import com.phonetts.app.ui.nav.VoicesTab
 import com.phonetts.app.ui.nav.VoicesTabs
 import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.testing.testDescriptor
+import com.phonetts.app.testing.createRobolectricComposeRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -44,7 +44,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w320dp-h640dp-mdpi")
 class ResponsiveUiTest {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createRobolectricComposeRule()
 
     private val graph get() = ApplicationProvider.getApplicationContext<PhoneTtsApplication>().graph
 
