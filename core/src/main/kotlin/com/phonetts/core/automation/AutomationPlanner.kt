@@ -34,6 +34,7 @@ sealed interface AutomationResult {
  * an unknown engine, or an unknown voice yields [AutomationResult.Invalid] rather than a guess.
  */
 object AutomationPlanner {
+    const val MAX_TEXT_CHARS = 100_000
     /**
      * Resolve [request] against the models in [catalog] (typically `ModelCatalog.list()`).
      * Guard-claused (never-nesting): each precondition returns an [AutomationResult.Invalid] early.
@@ -42,8 +43,7 @@ object AutomationPlanner {
         request: AutomationRequest,
         catalog: List<ModelDescriptor>,
     ): AutomationResult {
-        if (request.text.isBlank()) return AutomationResult.Invalid("missing 'text' extra")
-        if (request.outputUri.isNullOrBlank()) return AutomationResult.Invalid("missing 'outputUri' extra")
+        invalidInput(request)?.let { return AutomationResult.Invalid(it) }
 
         val descriptor =
             selectDescriptor(request.engineId, catalog) ?: return descriptorFailure(request.engineId, catalog)
@@ -52,6 +52,15 @@ object AutomationPlanner {
         val params = buildParams(request.speed, descriptor)
         return AutomationResult.Planned(AutomationPlan(descriptor, voiceId, params))
     }
+
+    private fun invalidInput(request: AutomationRequest): String? =
+        when {
+            request.text.isBlank() -> "missing 'text' extra"
+            request.text.length > MAX_TEXT_CHARS -> "Automation text is too long"
+            request.speed?.isFinite() == false -> "Automation speed must be finite"
+            request.outputUri.isNullOrBlank() -> "missing 'outputUri' extra"
+            else -> null
+        }
 
     // Pick the model to speak with: the first descriptor for the requested engine, or - when no
     // engine was named - the first model in the catalog. Null on no match; caller reports why.

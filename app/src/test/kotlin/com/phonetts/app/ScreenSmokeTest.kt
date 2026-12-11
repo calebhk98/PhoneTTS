@@ -2,7 +2,6 @@ package com.phonetts.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.phonetts.app.benchmark.BenchmarkScreen
 import com.phonetts.app.benchmark.BenchmarkViewModel
@@ -39,6 +38,7 @@ import com.phonetts.core.resolver.Resolver
 import com.phonetts.core.sideload.DirectoryBundleReader
 import com.phonetts.core.sideload.ModelImporter
 import com.phonetts.core.update.ApkDownloadState
+import com.phonetts.app.testing.createRobolectricComposeRule
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.Description
@@ -219,7 +219,7 @@ class ScreenSmokeTest {
      * an isolated rule/activity instead of sharing (and tripping) one across iterations.
      */
     private fun runOnFreshComposeRule(testName: String, content: @Composable () -> Unit) {
-        val rule = createComposeRule()
+        val rule = createRobolectricComposeRule()
         val statement = object : Statement() {
             override fun evaluate() {
                 rule.setContent { PhoneTtsTheme { content() } }

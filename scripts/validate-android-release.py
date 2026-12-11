@@ -31,6 +31,15 @@ PLAY_PERMISSIONS = {
     "{package}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }
 
+EXPORTED_COMPONENTS = {
+    "com.phonetts.app.MainActivity",
+    "com.phonetts.app.automation.TtsAutomationActivity",
+    "androidx.media.session.MediaButtonReceiver",
+    "com.phonetts.app.playback.PlaybackWidgetProvider",
+    "com.phonetts.app.playback.ResumeTileService",
+    "androidx.profileinstaller.ProfileInstallReceiver",
+}
+
 
 def output(*args):
     return subprocess.check_output(args, text=True).strip()
@@ -53,6 +62,15 @@ def check_play_manifest(manifest_xml):
     app = manifest.find("application")
     if app is None or app.get(f"{ANDROID}debuggable") == "true":
         raise ValueError("Expected a release application")
+    exported = {
+        component.get(f"{ANDROID}name")
+        for component in app
+        if component.get(f"{ANDROID}exported") == "true"
+    }
+    if exported - EXPORTED_COMPONENTS:
+        raise ValueError(f"Unexpected Play exported components: {sorted(exported - EXPORTED_COMPONENTS)}")
+    if any(node.get(f"{ANDROID}name", "").startswith("backend:") for node in app.findall(".//meta-data")):
+        raise ValueError("Play manifest registers a remote telemetry backend")
     for provider in app.findall("provider"):
         if provider.get(f"{ANDROID}authorities") == f"{package}.fileprovider":
             raise ValueError("Play manifest contains the APK updater FileProvider")

@@ -208,3 +208,7 @@ What's still unverified because no device/NDK has been available while authoring
   Feature-branch pushes only upload the APK as an Actions artifact - they don't cut a release. The
   CosyVoice native bridge (`-PwithCosyVoice`) is a separate opt-in build this job does **not** pass,
   so it is not in any CI-published APK yet (see `docs/COSYVOICE2.md`).
+
+## Google Play development
+
+The Android application has `github` and `play` distribution flavors. Use `:app:assembleGithubDebug` for a sideload build, `:app:assemblePlayDebug` for development validation, and the [publishing guide](play/publishing.md) for owner-signed bundles. Run `:app:testGithubDebugUnitTest` and `:app:testPlayDebugUnitTest` to cover both manifests. The [model storage guide](play/model-storage.md) explains transferring models between packages.

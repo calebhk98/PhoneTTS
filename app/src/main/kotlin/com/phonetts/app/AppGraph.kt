@@ -151,6 +151,13 @@ class AppGraph(context: Context) {
     // #4/#5) - declared early because [modelsBaseDir] (and anything built from it) needs it ready.
     private val preferenceStore = PrefsPreferenceStore(appContext)
 
+    fun externalAutomationEnabled(): Boolean =
+        preferenceStore.getString(AUTOMATION_ENABLED)?.toBooleanStrictOrNull() ?: BuildConfig.GITHUB_DISTRIBUTION
+
+    fun setExternalAutomationEnabled(enabled: Boolean) {
+        preferenceStore.putString(AUTOMATION_ENABLED, enabled.toString())
+    }
+
     // App-private storage by default; a user-picked folder (internal or SD card) once one is
     // chosen on the Manage screen, so downloaded weights SURVIVE an uninstall/reinstall (issue
     // #4/#5). Read fresh on every call rather than cached, so switching it takes effect immediately
@@ -414,6 +421,7 @@ class AppGraph(context: Context) {
 
     companion object {
         // Where the in-app update check looks for newer APKs (the GitHub Releases of this repo).
+        private const val AUTOMATION_ENABLED = "external_automation_enabled"
         const val REPO_OWNER = "calebhk98"
         const val REPO_NAME = "PhoneTTS"
 

@@ -6,7 +6,6 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.phonetts.app.AppGraph
 import com.phonetts.app.PhoneTtsApplication
@@ -30,6 +29,7 @@ import com.phonetts.app.ui.TtsViewModel
 import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.prefs.AppTheme
 import com.phonetts.core.update.ApkDownloadState
+import com.phonetts.app.testing.createRobolectricComposeRule
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.Description
@@ -164,7 +164,7 @@ class AccessibilityAuditTest {
      * returns the diagnostic info for every clickable node with no accessible name - computed INSIDE
      * the rule's lifecycle (see the class kdoc for why that matters). */
     private fun unlabeledClickablesOf(testName: String, content: @Composable () -> Unit): List<UnlabeledControl> {
-        val rule = createComposeRule()
+        val rule = createRobolectricComposeRule()
         var unlabeled: List<UnlabeledControl> = emptyList()
         val statement =
             object : Statement() {
@@ -211,7 +211,7 @@ class AccessibilityAuditTest {
      * [unlabeledClickablesOf] applies here too. */
     @Test
     fun compareScreenModeToggleAnnouncesSelectedState() {
-        val rule = createComposeRule()
+        val rule = createRobolectricComposeRule()
         var selectedByLabel: Map<String, Boolean?> = emptyMap()
         val statement =
             object : Statement() {

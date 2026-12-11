@@ -3,6 +3,7 @@ package com.phonetts.app.textimport
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.phonetts.core.text.extract.BoundedDocumentRead
 import com.phonetts.core.text.extract.PageCountAwareTextExtractor
 import com.phonetts.core.text.extract.TextExtractorRegistry
 import com.phonetts.core.text.extract.UnsupportedFileTypeException
@@ -65,11 +66,11 @@ class FileTextImporter(
     fun importWithReport(uri: Uri): ImportedDocument {
         val fileName = displayName(uri) ?: uri.lastPathSegment ?: "file"
         val mimeType = context.contentResolver.getType(uri)
-        val bytes =
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("could not read $uri")
         val extractor =
             registry.extractorFor(fileName, mimeType) ?: throw UnsupportedFileTypeException(fileName, mimeType)
+        val bytes =
+            context.contentResolver.openInputStream(uri)?.use { BoundedDocumentRead.read(it) }
+                ?: error("Couldn't read the selected document.")
         val rawText = extractor.extract(bytes)
         val pageCount = (extractor as? PageCountAwareTextExtractor)?.pageCount(bytes)
         val quality = ImportQualityAnalyzer.analyze(rawText, bytes.size.toLong(), pageCount)

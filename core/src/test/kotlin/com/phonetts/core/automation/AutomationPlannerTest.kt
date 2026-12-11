@@ -23,6 +23,18 @@ class AutomationPlannerTest {
     private val catalog = listOf(piper, kokoro)
 
     @Test
+    fun rejectsOversizedTextAndNonFiniteSpeedBeforePlanning() {
+        assertReason(
+            AutomationPlanner.plan(AutomationRequest("x".repeat(AutomationPlanner.MAX_TEXT_CHARS + 1)), emptyList()),
+            "Automation text is too long",
+        )
+        assertReason(
+            AutomationPlanner.plan(AutomationRequest("sample", speed = Float.POSITIVE_INFINITY), emptyList()),
+            "Automation speed must be finite",
+        )
+    }
+
+    @Test
     fun ofNormalizesBlankOptionalsToNullAndTrimsText() {
         val request =
             AutomationRequest.of(text = "  hi  ", engineId = "  ", voiceId = "", speed = null, outputUri = " out ")

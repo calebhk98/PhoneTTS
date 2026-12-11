@@ -35,6 +35,11 @@ class HfCatalog(
         return json.decodeFromString(ListSerializer(HfTreeEntry.serializer()), body)
     }
 
+    fun modelInfo(modelId: String): HfModelInfo {
+        val body = http.getText(HfEndpoints.modelInfoUrl(modelId), USER_AGENT)
+        return json.decodeFromString(HfModelInfo.serializer(), body)
+    }
+
     companion object {
         const val DEFAULT_LIMIT = 30
         const val DEFAULT_REVISION = "main"
