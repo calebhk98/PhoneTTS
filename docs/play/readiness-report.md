@@ -11,6 +11,7 @@ The [baseline audit](readiness-audit.md), [implementation plan](implementation-p
 - APK signature and metadata comparison against the public `v0.1.18` release confirmed the same `com.phonetts` application ID and certificate in the eSpeak-enabled GitHub test APK, with version code 1021 exceeding 1018. On-device update and data retention are separate checks in the device grid.
 - The candidate manifest contains Internet and network state, notification, media playback foreground service, vibration, and the signature-protected AndroidX receiver permission. The APK installer, all-files access, APK update FileProvider and MediaPipe CCT backend registration were absent. A ZIP inventory found no packaged model weights in the supported inference formats.
 - CI archives the PhoneTTS source, pinned eSpeak NG and Sonic checkouts, and build instructions. The tested archive records eSpeak `4870adfa25b1a32b4361592f1be8a40337c58d6c` and Sonic `fbf75c3d6d846bad3bb3d456cbc5d07d9fd8c104`. Corresponding-source and license compatibility approval remain release gates.
+- Local Robolectric runs passed all 121 GitHub debug and 121 Play release tests, plus four focused Play debug manifest and storage tests. The core suite passed 902 tests. Core and integration ktlint and core detekt passed after formatting. Real-device verification remains separate.
 - ADB found no attached device. Runtime engine audio, true 16 KB execution, system voices, external storage and the release upgrade path remain in the [device QA grid](device-qa.md).
 
 ## Maintainer actions before submission

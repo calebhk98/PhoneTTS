@@ -50,3 +50,12 @@ Future automated uploads should use an explicitly requested internal or closed t
 ## Proposed media playback declaration
 
 For the media playback foreground service, explain that a user starts speech in the Reader and can keep listening while the app is backgrounded or the screen is locked. The service keeps the active playback controls available through Android's media session. Interrupting the service can stop playback and remove those controls. Users can stop the session in the Reader or with the media controls. Record the demonstration from the actual device-tested release using the [store listing worksheet](store-listing.md).
+
+To create a new upload key with JDK 17, run the following and enter the password at the prompt. Export the certificate if Play Console requests it.
+
+```sh
+keytool -genkeypair -storetype PKCS12 -keystore phonetts-upload.p12 \
+  -alias phonetts-upload -keyalg RSA -keysize 2048 -validity 10000
+keytool -exportcert -rfc -keystore phonetts-upload.p12 \
+  -alias phonetts-upload -file phonetts-upload-certificate.pem
+```
