@@ -97,7 +97,7 @@ Requires a JDK (17+). The pure-JVM modules build and test with **no Android SDK*
 
 The Android `:app` module needs the Android SDK; it's included in the build **automatically
 when an SDK is detected** (via `ANDROID_HOME`/`ANDROID_SDK_ROOT` or a `local.properties` with
-`sdk.dir`). With an SDK present, `./gradlew :app:assembleDebug` produces the APK. Full details,
+`sdk.dir`). With an SDK present, `./gradlew :app:assembleGithubDebug` produces the APK. Full details,
 including installing just the SDK command-line tools, are in [`docs/BUILDING.md`](docs/BUILDING.md).
 
 ## Installing on your phone
@@ -110,8 +110,8 @@ requests) are in [`docs/BUILDING.md`](docs/BUILDING.md#getting-the-app-onto-a-ph
 Short version:
 
 ```bash
-ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleDebug   # -> app-debug.apk
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleGithubDebug   # -> app-debug.apk
+adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
 ```
 
 Then open PhoneTTS and download a voice model from inside the app (models are never bundled in

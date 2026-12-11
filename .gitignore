@@ -31,3 +31,9 @@ app/src/main/cpp/espeak-ng/
 # The compiled language/phoneme data this build produces (espeak-ng-data/) is a build artifact
 # of that same fetch, ~3-50 MB depending on how many languages are kept; also not committed.
 app/src/main/assets/espeak-ng-data/
+
+# Private Play upload signing material
+*.jks
+*.p12
+*.keystore
+!keystore/phonetts-debug.keystore

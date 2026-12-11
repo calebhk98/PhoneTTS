@@ -1,21 +1,5 @@
 name: Android CI + APK release
 
-# Two jobs:
-#  - test:    every push / PR — the pure-JVM :core + engine seam tests (no Android SDK needed).
-#  - apk:     builds the debug APK; on a version tag (v*) it publishes the APK to a GitHub Release
-#             so users can download and install it straight from the Releases page.
-#
-# The debug APK is signed with the standard Android debug key, so it installs on any device with
-# "install unknown apps" enabled — no keystore secret needed. It bundles ONNX Runtime for the
-# Tier-A/B engines AND the espeak-ng phonemizer native bridge (issue #13 — without it, Piper/
-# Kokoro/KittenTTS/MeloTTS receive raw text instead of IPA phonemes and produce garbled audio): the
-# apk job installs the NDK, fetches the pinned espeak-ng source, builds its phoneme/dict data with
-# a host-native CMake pass, and builds the APK with -PwithEspeak=true so libphonetts_espeak.so +
-# the espeak-ng-data assets are bundled (see docs/espeak-ng-integration.md). The CosyVoice native
-# bridge is a separate opt-in build (-PwithCosyVoice) and is NOT included in this baseline APK (see
-# docs/COSYVOICE2.md) — the CrispASR native tree needs real integration work to cross-compile
-# (see the "ship CosyVoice" issue).
-
 on:
   push:
     branches: ["**"]
@@ -24,124 +8,98 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write # the release job attaches the APK to a GitHub Release
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      # Core-only: the pure-JVM modules prove correctness with no Android SDK (spec §9).
-      - name: Run seam tests + lint (core-only)
+      - name: Run seam tests and lint
         run: ./gradlew -PskipApp=true :core:test :integration:test ktlintCheck detekt --no-daemon
 
   apk:
-    # Build the APK on branch pushes, tags and manual runs — not on PRs (the push build already
-    # covers the branch). Whether it also *publishes* a Release is decided by the "Publish" step
-    # below: pushes to main and version tags publish; feature-branch pushes only upload an artifact.
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/play-store'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # full history so app/build.gradle.kts can derive the version from commit count
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
         with:
-          # The action defaults to "tools platform-tools"; the legacy tools package no longer exists.
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
-      # espeak-ng phonemizer (issue #13 — ship it so Piper/Kokoro/KittenTTS/MeloTTS get real IPA
-      # phonemes instead of raw text). Three steps: install the NDK the native JNI bridge needs,
-      # fetch the pinned espeak-ng source, then build ITS phoneme/dict data with a plain HOST
-      # (non-Android) CMake pass -- that data-compiler step runs the espeak-ng CLI it just built,
-      # which only works when it's compiled for the runner's own architecture, never the
-      # cross-compiled arm64/armeabi-v7a one (see app/build.gradle.kts's `targets(...)` comment for
-      # why the Android build itself is restricted to skip that data step entirely).
-      - name: Install NDK (for the espeak-ng JNI bridge)
+      - name: Prepare SDK and eSpeak phoneme data
+        run: scripts/prepare-android-native.sh
+      - name: Test both debug flavors
+        run: ./gradlew :app:testGithubDebugUnitTest :app:testPlayDebugUnitTest --no-daemon
+      - name: Build GitHub debug APK
+        run: ./gradlew :app:assembleGithubDebug -PwithEspeak=true --no-daemon
+      - name: Name the APK from Gradle build metadata
+        id: apk
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager "ndk;27.0.12077973"
-      - name: Fetch espeak-ng source (pinned tag, docs/espeak-ng-integration.md)
-        run: sh scripts/fetch-espeak-ng.sh
-      - name: Build espeak-ng phoneme/dict data (host-native, shipped as an asset)
-        run: |
-          sudo apt-get install -y --no-install-recommends cmake build-essential
-          cmake -S app/src/main/cpp/espeak-ng -B app/src/main/cpp/espeak-ng/build-native \
-            -DCMAKE_INSTALL_PREFIX="$PWD/app/src/main/cpp/espeak-ng/install-native" \
-            -DUSE_ASYNC=OFF -DUSE_KLATT=OFF -DUSE_MBROLA=OFF -DUSE_LIBSONIC=OFF \
-            -DUSE_LIBPCAUDIO=OFF -DBUILD_SHARED_LIBS=ON
-          cmake --build app/src/main/cpp/espeak-ng/build-native --target data -j"$(nproc)"
-          mkdir -p app/src/main/assets
-          cp -r app/src/main/cpp/espeak-ng/build-native/espeak-ng-data app/src/main/assets/espeak-ng-data
-      # The :app Robolectric suite - per-screen smoke tests and the dynamic navigation-reachability
-      # test. CI never ran these, which is how a screen could be added and linked nowhere, or a
-      # screen could throw on load, without anything going red. Runs BEFORE assembleDebug so a
-      # broken screen fails the build rather than shipping in the release APK.
-      - name: Run :app unit tests (Robolectric)
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
-      - name: Build debug APK
-        run: ./gradlew :app:assembleDebug -PwithEspeak=true --no-daemon
-      - name: Resolve release tag
-        id: rel
-        run: |
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "pre=false" >> "$GITHUB_OUTPUT"
-          else
-            # Auto-derive the version from the count of MERGES to main — first-parent commits, so each
-            # merged PR bumps the patch by one and branch commits never inflate it (keep base/major_minor
-            # in sync with VERSION_BASE_MERGES / VERSION_MAJOR_MINOR in app/build.gradle.kts). A push to
-            # main publishes a real release; a manual workflow_dispatch on another branch publishes a
-            # prerelease so a branch can be test-built without claiming "Latest".
-            base=2; major_minor="0.1"
-            count=$(git rev-list --count --first-parent HEAD)
-            patch=$(( count - base )); [ "$patch" -lt 0 ] && patch=0
-            echo "tag=v${major_minor}.${patch}" >> "$GITHUB_OUTPUT"
-            if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-              echo "pre=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "pre=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
-      - name: Name the APK
-        id: name
-        run: |
-          out="phonetts-${{ steps.rel.outputs.tag }}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$out"
-          echo "apk=$out" >> "$GITHUB_OUTPUT"
-      # Always keep the APK as a build artifact (downloadable from the Actions run page).
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          import os
+          import shutil
+
+          build = Path("app/build/outputs/apk/github/debug")
+          apk, = json.loads((build / "output-metadata.json").read_text())["elements"]
+          tag = os.environ["REF_NAME"] if os.environ["REF_TYPE"] == "tag" else f'v{apk["versionName"]}'
+          if "/" in tag or "\n" in tag or "\r" in tag:
+              raise ValueError("Invalid release tag")
+          destination = f"phonetts-{tag}.apk"
+          shutil.copyfile(build / apk["outputFile"], destination)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"tag={tag}", file=output)
+              print(f"file={destination}", file=output)
+          PY
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: phonetts-apk
-          path: ${{ steps.name.outputs.apk }}
-      # Publish the APK to a GitHub Release for one-click download on every push to main (each merge
-      # bumps the patch, so each merge ships a new release) and on any version tag. A manual run on
-      # another branch publishes a prerelease. Feature-branch pushes skip this and only keep the
-      # artifact above. (The Actions GITHUB_TOKEN creates the tag + release.)
-      - name: Publish to Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+          path: ${{ steps.apk.outputs.file }}
+          if-no-files-found: error
+    outputs:
+      tag: ${{ steps.apk.outputs.tag }}
+      file: ${{ steps.apk.outputs.file }}
+
+  release:
+    needs: [test, apk]
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phonetts-apk
+      - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.rel.outputs.tag }}
-          prerelease: ${{ steps.rel.outputs.pre }}
-          name: PhoneTTS ${{ steps.rel.outputs.tag }}
-          files: ${{ steps.name.outputs.apk }}
+          tag_name: ${{ needs.apk.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ github.ref_type != 'tag' && github.ref != 'refs/heads/main' }}
+          name: PhoneTTS ${{ needs.apk.outputs.tag }}
+          files: ${{ needs.apk.outputs.file }}
+          fail_on_unmatched_files: true
           body: |
-            PhoneTTS ${{ steps.rel.outputs.tag }} — fully-offline on-device TTS.
+            Download the APK and open it to install PhoneTTS. Android may ask you to allow installations from your browser or file manager.
 
-            **Install:** download the `.apk` below, enable "install unknown apps" for your browser/files app, and open it.
-
-            Debug-signed build (installs without a Play account). ONNX engines (Piper/Kokoro/Kitten/Melo)
-            and the espeak-ng phonemizer they rely on for IPA phonemes are included; CosyVoice is a
-            separate opt-in native build — see the README. Model weights download on first use into
-            app-private storage.
+            This build includes the eSpeak NG phonemizer. Speech models are downloaded or imported separately.

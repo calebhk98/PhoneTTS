@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Issue #4/#5: lets the user point model storage at a real folder on shared/SD-card storage
+         (chosen via the Manage screen's Storage Access Framework picker) and have it opened as a
+         plain java.io.File, so the :core download/import pipeline needs no SAF-specific code and
+         weights SURVIVE an uninstall/reinstall. This is a broad, restricted permission Play would
+         reject without special review — acceptable here because PhoneTTS is a personal, sideloaded
+         app, never distributed through the Play Store. tools:ignore silences the ScopedStorage lint
+         warning that assumes a Play-distributed app. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <!-- In-app update install: the app downloads the release APK itself (with progress + SHA-256
+         verification) and hands it to the system package installer. Without this the install intent
+         dead-ends. The OS still shows its own confirmation and the per-app "install unknown apps"
+         consent, so nothing installs without the user agreeing - the app only ever offers. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application>
+        <!-- Shares the downloaded update APK (app-private cache/updates) with the system package
+             installer as a content:// URI - a file:// URI would throw FileUriExposedException on
+             Android 7+. Not exported; access is a one-shot read grant on the install intent. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>
