@@ -195,6 +195,10 @@ private fun DownloadedTabContent(
                     totalRamBytes = { DeviceInfo.totalRamBytes(graph.appContext) },
                     benchmarkHistory = graph.benchmarkHistory,
                     deviceName = graph.deviceName,
+                    catalogRevision = graph.catalog.revision,
+                    transferModelBackup = { uri, restore ->
+                        if (restore) graph.modelBackup.restore(uri) else graph.modelBackup.export(uri)
+                    },
                 )
             }
         },
@@ -204,6 +208,7 @@ private fun DownloadedTabContent(
         viewModel = manageViewModel,
         onBrowseHuggingFace = { onSelectTab(VoicesTab.BROWSE) },
         onImportFolder = ttsViewModel::sideloadFolder,
+        onImportFiles = ttsViewModel::sideloadFiles,
     )
 }
 

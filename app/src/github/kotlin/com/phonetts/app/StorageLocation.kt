@@ -3,6 +3,7 @@ package com.phonetts.app
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import com.phonetts.core.download.SafePath
 import java.io.File
 
 /**
@@ -32,6 +33,9 @@ object StorageLocation {
 
     /** Resolve a picked tree URI (e.g. from `OpenDocumentTree`) to a real, write-checked directory. */
     fun resolve(treeUri: Uri): Resolution {
+        if (treeUri.authority != "com.android.externalstorage.documents" || !DocumentsContract.isTreeUri(treeUri)) {
+            return Resolution.Unusable("choose an Android shared storage folder")
+        }
         val docId =
             runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
                 ?: return Resolution.Unusable("couldn't read this folder's location")
@@ -41,8 +45,15 @@ object StorageLocation {
         val volumeId = docId.substring(0, colon)
         val relativePath = docId.substring(colon + 1)
         val volumeRoot = volumeRoot(volumeId) ?: return Resolution.Unusable("unknown storage volume '$volumeId'")
+        if (relativePath.isNotBlank() && !SafePath.isSafe(relativePath)) {
+            return Resolution.Unusable("folder path is invalid")
+        }
         val resolved = if (relativePath.isBlank()) volumeRoot else File(volumeRoot, relativePath)
-        return verifyWritable(resolved)
+        val insideVolume = runCatching {
+            val root = volumeRoot.canonicalFile
+            generateSequence(resolved.canonicalFile) { it.parentFile }.any { it == root }
+        }.getOrDefault(false)
+        return if (insideVolume) verifyWritable(resolved) else Resolution.Unusable("folder is outside the selected volume")
     }
 
     // "primary" is the device's main shared storage; anything else is a volume id (an SD card's,
@@ -50,6 +61,7 @@ object StorageLocation {
     // SAF's external storage provider (DocumentsContract), not something this app invents.
     private fun volumeRoot(volumeId: String): File? {
         if (volumeId.equals("primary", ignoreCase = true)) return Environment.getExternalStorageDirectory()
+        if (!SafePath.isSafe(volumeId) || volumeId == "." || '/' in volumeId || '\\' in volumeId) return null
         val candidate = File("/storage/$volumeId")
         return candidate.takeIf { it.exists() }
     }
@@ -61,14 +73,12 @@ object StorageLocation {
         if (!dir.isDirectory && !dir.mkdirs()) {
             return Resolution.Unusable("can't create '${dir.absolutePath}' - grant All files access first")
         }
-        val marker = File(dir, WRITE_TEST_FILE_NAME)
-        val writable = runCatching { marker.writeText("ok") }.isSuccess
-        marker.delete()
+        val writable = runCatching {
+            File.createTempFile(".phonetts-check-", null, dir).delete()
+        }.getOrDefault(false)
         if (!writable) {
             return Resolution.Unusable("no write access to '${dir.absolutePath}' - grant All files access first")
         }
         return Resolution.Usable(dir.absolutePath)
     }
-
-    private const val WRITE_TEST_FILE_NAME = ".phonetts_write_test"
 }

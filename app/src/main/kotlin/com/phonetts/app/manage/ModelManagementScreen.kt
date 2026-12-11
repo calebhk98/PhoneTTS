@@ -1,13 +1,8 @@
 package com.phonetts.app.manage
 
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,14 +46,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.phonetts.app.BuildConfig
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SupportingText
@@ -102,6 +95,7 @@ fun ModelManagementScreen(
     viewModel: ModelManagementViewModel,
     onBrowseHuggingFace: () -> Unit = {},
     onImportFolder: (Uri) -> Unit = {},
+    onImportFiles: (List<Uri>) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
 
@@ -152,7 +146,7 @@ fun ModelManagementScreen(
     ) {
         item(key = "storage-toolbar") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap), verticalArrangement = Arrangement.Center) {
-                AddModelMenu(onBrowseHuggingFace, onImportFolder)
+                AddModelMenu(onBrowseHuggingFace, onImportFolder, onImportFiles, enabled = !state.storageBusy)
                 TextButton(onClick = { storageExpanded = !storageExpanded }) {
                     Text(if (storageExpanded) "Hide storage" else "Manage storage")
                 }
@@ -167,16 +161,8 @@ fun ModelManagementScreen(
                 if (showStorageError) SelectionContainer { SupportingText(it) }
             }
             if (storageExpanded) {
-                if (BuildConfig.GITHUB_DISTRIBUTION) {
-                    StorageLocationSection(
-                        description = state.storageDescription,
-                        message = null,
-                        onFolderPicked = viewModel::chooseFolder,
-                        onResetToAppStorage = viewModel::resetStorageLocation,
-                    )
-                } else {
-                    SupportingText(state.storageDescription)
-                }
+                StorageLocationControls(state.storageDescription, state.storageBusy, viewModel::chooseStorage)
+                ModelBackupControls(state.storageBusy, hasModels, viewModel::backupModels)
                 TextButton(
                     onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) },
                     enabled = hasModels,
@@ -262,13 +248,21 @@ fun ModelManagementScreen(
 }
 
 @Composable
-private fun AddModelMenu(onBrowseHuggingFace: () -> Unit, onImportFolder: (Uri) -> Unit) {
+private fun AddModelMenu(
+    onBrowseHuggingFace: () -> Unit,
+    onImportFolder: (Uri) -> Unit,
+    onImportFiles: (List<Uri>) -> Unit,
+    enabled: Boolean,
+) {
     var expanded by remember { mutableStateOf(false) }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let(onImportFolder)
     }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+        if (files.isNotEmpty()) onImportFiles(files)
+    }
     Box {
-        Button(onClick = { expanded = true }) { Text("Add model") }
+        Button(onClick = { expanded = true }, enabled = enabled) { Text("Add model") }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text("Browse Hugging Face") },
@@ -282,6 +276,13 @@ private fun AddModelMenu(onBrowseHuggingFace: () -> Unit, onImportFolder: (Uri) 
                 onClick = {
                     expanded = false
                     importLauncher.launch(null)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Import model files") },
+                onClick = {
+                    expanded = false
+                    filePicker.launch(arrayOf("*/*"))
                 },
             )
         }
@@ -844,51 +845,6 @@ private fun originLabel(origin: Origin): String =
         Origin.BUILT_IN -> "Built-in"
         Origin.SIDELOADED -> "Sideloaded"
     }
-
-/**
- * Storage-location picker (issue #4/#5): shows where models live now, a button to pick a folder via
- * the Storage Access Framework, and - when this device hasn't granted "All files access" yet - a
- * button to request it (needed to read/write the picked folder as a plain file, not just through
- * SAF). A folder pick that can't be used as a plain directory is refused with [message] rather than
- * silently accepted; nothing here decides that itself, all of it is [ModelManagementViewModel]'s.
- */
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun StorageLocationSection(
-    description: String,
-    message: String?,
-    onFolderPicked: (Uri) -> Unit,
-    onResetToAppStorage: () -> Unit,
-) {
-    val context = LocalContext.current
-    val folderPicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
-            onFolderPicked(uri)
-        }
-
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Storage location", style = MaterialTheme.typography.titleMedium)
-        SelectionContainer { SupportingText(description) }
-        message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { folderPicker.launch(null) }) { Text("Choose folder…") }
-            TextButton(onClick = onResetToAppStorage) { Text("Use app storage") }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            TextButton(onClick = { context.startActivity(allFilesAccessIntent(context.packageName)) }) {
-                Text("Grant \"All files access\" (needed for a picked folder)")
-            }
-        }
-    }
-    HorizontalDivider()
-}
-
-@RequiresApi(Build.VERSION_CODES.R)
-private fun allFilesAccessIntent(packageName: String): Intent =
-    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
 
 /**
  * A plain-text listing of the downloaded models for the "Copy list" button (issue #98, extending

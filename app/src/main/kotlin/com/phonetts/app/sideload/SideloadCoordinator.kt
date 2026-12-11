@@ -46,33 +46,68 @@ class SideloadCoordinator(
     // SD-card-relocation reason as [modelsBaseDir] above.
     private val freeBytes: () -> Long = { StatFs(modelsBaseDir().apply { mkdirs() }.path).availableBytes },
 ) {
-    /** Copy the user-picked folder into app-private storage and import it into the catalog. */
+    /** Copy the user-picked folder into app-managed storage and import it into the catalog. */
     fun importFromTree(treeUri: Uri): ModelDescriptor {
-        val picked =
-            DocumentFile.fromTreeUri(context, treeUri)
-                ?: error("could not open the selected folder")
-        val destination = ModelStorage.modelDir(modelsBaseDir(), picked.name ?: "model")
-        copyTree(picked, destination)
-        return importer.import(destination.absolutePath)
+        val picked = DocumentFile.fromTreeUri(context, treeUri) ?: error("Couldn't open the selected folder.")
+        require(picked.isDirectory && picked.canRead()) { "The selected folder is unavailable or access was revoked." }
+        return install(picked.name ?: "model") { destination -> copyTree(picked, destination) }
     }
 
-    // internal (not private) so a test in this same module can drive it directly against a
-    // DocumentFile.fromFile(...) tree without needing a real SAF/DocumentsProvider backing a
-    // treeUri - exercising the same free-space guard importFromTree relies on.
-    internal fun copyTree(
-        source: DocumentFile,
-        destination: File,
-    ) {
-        destination.mkdirs()
+    fun importFromFiles(uris: List<Uri>): ModelDescriptor {
+        require(uris.isNotEmpty() && uris.size <= MAX_FILES) { "Select the model and its companion files." }
+        val files = uris.map { uri ->
+            DocumentFile.fromSingleUri(context, uri) ?: error("Couldn't open a selected file.")
+        }
+        val firstFileName = files.first().name ?: "model"
+        return install(firstFileName.substringBeforeLast('.')) { destination ->
+            for (file in files) {
+                val name = checkName(file.name)
+                require(file.isFile && file.canRead()) { "A selected file is unavailable or access was revoked." }
+                copyFile(file.uri, destination.resolve(name), file.length())
+            }
+        }
+    }
+
+    private fun install(name: String, copy: (File) -> Unit): ModelDescriptor {
+        val base = modelsBaseDir()
+        val target = ModelStorage.modelDir(base, name)
+        check(!target.exists()) { "A model folder with this name is already installed. Rename the source or remove the existing model first." }
+        ModelStorage.inStagingDirectory(base) { stage ->
+            val bundle = stage.resolve(target.name)
+            check(bundle.mkdir()) { "Couldn't prepare the model folder." }
+            copy(bundle)
+            check(bundle.walkTopDown().any { it.isFile }) { "The selection contains no model files." }
+            check(base == modelsBaseDir()) { "Model storage changed during import. Select the source again." }
+            check(ModelStorage.installBundles(base, listOf(bundle)) == 1) { "A model folder with this name is already installed." }
+        }
+        return importer.import(target.absolutePath)
+    }
+
+    // The same bounded recursive copy is used for tests and for real DocumentsProvider trees.
+    internal fun copyTree(source: DocumentFile, destination: File) {
+        copyTree(source, destination, 0, intArrayOf(MAX_FILES))
+    }
+
+    private fun copyTree(source: DocumentFile, destination: File, depth: Int, remaining: IntArray) {
+        require(depth <= MAX_DEPTH) { "The selected folder is nested too deeply." }
+        check(destination.isDirectory || destination.mkdirs()) { "Couldn't create a model folder." }
         for (child in source.listFiles()) {
-            val name = child.name ?: continue
-            if (!SafePath.isSafe(name)) continue // skip entries that could escape the model folder
+            require(remaining[0]-- > 0) { "The selected folder contains too many entries." }
+            val name = checkName(child.name)
             if (child.isDirectory) {
-                copyTree(child, File(destination, name))
+                copyTree(child, destination.resolve(name), depth + 1, remaining)
                 continue
             }
-            copyFile(child.uri, File(destination, name), child.length())
+            require(child.isFile) { "The selected folder contains an unavailable file." }
+            copyFile(child.uri, destination.resolve(name), child.length())
         }
+    }
+
+    private fun checkName(name: String?): String {
+        require(name != null && SafePath.isSafe(name) && name != "." && '/' !in name && '\\' !in name && '\u0000' !in name) {
+            "The selected files contain an invalid name."
+        }
+        return name
     }
 
     // Same free-space guard HfDownloader applies to a network download (spec: never let ingestion
@@ -86,11 +121,16 @@ class SideloadCoordinator(
         target: File,
         advertisedLength: Long,
     ) {
-        val input = context.contentResolver.openInputStream(source) ?: error("could not read $source")
+        require(!target.exists()) { "The selection contains more than one file named ${target.name}." }
+        val input = context.contentResolver.openInputStream(source) ?: error("Couldn't read a selected model file.")
         input.use { stream ->
             target.outputStream().use { out ->
                 CappedCopy.copy(stream, out, advertisedLength, target.name, freeBytes)
             }
         }
+    }
+    private companion object {
+        const val MAX_DEPTH = 12
+        const val MAX_FILES = 20_000
     }
 }

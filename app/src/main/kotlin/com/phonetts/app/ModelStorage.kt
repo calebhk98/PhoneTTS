@@ -3,6 +3,8 @@ package com.phonetts.app
 import android.os.Build
 import androidx.annotation.RequiresApi
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 /**
  * Where downloaded/sideloaded model folders live on device, and how their names are made
@@ -13,10 +15,49 @@ object ModelStorage {
     const val MODELS_DIR = "models"
     private val UNSAFE_CHARS = Regex("[^A-Za-z0-9._-]")
 
-    fun sanitize(name: String): String = name.replace(UNSAFE_CHARS, "_")
+    fun sanitize(name: String): String =
+        name.replace(UNSAFE_CHARS, "_").takeUnless { it.isBlank() || it == "." || it == ".." } ?: "model"
+
+    private val installLock = Any()
 
     /** The app-private directory a model with [name] is stored under, within [filesDir]. */
     fun modelDir(filesDir: File, name: String): File = File(filesDir, "$MODELS_DIR/${sanitize(name)}")
+
+    /** Reserves a download destination under the same lock used to publish staged imports. */
+    fun prepareDownload(filesDir: File, name: String): File = synchronized(installLock) {
+        modelDir(filesDir, name).also { check(it.isDirectory || it.mkdirs()) { "Model storage is unavailable." } }
+    }
+
+    internal fun <T> inStagingDirectory(base: File, work: (File) -> T): T {
+        val stage = base.resolve(".phonetts-import-${UUID.randomUUID()}")
+        check(stage.mkdirs()) { "Couldn't stage files in model storage." }
+        return try {
+            work(stage)
+        } finally {
+            stage.deleteRecursively()
+        }
+    }
+
+    /** Publish whole folders with a same-volume rename. Existing local models take precedence. */
+    internal fun installBundles(base: File, bundles: List<File>): Int = synchronized(installLock) {
+        val models = base.resolve(MODELS_DIR)
+        check(models.isDirectory || models.mkdirs()) { "Model storage is unavailable." }
+        val newlyInstalled = mutableListOf<Pair<File, File>>()
+        try {
+            for (staged in bundles) {
+                val target = models.resolve(staged.name)
+                if (target.exists()) continue
+                if (!staged.renameTo(target)) throw IOException("Couldn't install model folder ${staged.name}.")
+                newlyInstalled += target to staged
+            }
+        } catch (failure: IOException) {
+            for ((target, staged) in newlyInstalled.asReversed()) {
+                if (!target.renameTo(staged)) failure.addSuppressed(IOException("Couldn't roll back ${target.name}."))
+            }
+            throw failure
+        }
+        newlyInstalled.size
+    }
 
     /**
      * Total size in bytes of every file under the model directory for [name], or 0 if that

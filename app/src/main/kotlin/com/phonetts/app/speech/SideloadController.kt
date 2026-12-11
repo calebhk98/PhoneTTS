@@ -5,6 +5,7 @@ import com.phonetts.app.AppGraph
 import com.phonetts.core.model.ModelResolutionException
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.diagnostics.FailureExplainer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -23,11 +24,16 @@ class SideloadController(private val graph: AppGraph) {
 
     /** Import a sideloaded model folder at [uri] (issue: bug #1's manual-pick fallback lives in
      * [com.phonetts.core.resolver.Resolver]; this is just the app-side entry point). */
-    suspend fun importFolder(uri: Uri): ImportResult =
-        runCatching { withContext(Dispatchers.IO) { graph.sideloadCoordinator.importFromTree(uri) } }
+    suspend fun importFolder(uri: Uri): ImportResult = importModel { graph.sideloadCoordinator.importFromTree(uri) }
+
+    suspend fun importFiles(uris: List<Uri>): ImportResult = importModel { graph.sideloadCoordinator.importFromFiles(uris) }
+
+    private suspend fun importModel(import: () -> Unit): ImportResult =
+        runCatching { withContext(Dispatchers.IO) { import() } }
             .fold(
                 onSuccess = { ImportResult.Success },
                 onFailure = { e ->
+                    if (e is CancellationException) throw e
                     // A failed auto-detection carries the DetectionFailureExplainer's narration
                     // (issue #19-2) - surfaced alongside the generic explained status.
                     val explanation = (e as? ModelResolutionException)?.explanation
