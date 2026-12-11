@@ -13,7 +13,8 @@ permissions:
 jobs:
   play:
     runs-on: ubuntu-latest
-    # Only the protected release branch receives upload credentials.
+    # Only runs on play-store receive upload credentials. The branch must be protected and the
+    # environment restricted to it (owner settings, see docs/play/security.md) for that to hold.
     environment: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/play-store' && 'google-play-signing' || 'play-candidate' }}
     steps:
       - uses: actions/checkout@v4
