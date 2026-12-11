@@ -3,6 +3,7 @@ package com.phonetts.engines.voxtream3
 import com.phonetts.core.engine.EngineContext
 import com.phonetts.core.engine.EngineMatch
 import com.phonetts.core.engine.EngineProvider
+import com.phonetts.core.engine.PositionedVoiceEngine
 import com.phonetts.core.engine.SynthesisChunk
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.Voice
@@ -17,7 +18,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -29,7 +29,7 @@ class VoXtream3Provider : EngineProvider {
     override fun create(context: EngineContext): VoiceEngine = VoXtream3Engine(context)
 }
 
-internal class VoXtream3Engine(private val context: EngineContext) : VoiceEngine {
+internal class VoXtream3Engine(private val context: EngineContext) : PositionedVoiceEngine {
     override val id = ENGINE_ID
     override val displayName = DISPLAY_NAME
     private val activeStream = Mutex()
@@ -80,12 +80,6 @@ internal class VoXtream3Engine(private val context: EngineContext) : VoiceEngine
     }
 
     override fun voices(): List<Voice> = synchronized(nativeLock) { loaded?.descriptor?.voices.orEmpty() }
-
-    override fun synthesize(
-        text: String,
-        voiceId: String,
-        params: SynthesisParams,
-    ): Flow<FloatArray> = synthesizeWithPositions(text, voiceId, params).map { it.samples }
 
     override fun synthesizeWithPositions(
         text: String,

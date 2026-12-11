@@ -3,6 +3,7 @@ package com.phonetts.core.registry
 import com.phonetts.core.engine.SynthesisChunk
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.VoiceEngine
+import com.phonetts.core.engine.synthesizeWithPositions
 import com.phonetts.core.model.ModelDescriptor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
