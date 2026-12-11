@@ -14,6 +14,7 @@ import com.phonetts.app.runtime.MediaPipeSpeechRuntime
 import com.phonetts.app.runtime.NativeCosyVoiceRuntime
 import com.phonetts.app.runtime.NativeGgmlTtsRuntime
 import com.phonetts.app.runtime.OnnxRuntime
+import com.phonetts.app.sideload.ModelBackup
 import com.phonetts.app.sideload.SideloadCoordinator
 import com.phonetts.app.store.FilesDurableStore
 import com.phonetts.app.text.EspeakPhonemizer
@@ -165,6 +166,7 @@ class AppGraph(context: Context) {
     }
     val fileTextImporter = FileTextImporter(appContext)
     val sideloadCoordinator = SideloadCoordinator(appContext, importer, ::modelsBaseDir)
+    internal val modelBackup = ModelBackup(appContext, ::modelsBaseDir, ::hydrate)
     val hfCatalog = HfCatalog(HttpUrlConnectionClient())
 
     // A `var`, not a `val`: HfDownloader captures its base dir at construction (its own File field
