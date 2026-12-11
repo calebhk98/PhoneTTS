@@ -111,7 +111,7 @@ class HfDownloader(
         onBytesProgress: (bytesDone: Long, bytesTotal: Long?) -> Unit = { _, _ -> },
     ): ModelDescriptor =
         withContext(Dispatchers.IO) {
-            val destination = ModelStorage.modelDir(filesDir, modelId)
+            val destination = ModelStorage.prepareDownload(filesDir, modelId)
             retainSource(destination, items)
             val bytesTotal = totalBytesOrNull(items)
             var priorBytes = 0L

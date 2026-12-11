@@ -3,7 +3,6 @@ package com.phonetts.app.manage
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.phonetts.app.StorageLocation
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.metrics.BenchmarkHistory
@@ -22,6 +21,7 @@ import com.phonetts.core.registry.ModelUsage
 import com.phonetts.core.registry.UnresolvedModelUsage
 import com.phonetts.core.resolver.SelectableEngine
 import com.phonetts.core.session.SessionStateStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +100,7 @@ class ModelManagementViewModel(
     // wired at this call site" - the screen behaves exactly as it did before this feature, same
     // fail-open rationale as [benchmarkHistory]/[deviceName] above. See the class kdoc NOTE.
     private val sessionState: SessionStateStore? = null,
+    private val transferModelBackup: (suspend (Uri, Boolean) -> String)? = null,
 ) : ViewModel() {
     data class UiState(
         val usage: List<ModelUsage> = emptyList(),
@@ -134,6 +135,7 @@ class ModelManagementViewModel(
         val storageDescription: String = "",
         /** Feedback from the last storage-location action (folder picked / rejected / reset). */
         val storageMessage: String? = null,
+        val storageBusy: Boolean = false,
         /** Sort key/direction for the downloaded-models list (issue #115). */
         val sort: Sort = Sort.DEFAULT,
         /** Case-insensitive name filter for the downloaded-models list (issue #115); blank shows all. */
@@ -347,39 +349,33 @@ class ModelManagementViewModel(
         }
     }
 
-    /**
-     * Handle a folder picked via `ActivityResultContracts.OpenDocumentTree()` (issue #4/#5). The
-     * caller has already taken a persistable permission on [treeUri]; this resolves it to a real
-     * filesystem path ([StorageLocation.resolve]) and, only if that path is genuinely readable and
-     * writable, switches the models base dir to it. A folder that can't be resolved to a plain
-     * `java.io.File` (or isn't actually writable - e.g. `MANAGE_EXTERNAL_STORAGE` wasn't granted)
-     * is refused with a message rather than silently left half-applied.
-     *
-     * [ModelManager.changeStorageLocation] MIGRATES any already-downloaded models from the previous
-     * location to this one and returns a warning message if any of them couldn't be moved (left
-     * safely in place at the old location, never lost) - that warning, when present, replaces the
-     * generic "now storing models in…" confirmation so the user actually sees it.
-     */
-    fun chooseFolder(treeUri: Uri) {
+    fun chooseStorage(resolve: () -> String?) = runStorageOperation {
+        val path = resolve()
+        modelManager.changeStorageLocation(path)
+            ?: if (path == null) "Using app-private storage." else "Updated model storage location."
+    }
+
+    fun backupModels(uri: Uri, restore: Boolean) {
+        val transfer = transferModelBackup ?: return
+        runStorageOperation { transfer(uri, restore) }
+    }
+
+    private fun runStorageOperation(operation: suspend () -> String) {
+        if (state.value.storageBusy) return
+        mutableState.update { it.copy(storageBusy = true, storageMessage = null) }
         viewModelScope.launch {
-            when (val resolution = withContext(Dispatchers.IO) { StorageLocation.resolve(treeUri) }) {
-                is StorageLocation.Resolution.Usable -> changeStorage(resolution.path)
-                is StorageLocation.Resolution.Unusable -> {
-                    mutableState.update { it.copy(storageMessage = "Can't use that folder: ${resolution.reason}") }
-                }
+            val message = try {
+                withContext(Dispatchers.IO) { operation() }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                failure.message ?: "Couldn't finish the storage operation. Check access and available space."
+            } finally {
+                mutableState.update { it.copy(storageBusy = false) }
             }
+            mutableState.update { it.copy(storageMessage = message) }
+            refresh()
         }
-    }
-
-    fun resetStorageLocation() {
-        viewModelScope.launch { changeStorage(null) }
-    }
-
-    private suspend fun changeStorage(path: String?) {
-        val warning = withContext(Dispatchers.IO) { modelManager.changeStorageLocation(path) }
-        val message = warning ?: path?.let { "Now storing models in $it" } ?: "Back to app-private storage"
-        mutableState.update { it.copy(storageMessage = message) }
-        refresh()
     }
 
     /** Dismiss the last storage-location feedback message. */

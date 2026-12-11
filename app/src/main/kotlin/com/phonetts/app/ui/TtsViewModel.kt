@@ -970,10 +970,14 @@ class TtsViewModel(
             .withEnabled(PresenceBoost.ID, s.presenceBoost)
             .withEnabled(DeEsser.ID, s.deEss)
 
-    fun sideloadFolder(uri: Uri) {
+    fun sideloadFolder(uri: Uri) = sideloadModel { sideloadController.importFolder(uri) }
+
+    fun sideloadFiles(uris: List<Uri>) = sideloadModel { sideloadController.importFiles(uris) }
+
+    private fun sideloadModel(import: suspend () -> SideloadController.ImportResult) {
         mutableState.update { it.copy(busy = true, status = null, sideloadFailureExplanation = null) }
         viewModelScope.launch {
-            when (val result = sideloadController.importFolder(uri)) {
+            when (val result = import()) {
                 is SideloadController.ImportResult.Success -> {
                     mutableState.update {
                         it.copy(busy = false, status = "Added model", sideloadFailureExplanation = null)
