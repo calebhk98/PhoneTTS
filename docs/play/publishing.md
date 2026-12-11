@@ -17,6 +17,15 @@ Use the [readiness report](readiness-report.md), [licensing review](licensing.md
 | Secret `PLAY_KEY_ALIAS` | Alias of the upload private key |
 | Secret `PLAY_KEY_PASSWORD` | Password for that key |
 
+To create a new upload key with JDK 17, run the following and enter the password at the prompt. Export the certificate if Play Console requests it.
+
+```sh
+keytool -genkeypair -storetype PKCS12 -keystore phonetts-upload.p12 \
+  -alias phonetts-upload -keyalg RSA -keysize 2048 -validity 10000
+keytool -exportcert -rfc -keystore phonetts-upload.p12 \
+  -alias phonetts-upload -file phonetts-upload-certificate.pem
+```
+
 ## Produce and verify a bundle
 
 Change shared code through reviewed pull requests to `main`. Open a normal merge from `main` to `play-store`; preserve the first-parent history of the release branch. Play version codes are 100,000 plus the first-parent commit count, so each forward first-parent release commit increases the code. Rebuilding the same commit retains its code. To ship a rollback, make a new revert commit and verify its higher code. The GitHub version calculation and package updater remain in place.
@@ -50,12 +59,3 @@ Future automated uploads should use an explicitly requested internal or closed t
 ## Proposed media playback declaration
 
 For the media playback foreground service, explain that a user starts speech in the Reader and can keep listening while the app is backgrounded or the screen is locked. The service keeps the active playback controls available through Android's media session. Interrupting the service can stop playback and remove those controls. Users can stop the session in the Reader or with the media controls. Record the demonstration from the actual device-tested release using the [store listing worksheet](store-listing.md).
-
-To create a new upload key with JDK 17, run the following and enter the password at the prompt. Export the certificate if Play Console requests it.
-
-```sh
-keytool -genkeypair -storetype PKCS12 -keystore phonetts-upload.p12 \
-  -alias phonetts-upload -keyalg RSA -keysize 2048 -validity 10000
-keytool -exportcert -rfc -keystore phonetts-upload.p12 \
-  -alias phonetts-upload -file phonetts-upload-certificate.pem
-```
