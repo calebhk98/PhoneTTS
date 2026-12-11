@@ -10,14 +10,14 @@ companion.
 The assumptions below were originally written blind (no NDK/device available). They have now
 been validated end-to-end in a build environment with the Android NDK (r27.0.12077973, now pinned
 via `android.ndkVersion` in `app/build.gradle.kts`) and a real `espeak-ng` 1.52.0 checkout:
-`gradle -PwithEspeak=true :app:assembleDebug` succeeds, `libphonetts_espeak.so` links for both
+`gradle -PwithEspeak=true :app:assembleGithubDebug` succeeds, `libphonetts_espeak.so` links for both
 `arm64-v8a` and `armeabi-v7a` with the expected `Java_com_phonetts_app_text_EspeakNative_*` JNI
 symbols resolved against real `espeak_Initialize`/`espeak_SetVoiceByName`/`espeak_TextToPhonemes`
 (not the stub), and the `espeak-ng-data` asset packaging path (below) was exercised and produces a
 real APK with `assets/espeak-ng-data/*` and both native libs present. **CI now builds this
 automatically** - `.github/workflows/android.yml`'s `apk` job installs the NDK, fetches the
 pinned source, builds the phoneme/dict data with a host-native CMake pass, and passes
-`-PwithEspeak=true` to `assembleDebug`, so every published release APK includes real
+`-PwithEspeak=true` to `assembleGithubDebug`, so every published release APK includes real
 phonemization, not the passthrough fallback. Two real build bugs turned up and were fixed (see
 `app/src/main/cpp/CMakeLists.txt` and `app/build.gradle.kts` for the in-line explanations):
 
@@ -121,7 +121,7 @@ same "large generated binary blob" logic applies).
 ### 3. Build normally
 
 ```bash
-./gradlew :app:assembleDebug -PwithEspeak=true
+./gradlew :app:assembleGithubDebug -PwithEspeak=true
 ```
 
 (Omit `-PwithEspeak=true` and the module still assembles - see "Do NOT break no-NDK dev builds"

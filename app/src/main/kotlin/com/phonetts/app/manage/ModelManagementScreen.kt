@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.phonetts.app.BuildConfig
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SupportingText
@@ -166,12 +167,16 @@ fun ModelManagementScreen(
                 if (showStorageError) SelectionContainer { SupportingText(it) }
             }
             if (storageExpanded) {
-                StorageLocationSection(
-                    description = state.storageDescription,
-                    message = null,
-                    onFolderPicked = viewModel::chooseFolder,
-                    onResetToAppStorage = viewModel::resetStorageLocation,
-                )
+                if (BuildConfig.GITHUB_DISTRIBUTION) {
+                    StorageLocationSection(
+                        description = state.storageDescription,
+                        message = null,
+                        onFolderPicked = viewModel::chooseFolder,
+                        onResetToAppStorage = viewModel::resetStorageLocation,
+                    )
+                } else {
+                    SupportingText(state.storageDescription)
+                }
                 TextButton(
                     onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) },
                     enabled = hasModels,

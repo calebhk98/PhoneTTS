@@ -17,15 +17,15 @@
   automatically **only when an SDK is detected** (see below), so an SDK-less machine or a
   core-only CI job just skips it. With an SDK present:
   ```bash
-  ANDROID_SDK_ROOT=/path/to/android-sdk ./gradlew :app:assembleDebug
-  # -> app/build/outputs/apk/debug/app-debug.apk
+  ANDROID_SDK_ROOT=/path/to/android-sdk ./gradlew :app:assembleGithubDebug
+  # -> app/build/outputs/apk/github/debug/app-github-debug.apk
   ```
   **If the checked-in Gradle wrapper fails** (e.g. `NoClassDefFoundError:
   org/gradle/wrapper/IDownload`, or it can't fetch its distribution behind a restrictive proxy),
   a system-installed Gradle matching the pinned version in
   `gradle/wrapper/gradle-wrapper.properties` (**8.14.3**) works as a drop-in substitute:
   ```bash
-  ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleDebug
+  ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleGithubDebug
   ```
 
 ## Why the split
@@ -51,11 +51,11 @@ curl -o /tmp/cmdtools.zip \
   https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
 cd "$HOME/android-sdk/cmdline-tools" && unzip -q /tmp/cmdtools.zip && mv cmdline-tools latest
 
-# 2. platform + build tools (match app/build.gradle.kts: compileSdk = 35)
+# 2. platform + build tools (match app/build.gradle.kts: compileSdk = 36)
 export ANDROID_HOME="$HOME/android-sdk"
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-  "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+  "platform-tools" "platforms;android-36" "build-tools;35.0.0"
 ```
 
 Then tell Gradle where the SDK is, one of:
@@ -71,7 +71,7 @@ even with an SDK present (e.g. a core-only CI job on an Android machine), pass `
 ## Building the app
 
 ```bash
-./gradlew :app:assembleDebug          # debug APK (debug-signed)
+./gradlew :app:assembleGithubDebug          # debug APK (debug-signed)
 ./gradlew :app:installDebug           # build + install to a connected device/emulator (adb)
 ```
 
@@ -86,13 +86,13 @@ open about a real release signing key.
 
 1. **Build the debug APK** (needs the SDK, see above):
    ```bash
-   ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleDebug
+   ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleGithubDebug
    ```
-   The APK lands at `app/build/outputs/apk/debug/app-debug.apk`.
+   The APK lands at `app/build/outputs/apk/github/debug/app-github-debug.apk`.
 2. **Install it.** With the phone connected over USB (developer options → USB debugging
    enabled) and `adb` (from `platform-tools`) on your `PATH`:
    ```bash
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb install -r app/build/outputs/apk/github/debug/app-github-debug.apk
    ```
    `-r` reinstalls over a previous debug build without wiping app-private storage (downloaded
    models, preferences). Without `adb`, copy the `.apk` to the phone by any means (cloud drive,
@@ -113,7 +113,7 @@ full story). Building it in is an **explicit opt-in**, gated by `-PwithEspeak=tr
 
 ```bash
 sh scripts/fetch-espeak-ng.sh                                    # clones espeak-ng 1.52.0
-ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleDebug -PwithEspeak=true
+ANDROID_SDK_ROOT=/path/to/android-sdk gradle :app:assembleGithubDebug -PwithEspeak=true
 ```
 
 Without `-PwithEspeak=true` (the default), `:app` still builds and installs fine -
@@ -159,7 +159,7 @@ From `app/src/main/AndroidManifest.xml`:
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK` | Let `PlaybackService` keep synthesis/playback alive with the screen off, as a media-playback foreground service. |
 | `POST_NOTIFICATIONS` | The ongoing Play/Pause/Stop + lock-screen notification `PlaybackService` posts while a foreground service is running (required on API 33+). |
 
-`minSdk = 24`, `targetSdk = 35`, `compileSdk = 35` (`app/build.gradle.kts`).
+`minSdk = 24`, `targetSdk = 35`, `compileSdk = 36` (`app/build.gradle.kts`).
 
 ## Current state of `:app`
 
@@ -199,9 +199,9 @@ What's still unverified because no device/NDK has been available while authoring
   job (see the next bullet for where it does run).
 - **`apk`** (every push except pull requests, plus tags and manual runs; needs the SDK): installs
   the NDK, fetches espeak-ng and builds its phoneme/dict data with a host-native CMake pass, runs
-  `./gradlew :app:testDebugUnitTest` (the Robolectric screen-smoke and navigation-reachability
+  `./gradlew :app:testGithubDebugUnitTest` (the Robolectric screen-smoke and navigation-reachability
   tests) so a broken screen fails the build before it ships, then
-  `./gradlew :app:assembleDebug -PwithEspeak=true` - every CI-built APK, including every published
+  `./gradlew :app:assembleGithubDebug -PwithEspeak=true` - every CI-built APK, including every published
   release, therefore bundles the espeak-ng phonemizer. It publishes the APK to a **GitHub Release**
   on every push to `main` (each merge bumps the patch - see `CLAUDE.md`'s "Auto-versioning") and on
   any `v*` tag; a manual `workflow_dispatch` run on another branch publishes a **prerelease**.

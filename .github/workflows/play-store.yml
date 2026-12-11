@@ -1,0 +1,73 @@
+name: Google Play bundle
+
+on:
+  push:
+    branches: [play-store]
+  pull_request:
+    branches: [play-store]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  play:
+    runs-on: ubuntu-latest
+    # Only the protected release branch receives upload credentials.
+    environment: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/play-store' && 'google-play-signing' || 'play-candidate' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare SDK and eSpeak phoneme data
+        run: scripts/prepare-android-native.sh
+      - name: Run Play release unit tests
+        run: ./gradlew :app:testPlayReleaseUnitTest --no-daemon
+      - name: Build candidate for validation
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/play-store'
+        run: ./gradlew :app:bundlePlayRelease -PwithEspeak=true --no-daemon
+      - name: Build with the Play upload key
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/play-store'
+        env:
+          PLAY_APPLICATION_ID: ${{ vars.PLAY_APPLICATION_ID }}
+          PLAY_UPLOAD_KEYSTORE_B64: ${{ secrets.PLAY_UPLOAD_KEYSTORE_B64 }}
+          PLAY_KEYSTORE_PASSWORD: ${{ secrets.PLAY_KEYSTORE_PASSWORD }}
+          PLAY_KEY_ALIAS: ${{ secrets.PLAY_KEY_ALIAS }}
+          PLAY_KEY_PASSWORD: ${{ secrets.PLAY_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$PLAY_APPLICATION_ID"
+          test -n "$PLAY_UPLOAD_KEYSTORE_B64"
+          umask 077
+          export PLAY_UPLOAD_KEYSTORE
+          PLAY_UPLOAD_KEYSTORE=$(mktemp "$RUNNER_TEMP/phonetts-upload.XXXXXX")
+          trap 'rm -f "$PLAY_UPLOAD_KEYSTORE"' EXIT
+          printf '%s' "$PLAY_UPLOAD_KEYSTORE_B64" | base64 --decode > "$PLAY_UPLOAD_KEYSTORE"
+          unset PLAY_UPLOAD_KEYSTORE_B64
+          ./gradlew :app:bundlePlayRelease -PwithEspeak=true --no-daemon
+      - name: Verify bundle and generated APKs
+        env:
+          SIGNED_RELEASE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/play-store' }}
+        run: |
+          scripts/fetch-bundletool.sh "$RUNNER_TEMP/bundletool.jar"
+          build_tools=$(python3 -c 'import tomllib; print(tomllib.load(open("gradle/libs.versions.toml", "rb"))["versions"]["android-build-tools"])')
+          args=()
+          if [[ "$SIGNED_RELEASE" == true ]]; then args+=(--signed); fi
+          python3 scripts/validate-android-release.py app/build/outputs/bundle/playRelease/app-play-release.aab \
+            --bundletool "$RUNNER_TEMP/bundletool.jar" \
+            --zipalign "$ANDROID_HOME/build-tools/$build_tools/zipalign" "${args[@]}"
+      - name: Upload Play bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/play-store' && 'phonetts-play-signed' || 'phonetts-play-candidate' }}
+          path: app/build/outputs/bundle/playRelease/app-play-release.aab
+          if-no-files-found: error

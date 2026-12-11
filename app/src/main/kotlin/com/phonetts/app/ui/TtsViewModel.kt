@@ -7,6 +7,7 @@ import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.playback.GenerationNotifier
 import com.phonetts.app.speech.AppUpdateController
+import com.phonetts.app.speech.createAppUpdateController
 import com.phonetts.app.speech.ExportController
 import com.phonetts.app.speech.FavoritesController
 import com.phonetts.app.speech.ReaderPlaybackController
@@ -272,7 +273,7 @@ class TtsViewModel(
     private val exportController = ExportController(graph, player)
     private val sideloadController = SideloadController(graph)
     private val favoritesController = FavoritesController(graph)
-    private val updateController = AppUpdateController(graph, viewModelScope)
+    private val updateController: AppUpdateController? = createAppUpdateController(graph, viewModelScope)
     private val preferencesController = ReaderPreferencesController(graph)
 
     init {
@@ -310,7 +311,7 @@ class TtsViewModel(
             }
         }
         viewModelScope.launch {
-            updateController.state.collect { u ->
+            updateController?.state?.collect { u ->
                 mutableState.update {
                     it.copy(update = u.update, updateCheckStatus = u.updateCheckStatus, updateDownload = u.updateDownload)
                 }
@@ -323,19 +324,27 @@ class TtsViewModel(
             )
         }
         restoreSession()
-        updateController.checkForUpdate(announce = false)
+        updateController?.checkForUpdate(announce = false)
     }
 
     private fun migrateLegacyFavorites() = favoritesController.migrateLegacyFavorites(graph.catalog.list())
 
     /** Manually re-run the update check (the Help screen's "Check for updates" button). */
-    fun checkForUpdatesNow() = updateController.checkForUpdate(announce = true)
+    fun checkForUpdatesNow() {
+        updateController?.checkForUpdate(announce = true)
+    }
 
-    fun downloadUpdate() = updateController.downloadUpdate()
+    fun downloadUpdate() {
+        updateController?.downloadUpdate()
+    }
 
-    fun cancelUpdateDownload() = updateController.cancelUpdateDownload()
+    fun cancelUpdateDownload() {
+        updateController?.cancelUpdateDownload()
+    }
 
-    fun dismissUpdate() = updateController.dismissUpdate()
+    fun dismissUpdate() {
+        updateController?.dismissUpdate()
+    }
 
     fun refreshModels() {
         val models = graph.catalog.list()

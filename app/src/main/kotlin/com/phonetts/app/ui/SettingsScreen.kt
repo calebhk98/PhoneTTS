@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.phonetts.app.BuildConfig
 import com.phonetts.app.backup.BackupSection
 import com.phonetts.app.ui.nav.SettingsRow
 import com.phonetts.app.ui.theme.PhoneTtsLayout
@@ -296,12 +297,14 @@ private fun UpdatesSection(
     val uriHandler = LocalUriHandler.current
     SettingsSection("About & updates") {
         Text("Version ${info.currentVersion}", style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = actions.onCheckForUpdates) { Text("Check for updates") }
-        info.update?.let { available ->
-            UpdateActions(available, info.updateDownload, actions.onDownloadUpdate, actions.onCancelUpdateDownload)
+        if (BuildConfig.GITHUB_DISTRIBUTION) {
+            TextButton(onClick = actions.onCheckForUpdates) { Text("Check for updates") }
+            info.update?.let { available ->
+                UpdateActions(available, info.updateDownload, actions.onDownloadUpdate, actions.onCancelUpdateDownload)
+            }
+            info.checkStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         }
         TextButton(onClick = { uriHandler.openUri(info.repoUrl) }) { Text("View on GitHub") }
-        info.checkStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 }
 
