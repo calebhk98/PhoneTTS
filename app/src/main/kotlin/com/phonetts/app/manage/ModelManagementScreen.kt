@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.pickers.ModelPerformance
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.OptionsSheet
 import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.download.hf.HfEndpoints
@@ -141,6 +142,13 @@ fun ModelManagementScreen(
             dismissButton = { TextButton(onClick = { confirmBulk = false }) { Text("Cancel") } },
         )
     }
+    if (storageExpanded) OptionsSheet("Model storage and files", onDismiss = { storageExpanded = false }) {
+        SupportingText("${ByteFormat.format(state.totalBytes)} on disk")
+        SupportingText("${ByteFormat.format(state.availableRamBytes)} available RAM · ${ByteFormat.format(state.totalRamBytes)} total RAM")
+        StorageLocationControls(state.storageDescription, state.storageBusy, viewModel::chooseStorage)
+        ModelBackupControls(state.storageBusy, hasModels, viewModel::backupModels)
+        TextButton(onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) }, enabled = hasModels) { Text("Copy model list") }
+    }
     val listState = rememberLazyListState()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -152,7 +160,7 @@ fun ModelManagementScreen(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap), verticalArrangement = Arrangement.Center) {
                 AddModelMenu(onBrowseHuggingFace, onImportFolder, onImportFiles, enabled = !state.storageBusy)
                 TextButton(onClick = { storageExpanded = !storageExpanded }) {
-                    Text(if (storageExpanded) "Hide storage" else "Manage storage")
+                    Text("Manage storage")
                 }
             }
             SupportingText("${ByteFormat.format(state.totalBytes)} on disk")
@@ -163,16 +171,7 @@ fun ModelManagementScreen(
                 }
                 if (showStorageError) SelectionContainer { SupportingText(it) }
             }
-            if (storageExpanded) {
-                SectionHeading("Model storage and files")
-                SupportingText("${ByteFormat.format(state.availableRamBytes)} available RAM · ${ByteFormat.format(state.totalRamBytes)} total RAM")
-                StorageLocationControls(state.storageDescription, state.storageBusy, viewModel::chooseStorage)
-                ModelBackupControls(state.storageBusy, hasModels, viewModel::backupModels)
-                TextButton(
-                    onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) },
-                    enabled = hasModels,
-                ) { Text("Copy list") }
-            }
+
         }
         if (hasModels) {
             item(key = "model-filters") {
@@ -211,7 +210,7 @@ fun ModelManagementScreen(
                 FlowRow {
                     if (visibleUnresolved.isNotEmpty()) {
                         TextButton(onClick = { selectedIds = (activeSelection + visibleUnresolved).toList() }) {
-                            Text("Select visible unresolved")
+                            Text("Select downloads needing an engine")
                         }
                     }
                     if (activeSelection.isNotEmpty()) {
@@ -363,9 +362,17 @@ private fun ManageControls(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
             ManageSortKeyMenu(sort.key, onSortKey)
             TextButton(onClick = onToggleDirection) { Text(if (sort.ascending) "Ascending" else "Descending") }
-            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide filters" else "Filters") }
+            TextButton(onClick = { expanded = true }) {
+                val count = listOf(
+                    filterState.origin != null, filterState.engine != ManagedEngineFilter.All,
+                    filterState.minSizeBytes != null || filterState.maxSizeBytes != null,
+                ).count { it }
+                Text(if (count == 0) "Filters" else "Filters ($count)")
+            }
         }
-        if (expanded) ManageMoreFilters(filterState, filterCallbacks)
+        if (expanded) OptionsSheet("Downloaded model filters", onDismiss = { expanded = false }) {
+            ManageMoreFilters(filterState, filterCallbacks)
+        }
     }
 }
 
@@ -544,7 +551,7 @@ private fun ManageSortKeyMenu(
  * confirmation dialog rather than as a same-colored button that is the easiest thing to hit.
  */
 private enum class InventoryFilter(val label: String) {
-    ALL("All downloads"), TESTED("Tested"), FAILED("Failed"), UNTESTED("Untested"), UNRESOLVED("Unresolved");
+    ALL("All downloads"), TESTED("Working"), FAILED("Failed"), UNTESTED("Untested"), UNRESOLVED("Unresolved");
 
     fun matches(entry: ManagedModelEntry, performance: Map<String, ModelPerformance>): Boolean {
         if (this == ALL) return true

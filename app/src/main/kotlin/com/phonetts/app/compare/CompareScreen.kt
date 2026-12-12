@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +46,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -58,6 +61,7 @@ import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.metrics.BenchmarkEta
 import com.phonetts.core.store.ErrorLogEntry
 import java.text.DateFormat
 import java.util.Date
@@ -74,7 +78,7 @@ private enum class CompareMode { AB, TOURNAMENT }
  * a new screen or toggle, not default").
  */
 @Composable
-fun CompareScreen(viewModel: CompareViewModel) {
+fun CompareScreen(viewModel: CompareViewModel, onUseVoice: ((String, String) -> Unit)? = null) {
     val state by viewModel.state.collectAsState()
     var mode by rememberSaveable { mutableStateOf(CompareMode.AB) }
     val context = LocalContext.current
@@ -116,7 +120,11 @@ fun CompareScreen(viewModel: CompareViewModel) {
                 .padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
             verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
         ) {
-            ModeSelector(mode) { mode = it }
+            ModeSelector(mode) {
+                viewModel.stopPlayback()
+                viewModel.tournamentController.stopAudition()
+                mode = it
+            }
             ComparisonSample(state.text, editable = !state.busy && !state.tournament.running, viewModel::setText)
 
             when (mode) {
@@ -127,7 +135,7 @@ fun CompareScreen(viewModel: CompareViewModel) {
                         onSaveA = { saveALauncher.launch("compare-a.wav") },
                         onSaveB = { saveBLauncher.launch("compare-b.wav") },
                     )
-                CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry)
+                CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry, onUseVoice)
             }
         }
         if (mode == CompareMode.AB) ComparisonActions(viewModel, state)
@@ -177,7 +185,7 @@ private fun ComparisonSample(text: String, editable: Boolean, onChange: (String)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ComparisonActions(viewModel: CompareViewModel, state: CompareViewModel.UiState) {
-    val canRun = !state.busy && state.text.isNotBlank() && state.a.descriptor != null && state.b.descriptor != null
+    val canRun = !state.busy && !state.tournament.running && state.text.isNotBlank() && state.a.descriptor != null && state.b.descriptor != null
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth()) {
             HorizontalDivider()
@@ -333,6 +341,7 @@ private fun TournamentSection(
     viewModel: CompareViewModel,
     state: CompareViewModel.UiState,
     onSaveEntry: (String) -> Unit,
+    onUseVoice: ((String, String) -> Unit)?,
 ) {
     val t = state.tournament
     val controller = viewModel.tournamentController
@@ -353,6 +362,7 @@ private fun TournamentSection(
                         onReplay = controller::replayEntry,
                         onSave = onSaveEntry,
                         onToggleFavorite = controller::toggleFavoriteResultModel,
+                        onUseVoice = onUseVoice,
                     )
                 }
                 if (t.disqualified.isNotEmpty()) {
@@ -368,11 +378,13 @@ private fun TournamentSection(
                 ActiveMatchCard(
                     t = t,
                     onPick = controller::pickWinner,
+                    onToggleAudition = controller::toggleAudition,
                     onReplay = controller::replayEntry,
-                    onStopAudition = controller::stopAudition,
+                    onSeek = controller::seekAudition,
                     onFlag = controller::flagSlot,
                 )
                 TournamentProgress(t)
+                t.originalEstimate?.let { WorkloadEstimate(it, original = true) }
                 OutlinedButton(onClick = controller::stop) { Text("Cancel tournament") }
             }
             else -> {
@@ -385,10 +397,12 @@ private fun TournamentSection(
                 )
                 if (t.roster.size >= 2) {
                     SupportingText("${tournamentRoundCount(t.roster.size)} rounds · Up to ${t.roster.size - 1} comparisons")
+                    val estimate = remember(t.roster, state.text) { viewModel.tournamentEstimate(t.roster, state.text) }
+                    estimate?.let { WorkloadEstimate(it, original = false) }
                 }
                 Button(
                     onClick = controller::start,
-                    enabled = t.roster.size >= 2 && state.text.isNotBlank(),
+                    enabled = !state.busy && t.roster.size >= 2 && state.text.isNotBlank(),
                 ) { Text("Start blind tournament (${t.roster.size} entries)") }
             }
         }
@@ -506,26 +520,36 @@ private fun RosterBuilder(
 private fun ActiveMatchCard(
     t: CompareViewModel.TournamentUiState,
     onPick: (Int) -> Unit,
+    onToggleAudition: (String) -> Unit,
     onReplay: (String) -> Unit,
-    onStopAudition: () -> Unit,
+    onSeek: (String, Int) -> Unit,
     onFlag: (Int) -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(PhoneTtsLayout.cardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(roundHeadline(t), style = MaterialTheme.typography.titleMedium)
-            BlindSlotsRow(t, onPick, onReplay, onStopAudition, onFlag)
+            val round = t.roundNumber
+            Text(
+                if (round == null) "Preparing match" else "Round $round of ${t.totalRounds} · Match ${t.comparisonInRound} of ${t.comparisonsInRound}",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            listOf(1 to t.slot1Id, 2 to t.slot2Id).forEach { (slot, id) ->
+                if (id != null) {
+                    androidx.compose.runtime.key(slot, id) { BlindSlot(t, slot, id, onPick, onToggleAudition, onReplay, onSeek, onFlag) }
+                }
+            }
         }
     }
 }
 
-// "Round R - comparison (X/N)" when the within-round counter is known (issue #113b), else a plain
-// "Round R - blind pick". The counter is anonymous, so showing it never breaks the blind comparison.
-private fun roundHeadline(t: CompareViewModel.TournamentUiState): String {
-    val round = t.roundNumber ?: 1
-    val current = t.comparisonInRound
-    val total = t.comparisonsInRound
-    if (current == null || total == null) return "Round $round - blind pick"
-    return "Round $round of ${t.totalRounds} · Match $current of $total"
+@Composable
+private fun WorkloadEstimate(estimate: CompareViewModel.TournamentEstimate, original: Boolean) {
+    val listening = BenchmarkEta.formatClock(estimate.listeningSeconds)
+    val preparation = estimate.preparationSeconds?.let {
+        val coverage = if (estimate.measuredEntries == estimate.entries) "" else " for ${estimate.measuredEntries}/${estimate.entries} tested entries"
+        "~${BenchmarkEta.formatClock(it)} preparation$coverage"
+    } ?: "Preparation time unknown"
+    val prefix = if (original) "Original estimate · " else ""
+    SupportingText("$prefix~$listening for full listening · $preparation")
 }
 
 @Composable
@@ -539,79 +563,59 @@ private fun TournamentProgress(t: CompareViewModel.TournamentUiState) {
     LinearProgressIndicator(progress = { ready.toFloat() / t.roster.size.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
 }
 
-@Composable
-private fun BlindSlotsRow(
-    t: CompareViewModel.TournamentUiState,
-    onPick: (Int) -> Unit,
-    onReplay: (String) -> Unit,
-    onStopAudition: () -> Unit,
-    onFlag: (Int) -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BlindSlot(
-            slot = 1,
-            entryId = t.slot1Id,
-            ready = t.slot1Ready,
-            playing = t.playingSlot == 1,
-            generation = t.generation[t.slot1Id],
-            playback = t.playback[t.slot1Id],
-            flagged = t.slot1Flagged,
-            canPick = t.canPick,
-            onPick = onPick,
-            onReplay = onReplay,
-            onStopAudition = onStopAudition,
-            onFlag = onFlag,
-        )
-        BlindSlot(
-            slot = 2,
-            entryId = t.slot2Id,
-            ready = t.slot2Ready,
-            playing = t.playingSlot == 2,
-            generation = t.generation[t.slot2Id],
-            playback = t.playback[t.slot2Id],
-            flagged = t.slot2Flagged,
-            canPick = t.canPick,
-            onPick = onPick,
-            onReplay = onReplay,
-            onStopAudition = onStopAudition,
-            onFlag = onFlag,
-        )
-    }
-}
-
-// One blind slot's card: while judging, [entryId] is an OPAQUE contender id (never a label) - just
-// enough for "Replay"/"Flag" to act on the already-generated audio / underlying model without
-// regenerating, without revealing which model/voice it is (issues: "replay + relisten", #113d
-// downvote). The flag toggle acts on the hidden model behind the slot, staying blind. There is no
-// export here on purpose: saving a still-anonymous clip to a compare-entry-N.wav file mid-judging
-// has no clear use and only crowded the choose/replay/flag actions - exporting lives on the final
-// ranking page, once identities are revealed and the file can be named for its model.
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BlindSlot(
+    t: CompareViewModel.TournamentUiState,
     slot: Int,
-    entryId: String?,
-    ready: Boolean,
-    playing: Boolean,
-    generation: InferencePhase?,
-    playback: PlaybackPhase?,
-    flagged: Boolean,
-    canPick: Boolean,
+    id: String,
     onPick: (Int) -> Unit,
+    onToggleAudition: (String) -> Unit,
     onReplay: (String) -> Unit,
-    onStopAudition: () -> Unit,
+    onSeek: (String, Int) -> Unit,
     onFlag: (Int) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val label = "Voice $slot · ${clipStatus(generation, playback) ?: "Queued"}"
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Button(onClick = { onPick(slot) }, enabled = canPick) { Text("Choose $slot") }
-        OutlinedButton(
-            onClick = { if (playing) onStopAudition() else entryId?.let(onReplay) },
-            enabled = ready,
-        ) { Text(if (playing) "Stop $slot" else "Play $slot") }
-        OutlinedButton(onClick = { onFlag(slot) }, enabled = ready) {
-            Text(if (flagged) "Flagged - undo" else "Flag as bad")
+    val ready = t.generation[id] == InferencePhase.READY
+    val playing = t.playingSlot == slot
+    val paused = playing && t.auditionPaused
+    val flagged = if (slot == 1) t.slot1Flagged else t.slot2Flagged
+    val status = if (paused) "Paused" else clipStatus(t.generation[id], t.playback[id]) ?: "Queued"
+    val last = ((t.clipChunks[id] ?: 1) - 1).coerceAtLeast(0)
+    val current = (t.clipPositions[id] ?: 0).coerceIn(0, last)
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val elapsed = t.clipElapsedSeconds[id] ?: 0.0
+    val duration = t.clipDurations[id]
+    Text("Voice $slot · $status", style = MaterialTheme.typography.titleSmall)
+    if (ready && duration != null) {
+        val timing = "%.1f / %.1f s".format(elapsed, duration)
+        Text(timing, style = MaterialTheme.typography.bodySmall)
+        if (last > 0) {
+            Slider(
+                value = drag ?: current.toFloat(),
+                onValueChange = { drag = it },
+                onValueChangeFinished = {
+                    drag?.let { onSeek(id, it.toInt()) }
+                    drag = null
+                },
+                valueRange = 0f..last.toFloat(),
+                modifier = Modifier.semantics {
+                    contentDescription = "Voice $slot position"
+                    stateDescription = timing
+                },
+            )
         }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { onToggleAudition(id) }, enabled = ready) {
+            Text(when {
+                paused -> "Resume $slot"
+                playing -> "Pause $slot"
+                else -> "Play $slot"
+            })
+        }
+        TextButton(onClick = { onReplay(id) }, enabled = ready) { Text("Restart $slot") }
+        Button(onClick = { onPick(slot) }, enabled = t.canPick) { Text("Choose $slot") }
+        TextButton(onClick = { onFlag(slot) }, enabled = ready) { Text(if (flagged) "Undo flag" else "Flag") }
     }
 }
 
@@ -625,6 +629,7 @@ private fun clipStatus(generation: InferencePhase?, playback: PlaybackPhase?): S
         null -> generation?.name?.lowercase()?.replaceFirstChar { it.titlecase() }
     }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RankingTable(
     rows: List<CompareViewModel.RevealedRankRow>,
@@ -632,9 +637,10 @@ private fun RankingTable(
     onReplay: (String) -> Unit,
     onSave: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onUseVoice: ((String, String) -> Unit)?,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (rows.size > 1) Text("Final ranking", style = MaterialTheme.typography.titleMedium)
+        if (rows.size > 1) Text("Bracket results · by elimination round", style = MaterialTheme.typography.titleMedium)
         rows.sortedBy { it.place }.forEach { row ->
             val isFavorite = row.modelId in favoriteModelIds
             Column {
@@ -645,12 +651,17 @@ private fun RankingTable(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(if (rows.size == 1) row.label else "#${row.place} - ${row.label}", modifier = Modifier.weight(1f))
-                        Text("RTF %.2fx".format(row.realTimeFactor))
+                        val label = when {
+                            rows.size == 1 -> row.label
+                            row.place == 1 -> "Winner · ${row.label}"
+                            else -> "#${row.place} · ${row.label}"
+                        }
+                        Text(label, modifier = Modifier.weight(1f))
+                        Text("RTF %.2f".format(row.realTimeFactor))
                     }
                     Text("Judged wins: ${row.winsRecorded}", style = MaterialTheme.typography.bodySmall)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { onReplay(row.entryId) }) { Text("Replay") }
                     // "Export WAV", not "Save": this writes the clip to a .wav file via the system
                     // file picker - it is not "save as my favorite" (that's the Favorite button beside
@@ -658,6 +669,9 @@ private fun RankingTable(
                     OutlinedButton(onClick = { onSave(row.entryId) }) { Text("Export WAV") }
                     OutlinedButton(onClick = { onToggleFavorite(row.modelId) }) {
                         Text(if (isFavorite) "Favorited" else "Favorite")
+                    }
+                    if (onUseVoice != null) {
+                        TextButton(onClick = { onUseVoice(row.modelId, row.voiceId) }) { Text("Use this voice") }
                     }
                 }
             }

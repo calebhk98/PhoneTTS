@@ -175,6 +175,46 @@ class TournamentControllerTest {
     }
 
     @Test
+    fun readyClipCanPauseResumeAndSeekWithoutRegeneration() = runTest {
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 2, audition = { awaitCancellation() }) {
+            flowOf(FloatArray(24_000) { 0.25f })
+        }
+        run.controller.start()
+        runCurrent()
+        val first = requireNotNull(run.state.slot1Id)
+        val second = requireNotNull(run.state.slot2Id)
+
+        run.controller.toggleAudition(first)
+        runCurrent()
+        run.controller.toggleAudition(first)
+        assertTrue(run.state.auditionPaused)
+        run.controller.toggleAudition(first)
+        assertFalse(run.state.auditionPaused)
+        assertEquals(listOf(true, false), run.pauses)
+
+        run.controller.seekAudition(second, 1)
+        run.controller.toggleAudition(second)
+        runCurrent()
+        assertEquals(2, run.state.playingSlot)
+        assertEquals(1, run.playbackStarts.last())
+        assertEquals(1, run.state.clipPositions[second])
+        assertTrue(run.state.clipElapsedSeconds.getValue(second) > 0.0)
+
+        run.controller.replayEntry(second)
+        runCurrent()
+        assertEquals(0, run.playbackStarts.last())
+        assertEquals(2, run.state.generation.values.count { it == InferencePhase.READY })
+        run.controller.stop()
+    }
+
+    @Test
+    fun setupUsesCeilingOfLogTwoForSingleElimination() {
+        assertEquals(3, tournamentRoundCount(8))
+        assertEquals(5, tournamentRoundCount(32))
+        assertEquals(6, tournamentRoundCount(57))
+    }
+
+    @Test
     fun latePlaybackUpdateFromAnAbandonedRunCannotOverwriteTheNewPairing() = runTest {
         val observers = mutableListOf<(PlaybackPhase, Throwable?) -> Unit>()
         val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 2, trackedPlay = { observer ->
@@ -206,6 +246,8 @@ class TournamentControllerTest {
     ) {
         val store = InMemoryDurableStore()
         val played = mutableListOf<GeneratedAudio>()
+        val playbackStarts = mutableListOf<Int>()
+        val pauses = mutableListOf<Boolean>()
         var state = CompareViewModel.TournamentUiState()
             private set
         val controller = TournamentController(
@@ -216,7 +258,8 @@ class TournamentControllerTest {
                     audio(descriptor.modelId).collect { emit(it) }
                 }
             },
-            play = { generated, _, _, observer ->
+            play = { generated, _, _, from, _, observer ->
+                playbackStarts += from
                 if (trackedPlay == null) {
                     played += generated
                     observer(PlaybackPhase.PLAYING, null)
@@ -235,6 +278,7 @@ class TournamentControllerTest {
             modelLabel = { it },
             deleteModel = { error("unexpected delete") },
             random = Random(0),
+            setPlaybackPaused = { pauses += it },
             ioDispatcher = ioDispatcher,
         )
 

@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.OptionsSheet
 import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.store.ErrorLogEntry
@@ -171,6 +172,7 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
                 onFormat = viewModel::onFormatFilterChange,
                 onEngine = viewModel::onEngineFilterChange,
                 onMinRealtime = viewModel::onMinRealtimeMultipleChange,
+                onReset = viewModel::clearFilters,
             )
         }
     // All keyed on only the fields they actually depend on - NOT recomputed on every
@@ -460,6 +462,7 @@ private data class FilterCallbacks(
     val onFormat: (HfFileFormat?) -> Unit,
     val onEngine: (String?) -> Unit,
     val onMinRealtime: (Double?) -> Unit,
+    val onReset: () -> Unit,
 )
 
 /** The filter menus' derived choices (tags/languages/formats/engines) - every one computed from the
@@ -476,6 +479,11 @@ private data class FilterMenus(
 @Composable
 private fun FiltersPanel(state: HfBrowseUiState, callbacks: FilterCallbacks, menus: FilterMenus) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val active = listOf(
+        state.languageFilter != null, state.tagFilter != null, state.sizeFilter.isActive,
+        state.installedFilter != HfInstalledFilter.ALL, state.supportedFilter != HfSupportedFilter.ALL,
+        state.formatFilter != null, state.engineFilter != null, state.minRealtimeMultiple != null,
+    ).count { it }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
         DropdownBox(label = "Sort", value = sortLabel(state.sort), showLabel = false) { dismiss ->
             HfSortOption.entries.forEach { option ->
@@ -488,9 +496,12 @@ private fun FiltersPanel(state: HfBrowseUiState, callbacks: FilterCallbacks, men
         if (menus.languages.isNotEmpty()) {
             LanguageFilterDropdown(state.languageFilter, menus.languages, callbacks.onLanguage)
         }
-        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide filters" else "Filters") }
+        TextButton(onClick = { expanded = true }) { Text(if (active == 0) "Filters" else "Filters ($active)") }
     }
-    if (expanded) MoreFilters(state, callbacks, menus)
+    if (expanded) OptionsSheet("Hugging Face filters", onDismiss = { expanded = false }) {
+        MoreFilters(state, callbacks, menus)
+        TextButton(onClick = callbacks.onReset, enabled = active > 0) { Text("Reset filters") }
+    }
 }
 
 /** The collapsed-away filter controls (issue #106/#107) - kept in its own composable so [FiltersPanel]
@@ -584,9 +595,9 @@ private fun RtfSliderRow(
 ) {
     val label =
         if (minMultiple == null) {
-            "Min speed: any"
+            "Estimated generation throughput · any"
         } else {
-            "Min speed: ~${formatRealtimeMultiple(minMultiple)}x real-time (est.)"
+            "Estimated generation throughput · ~${formatRealtimeMultiple(minMultiple)}× real time or faster"
         }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(label, style = MaterialTheme.typography.bodySmall)
@@ -595,6 +606,7 @@ private fun RtfSliderRow(
             onValueChange = { onMinRealtimeChange(if (it <= 0f) null else it.toDouble()) },
             valueRange = 0f..RTF_SLIDER_MAX,
         )
+        SupportingText("Any at 0 · Up to ${formatRealtimeMultiple(RTF_SLIDER_MAX.toDouble())}× real time")
     }
 }
 
@@ -944,16 +956,28 @@ private fun DiagnosticsLogBody(
         Text("No download issues recorded yet.", style = MaterialTheme.typography.bodySmall)
         return
     }
-    SelectionContainer {
-        Column(
-            modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            entries.forEach { entry ->
-                Text(formatDiagnosticsLine(entry, formatter), style = MaterialTheme.typography.bodySmall)
+    var query by rememberSaveable { mutableStateOf("") }
+    val visible = remember(entries, query) {
+        entries.filter { it.modelId.contains(query.trim(), ignoreCase = true) || it.detail.contains(query.trim(), ignoreCase = true) }
+    }
+    Column(Modifier.heightIn(max = 360.dp)) {
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, label = { Text("Search download log") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(),
+        )
+        LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (visible.isEmpty()) item { SupportingText("No matching download issues") }
+            items(visible) { entry ->
+                var showDetails by remember(entry) { mutableStateOf(false) }
+                Text(entry.modelId, style = MaterialTheme.typography.titleSmall)
+                val stage = if (entry.kind == DiagnosticsKind.FAILURE) "Download failed" else "Files downloaded · Engine required"
+                SupportingText("$stage · ${formatter.format(Date(entry.atMs))}")
+                TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Details") }
+                if (showDetails) SelectionContainer { Text(formatDiagnosticsLine(entry, formatter)) }
             }
         }
     }
+
 }
 
 private fun formatDiagnosticsLine(

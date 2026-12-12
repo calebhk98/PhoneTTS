@@ -166,8 +166,8 @@ class ExportController(
                 }
     }
 
-    private companion object {
+    internal companion object {
         const val VOICE_SAMPLE_PHRASE = "The quick brown fox jumps over the lazy dog."
-        val FILE_UNSAFE = Regex("""[^A-Za-z0-9 _-]""")
+        private val FILE_UNSAFE = Regex("""[^A-Za-z0-9 _-]""")
     }
 }

@@ -251,10 +251,10 @@ private fun DocumentRow(
                 Text(meta.title, style = MaterialTheme.typography.titleSmall)
                 SupportingText(listOfNotNull(
                     "Current document".takeIf { isCurrent },
-                    formatSavedAt(meta.savedAtMillis),
+                    "Saved ${formatSavedAt(meta.savedAtMillis)}",
                     lengthLabel(meta.length),
-                    row.bookmarkCount.takeIf { it > 0 }?.let(::bookmarkCountLabel),
                 ).joinToString(" · "))
+                if (row.bookmarkCount > 0) TextButton(onClick = onBookmarks) { Text(bookmarkCountLabel(row.bookmarkCount)) }
                 row.resumeSentenceIndex?.let { sentence ->
                     TextButton(onClick = onResume) { Text("Resume at sentence ${sentence + 1}") }
                 }

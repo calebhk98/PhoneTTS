@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -90,13 +91,21 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
                     TextButton(onClick = viewModel::retryFailures, enabled = !state.running) { Text("Retest failures") }
                 }
             }
+            val duplicateNames = remember(state.rows) {
+                state.rows.groupingBy { it.displayName }.eachCount().filterValues { it > 1 }.keys
+            }
             val visible = BenchmarkViewModel.visibleRows(state.rows, state.sort, state.query).filter(filter::matches)
             if (visible.isEmpty()) {
                 Text("No results match \"${state.query}\".")
             } else {
                 visible.forEach { row ->
                     androidx.compose.runtime.key(row.modelId) {
-                        BenchmarkResultCard(row, canRetest = !state.running, onRetest = { viewModel.retest(row.modelId) })
+                        BenchmarkResultCard(
+                            row,
+                            disambiguate = row.displayName in duplicateNames,
+                            canRetest = !state.running,
+                            onRetest = { viewModel.retest(row.modelId) },
+                        )
                     }
                 }
             }
@@ -192,6 +201,7 @@ private enum class ResultFilter(val label: String) {
 @Composable
 private fun BenchmarkResultCard(
     row: BenchmarkViewModel.Row,
+    disambiguate: Boolean,
     canRetest: Boolean,
     onRetest: () -> Unit,
 ) {
@@ -200,6 +210,7 @@ private fun BenchmarkResultCard(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(row.displayName, style = MaterialTheme.typography.titleMedium)
+            if (disambiguate) Text(row.modelId, style = MaterialTheme.typography.bodySmall)
             if (row.ok) {
                 val throughput = row.realTimeFactor.takeIf { it > 0.0 && it.isFinite() }?.let { " · %.2f× real-time throughput".format(1.0 / it) }
                 Text("RTF ${fmt(row.realTimeFactor)}${throughput.orEmpty()}")
@@ -215,6 +226,7 @@ private fun BenchmarkResultCard(
     if (details) {
         val body = if (row.ok) {
             listOfNotNull(
+                "Engine ${row.engineId} · Voice ${row.voiceId}",
                 "Audio duration ${fmt(row.audioSeconds)} s",
                 "Generation time ${fmt(row.wallSeconds)} s",
                 row.metrics?.timeToFirstAudioSeconds?.let { "Time to first audio ${fmt(it)} s" },
@@ -223,12 +235,16 @@ private fun BenchmarkResultCard(
                 row.peakRamBytes?.let { "Estimated peak RAM ${ByteFormat.format(it)}" },
             ).joinToString("\n")
         } else {
-            row.error ?: "No additional error details are available."
+            listOfNotNull(row.error, row.errorDetails).joinToString("\n\n").ifBlank { "No additional error details are available." }
         }
         AlertDialog(
             onDismissRequest = { details = false },
             title = { Text(row.displayName) },
-            text = { SelectionContainer { Text(body) } },
+            text = {
+                SelectionContainer {
+                    Text(body, Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()))
+                }
+            },
             confirmButton = { TextButton(onClick = { details = false }) { Text("Close") } },
             dismissButton = { TextButton(onClick = { clipboard.setText(AnnotatedString(body)) }) { Text("Copy") } },
         )

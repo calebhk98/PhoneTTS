@@ -52,6 +52,7 @@ data class BenchmarkTrendRow(
     val firstRealTimeFactor: Double,
     val latestRealTimeFactor: Double,
     val latestAttemptFailed: Boolean = false,
+    val latestSuccessMillis: Long = 0L,
 )
 
 /** A compact summary of the persisted download-diagnostics log (issue: "download health") - counts
@@ -196,6 +197,7 @@ class StatsViewModel(
             firstRealTimeFactor = history.first().realTimeFactor,
             latestRealTimeFactor = history.last().realTimeFactor,
             latestAttemptFailed = benchmarkHistory.latestAttemptFailed(engineId, deviceName),
+            latestSuccessMillis = history.last().timestampMillis,
         )
     }
 

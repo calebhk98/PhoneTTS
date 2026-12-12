@@ -17,6 +17,10 @@ import com.phonetts.core.compare.Tournament
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.Voice
+import com.phonetts.core.metrics.BenchmarkEta
+import com.phonetts.core.metrics.ListeningTimeEstimator
+import com.phonetts.core.metrics.ModelBenchmark
+import com.phonetts.core.metrics.WordCounter
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.registry.InferencePhase
 import com.phonetts.core.speech.PlaybackPhase
@@ -49,10 +53,8 @@ private const val NANOS_PER_SECOND = 1_000_000_000.0
  * owner asked for ("an option, a new screen or toggle, not default"). Lets the user pick a model +
  * voice for A and for B (from [com.phonetts.core.registry.ModelCatalog]/[ModelDescriptor.voices] -
  * SSOT, nothing hardcoded), synthesize the SAME text on each through the exact one generation path
- * ([com.phonetts.core.engine.VoiceEngine.synthesize], spec §6.1), and play them back-to-back.
- *
- * B can take the shared inference lane as soon as A is buffered and the player auditions A
- * through its own lane. Either buffer can be replayed without involving the engine.
+ * ([com.phonetts.core.engine.VoiceEngine.synthesize], spec §6.1), then audition either cached clip.
+ * The shared inference lane can render B while a ready A clip is playing.
  */
 class CompareViewModel(
     private val graph: AppGraph,
@@ -99,6 +101,7 @@ class CompareViewModel(
         val entryId: String,
         /** The model id behind this row, so the results page can favorite it (issue #113c). */
         val modelId: String,
+        val voiceId: String,
     )
 
     /** One flagged/downvoted model surfaced on the results page for deletion or export (issue #113d).
@@ -125,6 +128,11 @@ class CompareViewModel(
         val slot1Id: String? = null,
         val slot2Id: String? = null,
         val playingSlot: Int? = null,
+        val auditionPaused: Boolean = false,
+        val clipPositions: Map<String, Int> = emptyMap(),
+        val clipElapsedSeconds: Map<String, Double> = emptyMap(),
+        val clipDurations: Map<String, Double> = emptyMap(),
+        val clipChunks: Map<String, Int> = emptyMap(),
         /** Whether the model behind each blind slot is currently flagged/downvoted (issue #113d).
          * A plain boolean, so a flag indicator never reveals WHICH model a slot is while judging. */
         val slot1Flagged: Boolean = false,
@@ -134,6 +142,7 @@ class CompareViewModel(
         val comparisonInRound: Int? = null,
         val completedComparisons: Int = 0,
         val totalRounds: Int = 0,
+        val originalEstimate: TournamentEstimate? = null,
         val comparisonsInRound: Int? = null,
         val status: String? = null,
         val complete: Boolean = false,
@@ -157,6 +166,8 @@ class CompareViewModel(
     }
 
     data class ResultMetrics(val synthesisSeconds: Double, val audioSeconds: Double)
+
+    data class TournamentEstimate(val listeningSeconds: Double, val preparationSeconds: Double?, val measuredEntries: Int, val entries: Int)
 
     data class UiState(
         val models: List<ModelDescriptor> = emptyList(),
@@ -185,6 +196,7 @@ class CompareViewModel(
     private var playJob: Job? = null
     private var playbackVisible = true
     private var audition: Job? = null
+    private var auditionSession: SpeechSession? = null
 
     private var bufferA: GeneratedAudio? = null
     private var bufferB: GeneratedAudio? = null
@@ -200,6 +212,9 @@ class CompareViewModel(
             scope = viewModelScope,
             generate = ::speechFor,
             play = ::playAudio,
+            setPlaybackPaused = { paused ->
+                auditionSession?.let { if (paused) player.pause(it) else player.resume(it) }
+            },
             createAudio = { newComparisonAudio() },
             trace = ::traceSpeech,
             save = ::saveAudio,
@@ -210,11 +225,31 @@ class CompareViewModel(
             favorites = graph.favoritesStore,
             modelLabel = ::modelDisplayName,
             deleteModel = ::deleteModelFromDisk,
+            estimate = ::tournamentEstimate,
         )
 
     // Look up a model's revealed display name for the flagged-review list (issue #113d). SSOT: the
     // catalog descriptor is the only source of a display name, never a literal here.
     internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
+
+    internal fun tournamentEstimate(roster: List<TournamentEntry>, text: String): TournamentEstimate? {
+        if (roster.size < 2 || text.isBlank()) return null
+        val words = WordCounter.count(text)
+        val generation = roster.mapNotNull { entry ->
+            val model = entry.descriptor
+            if (entry.voiceId != model.defaultVoiceId) return@mapNotNull null
+            val measured = graph.benchmarkHistory.currentMeasurement(ModelBenchmark.key(model), graph.deviceName)
+            val rtf = measured?.realTimeFactor?.takeIf { it.isFinite() && it > 0 } ?: return@mapNotNull null
+            BenchmarkEta.estimateModelSeconds(words, 1.0 / rtf)
+        }
+        val clipSeconds = ListeningTimeEstimator.estimateSeconds(words, 1f)
+        return TournamentEstimate(
+            listeningSeconds = clipSeconds * 2 * (roster.size - 1),
+            preparationSeconds = generation.takeIf { it.isNotEmpty() }?.sum(),
+            measuredEntries = generation.size,
+            entries = roster.size,
+        )
+    }
 
     internal fun pickerFavorites() = graph.favoritesStore.favoriteVoices().map { it.modelId to it.voiceId }.toSet()
 
@@ -291,24 +326,32 @@ class CompareViewModel(
         if (it.busy || it.tournament.running) it else it.copy(text = text)
     }
 
-    fun selectModelA(descriptor: ModelDescriptor) =
-        mutableState.update { it.copy(a = defaultSelection(descriptor), resultA = null) }
+    fun selectModelA(descriptor: ModelDescriptor) {
+        stopPlayback()
+        mutableState.update { it.copy(a = defaultSelection(descriptor), resultA = null, generation = it.generation - Slot.A) }
+    }
 
-    fun selectVoiceA(voiceId: String) =
-        mutableState.update { it.copy(a = it.a.copy(voiceId = voiceId), resultA = null) }
+    fun selectVoiceA(voiceId: String) {
+        stopPlayback()
+        mutableState.update { it.copy(a = it.a.copy(voiceId = voiceId), resultA = null, generation = it.generation - Slot.A) }
+    }
 
-    fun selectModelB(descriptor: ModelDescriptor) =
-        mutableState.update { it.copy(b = defaultSelection(descriptor), resultB = null) }
+    fun selectModelB(descriptor: ModelDescriptor) {
+        stopPlayback()
+        mutableState.update { it.copy(b = defaultSelection(descriptor), resultB = null, generation = it.generation - Slot.B) }
+    }
 
-    fun selectVoiceB(voiceId: String) =
-        mutableState.update { it.copy(b = it.b.copy(voiceId = voiceId), resultB = null) }
+    fun selectVoiceB(voiceId: String) {
+        stopPlayback()
+        mutableState.update { it.copy(b = it.b.copy(voiceId = voiceId), resultB = null, generation = it.generation - Slot.B) }
+    }
 
     /** Prepare two clips for manual, interruptible listening. */
     fun runComparison() {
         val s = mutableState.value
         val descriptorA = s.a.descriptor ?: return
         val descriptorB = s.b.descriptor ?: return
-        if (s.text.isBlank()) return
+        if (s.text.isBlank() || s.tournament.running || s.busy) return
         val voiceA = s.a.voiceId ?: descriptorA.defaultVoiceId
         val voiceB = s.b.voiceId ?: descriptorB.defaultVoiceId
 
@@ -429,14 +472,13 @@ class CompareViewModel(
         return graph.engineManager.synthesize(descriptor, voiceId, text, params, onPhase).flowOn(Dispatchers.IO)
     }
 
-    private suspend fun playBuffer(slot: Slot, onAudible: () -> Unit = {}) {
+    private suspend fun playBuffer(slot: Slot) {
         val audio = bufferFor(slot) ?: return
         val rate = if (slot == Slot.A) sampleRateA else sampleRateB
         val id = UUID.randomUUID()
         playbackId = id
         mutableState.update { it.copy(playing = null, playback = it.playback.cancelActive()) }
         playAudio(audio, rate, "comparison $slot") { phase, error ->
-            if (phase == PlaybackPhase.PLAYING) onAudible()
             val status = error?.let { graph.durableErrorLog.recordFailure("compare", it, FailureContext.PLAYING) }
             mutableState.update {
                 if (playbackId != id) it else it.copy(
@@ -452,6 +494,8 @@ class CompareViewModel(
         audio: GeneratedAudio,
         rate: Int,
         subject: String = "comparison",
+        fromIndex: Int = 0,
+        onPosition: ((Int) -> Unit)? = null,
         onPhase: (PlaybackPhase, Throwable?) -> Unit = { _, _ -> },
     ) = coroutineScope {
         if (!playbackVisible) {
@@ -460,9 +504,16 @@ class CompareViewModel(
         }
         val session = SpeechSession(this, Dispatchers.IO, rate, audio, ownsAudio = false)
         val playback = launch(start = CoroutineStart.UNDISPATCHED) {
+            auditionSession = session
+            val progress = onPosition?.let { observer ->
+                launch { session.state.collect { observer(it.currentSentence) } }
+            }
             try {
-                player.playToCompletion(session, subject = subject, onPlayback = onPhase)
+                player.play(session, fromIndex = fromIndex, subject = subject, onPlayback = onPhase)
+                session.awaitPlaybackCompletion()
             } finally {
+                progress?.cancel()
+                if (auditionSession === session) auditionSession = null
                 player.stop(session)
                 session.close()
             }

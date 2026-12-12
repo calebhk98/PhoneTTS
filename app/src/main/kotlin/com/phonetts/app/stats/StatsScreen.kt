@@ -6,14 +6,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +42,13 @@ import kotlin.math.roundToInt
 @Composable
 fun StatsScreen(viewModel: StatsViewModel) {
     val state by viewModel.state.collectAsState()
+    var showModels by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortBySize by rememberSaveable { mutableStateOf(false) }
+    val visibleModels = remember(state.modelStorageRows, query, sortBySize) {
+        val matches = state.modelStorageRows.filter { it.displayName.contains(query.trim(), true) || it.modelId.contains(query.trim(), true) }
+        if (sortBySize) matches.sortedByDescending { it.sizeBytes } else matches.sortedBy { it.displayName.lowercase() }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -42,7 +56,30 @@ fun StatsScreen(viewModel: StatsViewModel) {
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item { ListeningSection(state) }
-        item { ModelsAndStorageSection(state) }
+        item {
+            ModelsAndStorageSection(state)
+            if (state.modelStorageRows.isNotEmpty()) {
+                TextButton(onClick = { showModels = !showModels }) { Text(if (showModels) "Hide model statistics" else "Browse model statistics") }
+            }
+        }
+        if (showModels) {
+            item {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it }, label = { Text("Find a model") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = { sortBySize = !sortBySize }) { Text(if (sortBySize) "Sort by name" else "Sort by disk size") }
+            }
+            if (visibleModels.isEmpty()) item { Text("No model statistics match this search") }
+            items(visibleModels, key = { it.modelId }) { row ->
+                ListItem(
+                    headlineContent = { Text(row.displayName) },
+                    supportingContent = { Text(peakRamLabel(row.observedPeakRamBytes)) },
+                    trailingContent = { Text(ByteFormat.format(row.sizeBytes)) },
+                    modifier = MergedListItem,
+                )
+            }
+        }
         item { BenchmarksSection(state) }
         item { DownloadsSection(state) }
     }
@@ -142,15 +179,7 @@ private fun ModelsAndStorageSection(state: StatsViewModel.UiState) {
                     },
                     modifier = MergedListItem,
                 )
-                state.modelStorageRows.forEach { row ->
-                    HorizontalDivider()
-                    ListItem(
-                        headlineContent = { Text(row.displayName) },
-                        supportingContent = { Text(peakRamLabel(row.observedPeakRamBytes)) },
-                        trailingContent = { Text(ByteFormat.format(row.sizeBytes)) },
-                        modifier = MergedListItem,
-                    )
-                }
+
             }
         }
     }
@@ -171,6 +200,7 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
             )
             return@Column
         }
+        val format = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
         Card {
             Column {
                 state.benchmarkTrends.forEachIndexed { index, row ->
@@ -179,7 +209,8 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
                         headlineContent = { Text(row.displayName) },
                         supportingContent = {
                             val lastAttempt = if (row.latestAttemptFailed) " · Latest attempt failed" else ""
-                            Text("${row.sampleCount} samples · ${trendLabel(row)}$lastAttempt")
+                            val date = row.latestSuccessMillis.takeIf { it > 0L }?.let { " · ${format.format(Date(it))}" }.orEmpty()
+                            Text("${row.sampleCount} samples · ${trendLabel(row)}$date$lastAttempt")
                         },
                         trailingContent = { Text("RTF ${fmt2(row.latestRealTimeFactor)}") },
                         modifier = MergedListItem,

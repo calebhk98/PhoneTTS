@@ -17,7 +17,10 @@ class ModelBenchmarkTest {
         val variant = one.copy(source = ModelSource("example/model", "abc", "quantized"))
         assertNotEquals(ModelBenchmark.key(one), ModelBenchmark.key(two))
         assertNotEquals(ModelBenchmark.key(one), ModelBenchmark.key(variant))
-        assertNotEquals(ModelBenchmark.key(variant), ModelBenchmark.key(variant.copy(source = variant.source?.copy(revision = "def"))))
+        assertNotEquals(
+            ModelBenchmark.key(variant),
+            ModelBenchmark.key(variant.copy(source = variant.source?.copy(revision = "def"))),
+        )
         assertEquals(ModelBenchmark.key(one), ModelBenchmark.key(one.copy(displayName = "renamed")))
     }
 

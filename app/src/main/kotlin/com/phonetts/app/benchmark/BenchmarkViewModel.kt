@@ -84,6 +84,9 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
          */
         val metrics: BenchmarkMetrics? = null,
         val modelId: String = "",
+        val engineId: String = "",
+        val voiceId: String = "",
+        val errorDetails: String? = null,
     )
 
     /** How the results table is ordered (issue #115). Each key maps to a comparable Row field. */
@@ -230,7 +233,11 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
                 mutableState.update {
                     it.copy(status = "Benchmarking ${index + 1}/${models.size} · ${descriptor.displayName}")
                 }
-                val result = benchmarkOne(descriptor).copy(modelId = descriptor.modelId)
+                val result = benchmarkOne(descriptor).copy(
+                    modelId = descriptor.modelId,
+                    engineId = descriptor.engineId,
+                    voiceId = descriptor.defaultVoiceId,
+                )
                 completed += result
                 mutableState.update { state ->
                     val retained = state.rows.filterNot { it.modelId == result.modelId }
@@ -359,7 +366,13 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         val message = graph.durableErrorLog.persistFailure(
             "benchmark", error, FailureContext.GENERATING, "${descriptor.displayName} (${descriptor.modelId}), voice=${descriptor.defaultVoiceId}",
         )
-        return Row(displayName = descriptor.displayName, ok = false, peakRamBytes = estimatedRam, error = message)
+        return Row(
+            displayName = descriptor.displayName,
+            ok = false,
+            peakRamBytes = estimatedRam,
+            error = message,
+            errorDetails = error.stackTraceToString(),
+        )
     }
 
     // Append this run to the persisted history and flag if it is much slower than the last (issue #39).

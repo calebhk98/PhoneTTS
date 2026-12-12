@@ -34,6 +34,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val NANOS_PER_SECOND = 1_000_000_000.0
+private const val CLIP_CHUNKS_PER_SECOND = 4
 
 /** Look-ahead prefetch bounds (issue #112). Always keep at least the immediate next entry generating
  * ([MIN_PREFETCH_AHEAD]); never run more than [MAX_PREFETCH_AHEAD] ahead of the current pairing, so
@@ -74,7 +75,7 @@ private const val GEN_LOG_WINDOW = 8
 class TournamentController(
     private val scope: CoroutineScope,
     private val generate: suspend (ModelDescriptor, String, String, (InferencePhase) -> Unit) -> Flow<FloatArray>,
-    private val play: suspend (GeneratedAudio, Int, String, (PlaybackPhase, Throwable?) -> Unit) -> Unit,
+    private val play: suspend (GeneratedAudio, Int, String, Int, (Int) -> Unit, (PlaybackPhase, Throwable?) -> Unit) -> Unit,
     private val save: suspend (GeneratedAudio, Int, OutputStream) -> Boolean,
     private val currentText: () -> String,
     private val currentState: () -> CompareViewModel.TournamentUiState,
@@ -88,6 +89,8 @@ class TournamentController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val createAudio: suspend () -> GeneratedAudio = { GeneratedAudio() },
     private val trace: (String) -> Unit = {},
+    private val setPlaybackPaused: (Boolean) -> Unit = {},
+    private val estimate: (List<CompareViewModel.TournamentEntry>, String) -> CompareViewModel.TournamentEstimate? = { _, _ -> null },
 ) {
     private var entrySeq = 0
     private var job: Job? = null
@@ -221,6 +224,7 @@ class TournamentController(
             it.copy(
                 running = true,
                 totalRounds = tournamentRoundCount(shuffled.size),
+                originalEstimate = estimate(state.roster, runText),
                 complete = false,
                 revealedRanking = emptyList(),
                 favoriteModelIds = favorites.favoriteModels().toSet(),
@@ -288,20 +292,55 @@ class TournamentController(
      * once a tournament completes, any revealed [CompareViewModel.RevealedRankRow.entryId]. No-op if
      * nothing is cached yet for [entryId] (e.g. it's the failing side of an auto-advanced pairing).
      */
-    fun replayEntry(entryId: String) {
-        if (entryId !in entryAudio) return
+    fun replayEntry(entryId: String) = startAudition(entryId, 0)
+
+    fun toggleAudition(entryId: String) {
+        val state = currentState()
+        val slot = activeSlot(entryId) ?: return
+        if (slot == state.playingSlot) {
+            val paused = !state.auditionPaused
+            setPlaybackPaused(paused)
+            update { it.copy(auditionPaused = paused) }
+        } else {
+            startAudition(entryId, state.clipPositions[entryId] ?: 0)
+        }
+    }
+
+    fun seekAudition(entryId: String, chunk: Int) {
+        val audio = entryAudio[entryId] ?: return
+        val slot = activeSlot(entryId) ?: return
+        val target = chunk.coerceIn(0, (audio.count.value - 1).coerceAtLeast(0))
+        updateAuditionPosition(entryId, target)
+        if (currentState().playingSlot == slot) startAudition(entryId, target)
+    }
+
+    private fun startAudition(entryId: String, fromIndex: Int) {
+        val audio = entryAudio[entryId] ?: return
         val state = currentState()
         if (!state.complete && activeSlot(entryId) == null) return
+        val target = if (fromIndex in 0 until audio.count.value) fromIndex else 0
         bankedSeconds += entryAudioSeconds[entryId] ?: 0.0
         schedulePrefetch()
         stopAudition()
-        replayJob = runScope?.launch { auditionLock.withLock { playSlot(activeSlot(entryId), entryId) } }
+        updateAuditionPosition(entryId, target)
+        replayJob = runScope?.launch { auditionLock.withLock { playSlot(activeSlot(entryId), entryId, target) } }
     }
 
     fun stopAudition() {
         replayJob?.cancel()
         replayJob = null
-        update { it.copy(playbackId = null, playingSlot = null, playback = it.playback.cancelActive()) }
+        update { it.copy(playbackId = null, playingSlot = null, auditionPaused = false, playback = it.playback.cancelActive()) }
+    }
+
+    private fun updateAuditionPosition(entryId: String, chunk: Int) {
+        val audio = entryAudio[entryId] ?: return
+        val rate = entrySampleRate.getValue(entryId)
+        update {
+            it.copy(
+                clipPositions = it.clipPositions + (entryId to chunk),
+                clipElapsedSeconds = it.clipElapsedSeconds + (entryId to audio.sampleCountUpTo(chunk).toDouble() / rate),
+            )
+        }
     }
 
     private fun activeSlot(entryId: String): Int? =
@@ -391,7 +430,7 @@ class TournamentController(
         val bReady = ensureGenerated(s2.payload)
 
         if (aReady && bReady) {
-            onBothReady(s1.id, s2.id, round)
+            onBothReady(s1.id, s2.id)
             return true
         }
         val failed = setOfNotNull(s1.id.takeUnless { aReady }, s2.id.takeUnless { bReady })
@@ -407,12 +446,11 @@ class TournamentController(
     private fun onBothReady(
         id1: String,
         id2: String,
-        round: Int,
     ) {
         presentedEntries += id1
         presentedEntries += id2
         bankedSeconds += (entryAudioSeconds[id1] ?: 0.0) + (entryAudioSeconds[id2] ?: 0.0)
-        update { it.copy(busy = false, status = "Round $round - pick the better one") }
+        update { it.copy(busy = false, status = null) }
         schedulePrefetch()
     }
 
@@ -445,24 +483,35 @@ class TournamentController(
     private suspend fun playSlot(
         slot: Int?,
         entryId: String,
+        fromIndex: Int,
     ) {
         trace("cache hit tournament contender=$entryId")
         val id = UUID.randomUUID().toString()
         val runId = currentState().operationId
         update { it.copy(playbackId = id, playingSlot = null, playback = it.playback.cancelActive()) }
+        val audio = entryAudio.getValue(entryId)
         val onPhase: (PlaybackPhase, Throwable?) -> Unit = { phase, failure ->
             failure?.let { errorLog.recordFailure("tournament", it, FailureContext.PLAYING, operationId = runId) }
             update {
                 if (it.operationId != runId || it.playbackId != id) it
                 else it.copy(
                     playingSlot = slot.takeIf { phase == PlaybackPhase.PLAYING },
+                    auditionPaused = false,
                     playback = it.playback + (entryId to phase),
                 )
             }
         }
-        val audio = entryAudio.getValue(entryId)
         val rate = entrySampleRate.getValue(entryId)
-        play(audio, rate, "tournament contender=$entryId", onPhase)
+        play(audio, rate, "tournament contender=$entryId", fromIndex, { index ->
+            val state = currentState()
+            if (state.operationId == runId && state.playbackId == id && index >= fromIndex) {
+                updateAuditionPosition(entryId, index.coerceAtMost(audio.count.value))
+            }
+        }, onPhase)
+        val state = currentState()
+        if (state.playbackId == id && state.playback[entryId] == PlaybackPhase.COMPLETED) {
+            updateAuditionPosition(entryId, audio.count.value)
+        }
     }
 
     // Generate (once) + measure this entry's real-time factor, exactly the way RtfEstimator/
@@ -500,7 +549,15 @@ class TournamentController(
                 val speech = generate(entry.descriptor, entry.voiceId, runText) { phase ->
                     if (phase != InferencePhase.READY) setPhase(phase)
                 }
-                withContext(ioDispatcher) { speech.requireSpeechPcm().collect(rendered::append) }
+                withContext(ioDispatcher) {
+                    val maxChunkSamples = (entry.descriptor.sampleRate / CLIP_CHUNKS_PER_SECOND).coerceAtLeast(1)
+                    speech.requireSpeechPcm().collect { pcm ->
+                        if (pcm.size <= maxChunkSamples) rendered.append(pcm)
+                        else for (start in pcm.indices step maxChunkSamples) {
+                            rendered.append(pcm.copyOfRange(start, (start + maxChunkSamples).coerceAtMost(pcm.size)))
+                        }
+                    }
+                }
                 currentCoroutineContext().ensureActive()
                 rendered.markComplete()
                 rendered
@@ -524,6 +581,12 @@ class TournamentController(
             entrySampleRate[entry.id] = entry.descriptor.sampleRate
             entryAudioSeconds[entry.id] = audioSeconds
             entryRtf[entry.id] = elapsedSeconds / audioSeconds
+            update {
+                it.copy(
+                    clipDurations = it.clipDurations + (entry.id to audioSeconds),
+                    clipChunks = it.clipChunks + (entry.id to rendered.count.value),
+                )
+            }
             setPhase(InferencePhase.READY)
             lastGenerationSeconds = elapsedSeconds
             generationSecondsLog += elapsedSeconds
@@ -586,12 +649,13 @@ class TournamentController(
                     realTimeFactor = entryRtf.getValue(ranked.contender.id),
                     entryId = ranked.contender.id,
                     modelId = ranked.contender.payload.descriptor.modelId,
+                    voiceId = ranked.contender.payload.voiceId,
                 )
             }
         val status = when (rows.size) {
             0 -> "No voices generated valid audio. No champion."
-            1 -> "Only successful contender: ${rows.single().label}"
-            else -> "Champion: ${rows.first().label}"
+            1 -> "Only successful contender"
+            else -> null
         }
         update {
             it.copy(

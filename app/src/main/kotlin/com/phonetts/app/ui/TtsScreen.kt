@@ -72,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -225,13 +226,19 @@ fun TtsScreen(
             ) {
                 when (openPanel) {
                     ReaderPanel.AUDIO -> {
+                        DisposableEffect(viewModel) { onDispose { viewModel.stopVoicePreview() } }
                         SectionHeading("Audio settings")
                         state.selected?.let {
                             if (it.parameters.isNotEmpty()) {
                                 SupportingText("Voice synthesis · ${it.displayName}")
                                 ParameterControls(it, state.paramValues, viewModel::setParam)
                             }
-                            TextButton(onClick = viewModel::sampleVoice, enabled = !state.busy) { Text("Measure voice speed") }
+                            val voiceId = state.voiceId ?: it.defaultVoiceId
+                            TextButton(
+                                onClick = { viewModel.toggleVoicePreview(it.modelId, voiceId) },
+                                enabled = !state.busy && !state.playing && !state.generating,
+                            ) { Text(if (state.previewVoice != null) "Stop preview" else "Preview audio") }
+                            state.previewError?.let { error -> SupportingText(error) }
                         }
                         AudioProcessingSettings(state, viewModel)
                     }
@@ -298,12 +305,16 @@ private fun ReaderVoicePicker(
             }
         }
     }
+    DisposableEffect(viewModel) { onDispose { viewModel.stopVoicePreview() } }
     VoicePickerSheet(
         models = voiceModels,
         selectedModelId = state.selected?.modelId,
         selectedVoiceId = state.voiceId,
         favoritePairs = state.favoriteVoiceOptions.map { it.modelId to it.voiceId }.toSet(),
         onPick = viewModel::selectFavoriteVoice,
+        previewVoice = state.previewVoice,
+        previewError = state.previewError,
+        onPreview = if (state.busy || state.playing || state.generating) null else viewModel::toggleVoicePreview,
         performance = remember(voiceModels) { viewModel.pickerPerformance(voiceModels) },
         onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
         onDismiss = onDismiss,

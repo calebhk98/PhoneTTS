@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -18,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -25,15 +27,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-/**
- * In-app help: how to add a voice model, which recommended models exist (read from
- * [BuiltInCatalog] so this can never drift from the actual one-tap list), what a bring-your-own
- * model needs per engine, and troubleshooting - plus the durable error log and a way back into the
- * first-run walkthrough. Pure guidance UI: no stateful preference lives here anymore - the theme
- * picker and "About & updates" moved to Settings, since a stateful control doesn't belong on a help
- * page. It names no model fact that drives another control; the recommended list is the single
- * source of truth it derives from.
- */
+/** User-facing import guidance, diagnostics and links to common setup actions. */
 @Composable
 fun HelpScreen(
     // The durable error log's rows, newest-first, already formatted to one line each (see
@@ -67,7 +61,7 @@ fun HelpScreen(
             OutlinedButton(onClick = onReplayTutorial) { Text("Replay tutorial") }
         }
 
-        Section("Bringing your own model") {
+        HelpTopic("Bringing your own model") {
             Body("Import the model and its companion files together. PhoneTTS inspects their graph and metadata before choosing an engine.")
             Engine("Piper", "rhasspy/piper-voices", "<voice>.onnx + <voice>.onnx.json from a compatible Piper VITS export.")
             Engine("KittenTTS", "KittenML/kitten-tts-nano-*", "<model>.onnx + config.json + voices.npz. Tiny, English.")
@@ -84,14 +78,14 @@ fun HelpScreen(
             )
         }
 
-        Section("Runtime compatibility") {
+        HelpTopic("Runtime compatibility") {
             Bullet("ONNX and GGUF describe files. A supported engine still needs the expected architecture and companion files.")
             Bullet("LiteRT-LM needs a compatible .litertlm package and runtime. Generic .tflite files do not have a TTS engine here.")
             Bullet("Raw checkpoints generally need a compatible Android export. Core ML and MLX exports have no matching runtime in this build.")
             Bullet("An installed Android system voice uses its provider's download and network settings.")
         }
 
-        Section("Troubleshooting") {
+        HelpTopic("Troubleshooting") {
             Q("No sound, or it's garbled?", "Check the voice language and test a short phrase. Some engines require the eSpeak NG phonemizer included in release builds.")
             Q("Unsupported graph?", "Use the export listed for your engine. A recognized file extension alone cannot verify compatibility.")
             Q(
@@ -185,6 +179,18 @@ private fun Section(
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         content()
+    }
+}
+
+@Composable
+private fun HelpTopic(title: String, content: @Composable () -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column {
+        OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+            Text(title, Modifier.weight(1f))
+            Text(if (expanded) "Hide" else "Show")
+        }
+        if (expanded) content()
     }
 }
 

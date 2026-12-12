@@ -303,6 +303,7 @@ class HfBrowseViewModel(
         val descriptorsByRepo = modelCatalog.list().groupBy { it.source?.repoId }
         return results.mapNotNull { model ->
             val descriptor = descriptorsByRepo[model.id]?.singleOrNull() ?: return@mapNotNull null
+            if (descriptor.source?.variant != null) return@mapNotNull null
             val latest = history.currentMeasurement(ModelBenchmark.key(descriptor), deviceName) ?: return@mapNotNull null
             model.id to latest.realTimeFactor
         }.toMap()
@@ -322,6 +323,21 @@ class HfBrowseViewModel(
      * [displayedResults]. */
     fun availableLanguages(state: HfBrowseUiState): List<String> =
         runCatching { HfLanguages.availableLanguages(state.results) }.getOrDefault(emptyList())
+
+    fun clearFilters() {
+        mutableState.update {
+            it.copy(
+                tagFilter = null,
+                languageFilter = null,
+                sizeFilter = HfSizeParamFilter(),
+                installedFilter = HfInstalledFilter.ALL,
+                supportedFilter = HfSupportedFilter.ALL,
+                formatFilter = null,
+                minRealtimeMultiple = null,
+                engineFilter = null,
+            )
+        }
+    }
 
     fun onLanguageFilterChange(code: String?) = mutableState.update { it.copy(languageFilter = code) }
 

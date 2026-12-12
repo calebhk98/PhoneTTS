@@ -124,7 +124,7 @@ class MixVoicesViewModel(
         graph.blendedVoices.save(spec)
         applyToEngine(model, spec)
         mutableState.update {
-            it.copy(saved = graph.blendedVoices.forModel(model.modelId), status = "Saved \"${spec.name}\"", name = "")
+            it.copy(saved = graph.blendedVoices.forModel(model.modelId), status = "Saved \"${spec.name}\" to the Home voice picker", name = "")
         }
     }
 
@@ -140,9 +140,9 @@ class MixVoicesViewModel(
      * model, register the blended voice, then synthesize a short phrase and play it. This proves the
      * blend actually renders audio, not just persists.
      */
-    fun preview(text: String) {
+    fun preview(text: String, sourceVoiceId: String? = null) {
         val model = mutableState.value.selectedModel ?: return
-        val spec = buildSpec(model) ?: return
+        val spec = if (sourceVoiceId == null) buildSpec(model) ?: return else null
         stop()
         mutableState.update { it.copy(busy = true, status = "Rendering preview…") }
         val phrase = text.ifBlank { PREVIEW_PHRASE }
@@ -155,13 +155,13 @@ class MixVoicesViewModel(
         session = fresh
         genJob =
             viewModelScope.launch {
-                val ok = renderPreview(model, spec, phrase, audio)
-                mutableState.update { it.copy(busy = false, status = if (ok) null else it.status) }
+                val ok = renderPreview(model, spec, sourceVoiceId, phrase, audio)
+                if (session === fresh) mutableState.update { it.copy(busy = false, status = if (ok) null else it.status) }
             }
         val reportingSink =
             ReportingSink(player.sink) { e ->
                 val status = graph.durableErrorLog.recordFailure("voice mix", e, FailureContext.PLAYING)
-                mutableState.update { it.copy(status = status) }
+                if (session === fresh) mutableState.update { it.copy(status = status) }
             }
         player.play(fresh, reportingSink)
     }
@@ -171,6 +171,7 @@ class MixVoicesViewModel(
         genJob = null
         session?.let { player.stop(it); it.close() }
         session = null
+        mutableState.update { it.copy(busy = false) }
     }
 
     override fun onCleared() {
@@ -180,17 +181,20 @@ class MixVoicesViewModel(
 
     private suspend fun renderPreview(
         model: ModelDescriptor,
-        spec: BlendedVoiceSpec,
+        spec: BlendedVoiceSpec?,
+        sourceVoiceId: String?,
         phrase: String,
         audio: GeneratedAudio,
     ): Boolean {
         val result =
             runCatching {
                 withContext(Dispatchers.IO) {
-                    graph.engineManager.withInference(model, spec.name) { engine ->
-                        val blend = engine as? BlendableVoices ?: error("this model can't blend voices")
-                        val voice = blend.addBlendedVoice(spec) ?: error("pick two of this model's voices")
-                        engine.synthesize(phrase, voice.id, SynthesisParams(model.parameters.associate { it.id to it.default }))
+                    graph.engineManager.withInference(model, sourceVoiceId ?: requireNotNull(spec).name) { engine ->
+                        val voiceId = sourceVoiceId ?: run {
+                            val blend = engine as? BlendableVoices ?: error("This model cannot blend voices")
+                            blend.addBlendedVoice(requireNotNull(spec))?.id ?: error("Pick two of this model's voices")
+                        }
+                        engine.synthesize(phrase, voiceId, SynthesisParams(model.parameters.associate { it.id to it.default }))
                             .requireSpeechPcm().collect(audio::append)
                     }
                 }
