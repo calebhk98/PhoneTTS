@@ -405,7 +405,11 @@ private fun TournamentSection(
                     onRemove = controller::removeEntry,
                 )
                 if (t.roster.size >= 2) {
-                    SupportingText("${tournamentRoundCount(t.roster.size)} rounds · Up to ${t.roster.size - 1} comparisons")
+                    val rounds = tournamentRoundCount(t.roster.size)
+                    val comparisons = t.roster.size - 1
+                    val roundLabel = if (rounds == 1) "round" else "rounds"
+                    val comparisonLabel = if (comparisons == 1) "comparison" else "comparisons"
+                    SupportingText("$rounds $roundLabel · Up to $comparisons $comparisonLabel")
                     val estimate = remember(t.roster, state.text) { viewModel.tournamentEstimate(t.roster, state.text) }
                     estimate?.let { WorkloadEstimate(it, original = false) }
                 }

@@ -39,7 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
@@ -167,7 +166,7 @@ fun TtsScreen(
                 onAdjust = { panel = ReaderPanel.AUDIO },
             )
         }
-        val header: @Composable () -> Unit = { ScreenHeader("PhoneTTS") }
+        val header: @Composable () -> Unit = { ScreenHeader("Home") }
         Column(Modifier.fillMaxSize()) {
             if (!keyboardVisible) {
                 if (wideAndShort) {
@@ -360,7 +359,7 @@ private fun ReaderDocument(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            IconButton(onClick = onImport) { Icon(Icons.Filled.FileOpen, "Import from file") }
+            TextButton(onClick = onImport) { Text("Import") }
             if (!editing && current != null && !follow) {
                 IconButton(onClick = { follow = true }) { Icon(Icons.Filled.MyLocation, "Follow playback") }
             }

@@ -1,5 +1,6 @@
 package com.phonetts.app.ui
 
+import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -10,11 +11,13 @@ import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.phonetts.app.PhoneTtsApplication
+import com.phonetts.app.PrefsPreferenceStore
 import com.phonetts.app.compare.CompareScreen
 import com.phonetts.app.compare.CompareViewModel
 import com.phonetts.app.testing.createRobolectricComposeRule
 import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.engine.Voice
+import com.phonetts.core.metrics.BenchmarkHistory
 import com.phonetts.core.metrics.BenchmarkRecord
 import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.core.testing.FakeEngine
@@ -25,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -64,6 +68,15 @@ class TournamentWorkflowTest {
             }
             compose.onNodeWithText("Anna").assertExists()
             compose.onNodeWithText("Bea").assertDoesNotExist()
+            val preferences = PrefsPreferenceStore(graph.appContext)
+            assertEquals(0.25, BenchmarkHistory(preferences).currentMeasurement(key, graph.deviceName)?.realTimeFactor)
+            for (rtf in listOf(1.0, 1.01)) {
+                compose.runOnIdle {
+                    graph.benchmarkHistory.replaceHistory(key, graph.deviceName, listOf(BenchmarkRecord(key, graph.deviceName, 2L, rtf)))
+                }
+                compose.onNodeWithText("No measured models below RTF 1").assertExists()
+                compose.onNodeWithText("Anna").assertDoesNotExist()
+            }
             compose.runOnIdle { graph.benchmarkHistory.recordFailure(key, graph.deviceName, 3L) }
             compose.onNodeWithText("Latest benchmarks failed").assertExists()
             compose.runOnIdle { graph.benchmarkHistory.record(BenchmarkRecord(key, graph.deviceName, 4L, 0.99)) }
@@ -79,7 +92,7 @@ class TournamentWorkflowTest {
             compose.onNodeWithText("Bracket roster (2)").assertExists()
             compose.onNodeWithText("Model fast - Anna").assertExists()
             compose.onNodeWithText("Model untested - Bea").assertExists()
-            compose.onNodeWithText("1 rounds · Up to 1 comparisons").assertExists()
+            compose.onNodeWithText("1 round · Up to 1 comparison").assertExists()
             compose.onNodeWithText("Choose voices").performClick()
             compose.onNodeWithText("Done (2 selected)").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithText("Start blind tournament (2 entries)").assertIsEnabled().performClick()
@@ -87,7 +100,11 @@ class TournamentWorkflowTest {
                 assertTrue(vm.state.value.tournament.running)
                 assertEquals(setOf("a", "b"), vm.state.value.tournament.roster.map { it.voiceId }.toSet())
             }
-            compose.waitUntil(10_000) { vm.state.value.tournament.canPick }
+            compose.waitUntil(10_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                vm.state.value.tournament.let { it.canPick || it.complete }
+            }
+            assertTrue("Tournament state: ${vm.state.value.tournament}; errors: ${graph.durableErrorLog.entries()}", vm.state.value.tournament.canPick)
             compose.onNodeWithText("Round 1 of 1 · Match 1 of 1").assertExists()
         } finally {
             store.clear()
