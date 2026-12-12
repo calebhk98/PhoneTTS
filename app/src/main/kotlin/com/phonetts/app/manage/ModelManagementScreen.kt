@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
@@ -54,6 +57,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.pickers.ModelPerformance
+import com.phonetts.app.ui.pickers.VoiceTestFilter
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.OptionsSheet
@@ -62,11 +66,13 @@ import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.download.hf.HfEndpoints
 import com.phonetts.core.format.ByteFormat
 import com.phonetts.core.format.CountFormat
+import com.phonetts.core.metrics.SynthesisObservation
+import java.text.DateFormat
+import java.util.Date
 import com.phonetts.core.model.DeviceRamFit
 import com.phonetts.core.model.ExportableModel
 import com.phonetts.core.model.ManageModelFacts
 import com.phonetts.core.model.ModelListExport
-import com.phonetts.core.model.ModelProblem
 import com.phonetts.core.model.Origin
 import com.phonetts.core.registry.ManagedEngineFilter
 import com.phonetts.core.registry.ManagedModelEntry
@@ -128,11 +134,17 @@ fun ModelManagementScreen(
     val activeSelection = selectedIds.toSet().intersect(allUnresolvedIds) - state.deletingUnresolvedIds
     val visibleUnresolved = visibleEntries.filterIsInstance<ManagedModelEntry.Unresolved>().map { it.usage.bundleId }.toSet()
     if (confirmBulk && activeSelection.isNotEmpty()) {
-        val bytes = state.unresolved.filter { it.bundleId in activeSelection }.sumOf { it.sizeBytes }
+        val selected = state.unresolved.filter { it.bundleId in activeSelection }
+        val bytes = selected.sumOf { it.sizeBytes }
         AlertDialog(
             onDismissRequest = { confirmBulk = false },
             title = { Text("Delete ${activeSelection.size} downloads?") },
-            text = { Text("This removes their local files and frees up to ${ByteFormat.format(bytes)}.") },
+            text = {
+                Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                    Text("Local files · ${ByteFormat.format(bytes)}")
+                    selected.forEach { Text(it.bundleId) }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmBulk = false
@@ -552,28 +564,54 @@ private fun ManageSortKeyMenu(
  * confirmation dialog rather than as a same-colored button that is the easiest thing to hit.
  */
 private enum class InventoryFilter(val label: String) {
-    ALL("All downloads"), TESTED("Working"), FAST("RTF < 1"), FAILED("Failed"), UNTESTED("Untested"),
-    UNRESOLVED("Needs attention"), UNSUPPORTED("Unsupported");
+    ALL("All downloads"), TESTED("Working"), FAST("RTF < 1"), FAILED("Latest attempt failed"), UNTESTED("Untested"),
+    NOT_BENCHMARKED("Not benchmarked"), INCOMPLETE("Incomplete"), UNRESOLVED("Needs attention"), UNSUPPORTED("Unsupported");
 
     fun matches(entry: ManagedModelEntry, performance: Map<String, ModelPerformance>): Boolean {
         if (this == ALL) return true
         if (entry is ManagedModelEntry.Unresolved) {
-            return this == UNRESOLVED || (this == UNSUPPORTED && entry.usage.problem in setOf(
-                ModelProblem.UNSUPPORTED_ARCHITECTURE,
-                ModelProblem.UNSUPPORTED_FORMAT,
-                ModelProblem.INCOMPATIBLE_QUANTIZATION,
-                ModelProblem.RUNTIME_UNAVAILABLE,
-            ))
+            return when (this) {
+                UNRESOLVED -> true
+                UNSUPPORTED -> entry.usage.problem.unsupported
+                INCOMPLETE -> entry.usage.problem.incomplete
+                else -> false
+            }
         }
         val result = performance[(entry as ManagedModelEntry.Resolved).usage.descriptor.modelId]
         return when (this) {
-            TESTED -> result?.rtf != null && !result.failed
+            TESTED -> VoiceTestFilter.WORKING.matches(result)
             FAST -> result?.fasterThanRealtime == true
-            FAILED -> result?.failed == true
-            UNTESTED -> result?.rtf == null && result?.failed != true
+            FAILED -> VoiceTestFilter.FAILED.matches(result)
+            UNTESTED -> VoiceTestFilter.UNTESTED.matches(result)
+            NOT_BENCHMARKED -> VoiceTestFilter.NOT_BENCHMARKED.matches(result)
             else -> false
         }
     }
+}
+
+@Composable
+private fun SynthesisDetails(usage: ModelUsage, performance: ModelPerformance) {
+    val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    usage.descriptor.voices.forEach { voice ->
+        val evidence = performance.evidence[voice.id] ?: return@forEach
+        if (evidence.latestSuccess != null || evidence.latestFailure != null) {
+            Text(voice.name, style = MaterialTheme.typography.labelMedium)
+            listOfNotNull(evidence.latestSuccess, evidence.latestFailure).forEach {
+                SupportingText(observationLabel(it, date))
+            }
+        }
+    }
+}
+
+private fun observationLabel(observation: SynthesisObservation, date: DateFormat): String {
+    val settings = observation.parameters.entries.joinToString(", ") { (name, value) -> "$name=$value" }
+    return listOfNotNull(
+        observation.failure?.label ?: "Generated successfully",
+        observation.operation.lowercase().replaceFirstChar { it.titlecase() },
+        date.format(Date(observation.timestampMillis)),
+        observation.language,
+        settings.takeIf(String::isNotBlank),
+    ).joinToString(" · ")
 }
 
 @Composable
@@ -642,6 +680,7 @@ private fun ModelUsageRow(
                 source.variant?.let { SupportingText("Variant $it") }
             }
             ModelFactsBlock(facts)
+            if (performance != null) SynthesisDetails(usage, performance)
         }
     }
 

@@ -98,7 +98,9 @@ object BackupValidation {
     }
 
     private fun toValidRecord(dto: BackupBenchmarkRecord): BenchmarkRecord? =
-        runCatching { BenchmarkRecord(dto.engineId, dto.device, dto.timestampMillis, dto.realTimeFactor) }.getOrNull()
+        runCatching {
+            BenchmarkRecord(dto.engineId, dto.device, dto.timestampMillis, dto.realTimeFactor, dto.test)
+        }.getOrNull()
 
     // SessionState has no per-field invariants worth dropping the whole singleton over; the one
     // value with a real bound (tempoFactor, TempoStretch's WSOLA range - rule 1 SSOT, sourced from

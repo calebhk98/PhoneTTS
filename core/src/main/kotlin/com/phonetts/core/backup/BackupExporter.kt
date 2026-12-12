@@ -43,13 +43,17 @@ object BackupExporter {
             benchmarkFailures =
                 benchmarkKeys.mapNotNull { (key, device) ->
                     val timestamp = stores.benchmarkHistory.failureTimestamp(key, device)
-                    timestamp?.let { BackupBenchmarkFailure(key, device, it) }
+                    timestamp?.let {
+                        BackupBenchmarkFailure(key, device, it, stores.benchmarkHistory.failureTest(key, device))
+                    }
                 },
         )
     }
 
     private fun toBackupDocument(doc: LibraryDocument) =
-        BackupLibraryDocument(doc.id, doc.title, doc.text, doc.savedAtMillis)
+        BackupLibraryDocument(
+            doc.id, doc.title, doc.text, doc.savedAtMillis, doc.modifiedAtMillis, doc.lastReadAtMillis,
+        )
 
     private fun toBackupPosition(position: DocumentPosition) =
         BackupResumePosition(
@@ -79,5 +83,7 @@ object BackupExporter {
         )
 
     private fun toBackupBenchmarkRecord(record: BenchmarkRecord) =
-        BackupBenchmarkRecord(record.engineId, record.device, record.timestampMillis, record.realTimeFactor)
+        BackupBenchmarkRecord(
+            record.engineId, record.device, record.timestampMillis, record.realTimeFactor, record.test,
+        )
 }

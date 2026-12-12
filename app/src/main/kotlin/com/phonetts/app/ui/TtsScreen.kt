@@ -79,6 +79,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -119,7 +120,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private enum class ReaderPanel { AUDIO, PLAYBACK, OUTPUT }
+private enum class ReaderPanel { AUDIO, PLAYBACK, TIMER, OUTPUT }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +133,7 @@ fun TtsScreen(
     val context = LocalContext.current
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
+    val pickerState = rememberSaveableStateHolder()
     var showVoicePicker by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     val readerSentences = remember(state.text) { TextChunker.intoSentences(state.text) }
@@ -189,7 +191,6 @@ fun TtsScreen(
                     ReaderDocument(
                         state, viewModel, readerSentences, editing, { editing = it },
                         onImport = { importLauncher.launch(IMPORT_MIME_TYPES) },
-                        onOutput = { panel = ReaderPanel.OUTPUT },
                         onLibrary = { onNavigate(Screen.LIBRARY) },
                         modifier = Modifier.weight(1f),
                     )
@@ -202,6 +203,8 @@ fun TtsScreen(
                     onPlayback = { panel = ReaderPanel.PLAYBACK },
                     onOutput = { panel = ReaderPanel.OUTPUT },
                     inlineSeek = wideAndShort,
+                    sleepTimer = sleepTimer,
+                    onTimer = { panel = ReaderPanel.TIMER },
                 )
             }
         }
@@ -209,7 +212,9 @@ fun TtsScreen(
     // The keyboard hides the reader controls. Keep the picker outside those controls so
     // opening the IME for a search cannot remove the dialog from composition.
     if (showVoicePicker) {
-        ReaderVoicePicker(state, viewModel, { onNavigate(Screen.BENCHMARK) }, onDismiss = { showVoicePicker = false })
+        pickerState.SaveableStateProvider("reader-voice-picker") {
+            ReaderVoicePicker(state, viewModel, { onNavigate(Screen.BENCHMARK) }, onDismiss = { showVoicePicker = false })
+        }
     }
 
     val openPanel = panel
@@ -229,6 +234,10 @@ fun TtsScreen(
                         AudioSettings(state, viewModel)
                     }
                     ReaderPanel.PLAYBACK -> PlaybackCard(state, viewModel, sleepTimer)
+                    ReaderPanel.TIMER -> {
+                        SectionHeading("Sleep timer")
+                        SleepTimerControls(sleepTimer)
+                    }
                     ReaderPanel.OUTPUT -> OutputCard(
                         state, viewModel,
                         onExport = {
@@ -319,7 +328,6 @@ private fun ReaderDocument(
     editing: Boolean,
     onEdit: (Boolean) -> Unit,
     onImport: () -> Unit,
-    onOutput: () -> Unit,
     onLibrary: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -331,7 +339,7 @@ private fun ReaderDocument(
     var more by remember { mutableStateOf(false) }
     var follow by rememberSaveable { mutableStateOf(true) }
     val current = state.currentSentenceIndex ?: state.resumeSentenceIndex
-    val savedTitle = remember(state.text, state.status) { viewModel.savedDocumentTitle(state.text) }
+    val savedTitle = state.libraryDocumentTitle
     val baseStyle = MaterialTheme.typography.bodyLarge
     val readingStyle = baseStyle.copy(fontSize = baseStyle.fontSize * state.readingScale, lineHeight = baseStyle.lineHeight * state.readingScale)
     Column(modifier.fillMaxWidth()) {
@@ -340,7 +348,7 @@ private fun ReaderDocument(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                savedTitle ?: when {
+                savedTitle?.let { "$it · ${if (state.documentModified) "Modified" else "Saved"}" } ?: when {
                     state.text.isNotBlank() -> "Unsaved text"
                     editing -> "Edit text"
                     else -> "Document"
@@ -360,9 +368,20 @@ private fun ReaderDocument(
             Box {
                 IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreVert, "Document actions") }
                 DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Read from cursor") },
-                        enabled = editing && state.selected != null && !state.playing && state.text.isNotBlank(),
+                    if (editing) DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("Read from cursor")
+                                val reason = when {
+                                    state.selected == null -> "Choose a voice first"
+                                    state.playing -> "Stop playback first"
+                                    state.text.isBlank() -> "Enter text first"
+                                    else -> null
+                                }
+                                reason?.let { SupportingText(it) }
+                            }
+                        },
+                        enabled = state.selected != null && !state.playing && state.text.isNotBlank(),
                         onClick = {
                             more = false
                             viewModel.playFromCursor(field.selection.start)
@@ -371,12 +390,17 @@ private fun ReaderDocument(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Save to library") },
-                        enabled = state.text.isNotBlank(),
+                        text = { Text(if (savedTitle == null) "Save to library" else "Save changes") },
+                        enabled = state.text.isNotBlank() && (savedTitle == null || state.documentModified),
                         onClick = { more = false; viewModel.saveToLibrary() },
                     )
+                    if (savedTitle != null && state.text.isNotBlank()) {
+                        DropdownMenuItem(text = { Text("Save as new document") }, onClick = {
+                            more = false
+                            viewModel.saveToLibrary(asNew = true)
+                        })
+                    }
                     DropdownMenuItem(text = { Text("Library and bookmarks") }, onClick = { more = false; onLibrary() })
-                    DropdownMenuItem(text = { Text("Audio export") }, onClick = { more = false; onOutput() })
                 }
             }
         }
@@ -391,7 +415,7 @@ private fun ReaderDocument(
                 value = field,
                 onValueChange = {
                     fieldValue = it
-                    if (it.text != state.text) viewModel.setText(it.text)
+                    if (it.text != state.text) viewModel.editText(it.text)
                 },
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin)
                     .padding(bottom = PhoneTtsLayout.gap)
@@ -559,7 +583,7 @@ private fun PlaybackCard(
         val speed = state.params.speed
         val estimate = remember(state.text, speed) { state.estimatedListeningSeconds }
         if (estimate > 0 && state.playbackTotalMillis <= 0) SupportingText("Estimated listening time: ${formatListeningEstimate(estimate, speed)}")
-        if (state.tempoBoost) SupportingText("Playback tempo ${formatSpeed(state.tempoFactor)} · pitch preserving")
+        if (state.tempoBoost) SupportingText("Playback tempo ${formatSpeed(state.tempoFactor)} · applies on next playback")
 
         if (isModelLoaded) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -609,6 +633,8 @@ internal fun BottomTransportBar(
     onPlayback: () -> Unit = {},
     onOutput: () -> Unit = {},
     inlineSeek: Boolean = false,
+    sleepTimer: SleepTimerHandle = SleepTimerHandle.None,
+    onTimer: () -> Unit = {},
 ) {
     if (state.models.isEmpty()) return
     val speed = state.params.speed
@@ -628,8 +654,8 @@ internal fun BottomTransportBar(
                 },
                 valueRange = 0f..lastIndex.toFloat(),
                 modifier = modifier.semantics {
-                    contentDescription = "Sentence position"
-                    stateDescription = "Sentence ${value.roundToInt() + 1} of $sentenceCount"
+                    contentDescription = "Document position"
+                    stateDescription = "Text segment ${value.roundToInt() + 1} of $sentenceCount"
                 },
                 thumb = { Box(Modifier.size(10.dp).background(MaterialTheme.colorScheme.primary, CircleShape)) },
                 track = { slider ->
@@ -659,28 +685,30 @@ internal fun BottomTransportBar(
                         Column(Modifier.fillMaxWidth()) {
                             if (sentenceCount > 0) {
                                 Text(
-                                    "Sentence ${value.roundToInt() + 1} of $sentenceCount",
+                                    "Text segment ${value.roundToInt() + 1} of $sentenceCount",
                                     style = MaterialTheme.typography.labelMedium,
                                 )
                             }
                             SupportingText(
                                 when {
-                                    state.playing -> playbackSummary(state)
+                                    state.playing || state.playbackCompleted || state.playbackFailure != null -> playbackSummary(state)
                                     !state.busy && !state.generating && listeningEstimate > 0 ->
                                         formatListeningEstimate(listeningEstimate, speed)
                                     else -> playbackSummary(state)
                                 },
                             )
-                            if (state.playbackTotalMillis > 0 && !state.generating) {
-                                val elapsed = formatRemaining(state.playbackElapsedMillis)
+                            if (state.playbackTotalMillis > 0) {
+                                val elapsed = if (state.playbackPositionKnown) formatRemaining(state.playbackElapsedMillis) else "—"
                                 val total = formatRemaining(state.playbackTotalMillis)
-                                SupportingText("$elapsed / $total")
+                                val approximate = if (state.playbackTotalExact) "" else "~"
+                                SupportingText("$elapsed / $approximate$total · listening time")
                             }
                         }
                     }
                     if (inlineSeek && sentenceCount > 1) {
                         seek(Modifier.weight(1.3f).padding(horizontal = PhoneTtsLayout.gap))
                     }
+                    SleepTimerShortcut(sleepTimer, onTimer)
                     TransportBar(state, viewModel)
                     PlaybackOverflowMenu(state, viewModel, onVoice = onVoice, onPlayback = onPlayback, onOutput = onOutput)
                 }
@@ -691,14 +719,18 @@ internal fun BottomTransportBar(
 
 private fun playbackSummary(state: TtsViewModel.UiState): String =
     when {
-        state.playing && state.paused -> "Paused"
-        state.playing && !state.generating && state.playbackTotalMillis > 0 ->
+        state.paused -> "Paused"
+        state.playing && state.status == "Loading voice…" -> "Loading voice…"
+        state.buffering -> "Buffering · generating"
+        state.playbackCompleted -> "Playback complete"
+        state.playbackFailure != null -> "Playback failed"
+        state.playing && state.playbackTotalExact && state.playbackPositionKnown ->
             "${formatRemaining((state.playbackTotalMillis - state.playbackElapsedMillis).coerceAtLeast(0))} left"
         state.playing && state.generating && state.sentencesReady == 0 -> "Preparing audio"
-        state.playing && state.generating -> "Playing · generating ahead"
+        state.playing && state.generating -> "Playing · ${formatRemaining(state.bufferedMillis)} available"
         state.playing -> "Playing"
         state.busy -> state.status ?: "Generating"
-        state.generating -> "${state.sentencesReady} ready"
+        state.generating -> "Generating · ${state.sentencesReady} segments ready"
         else -> formatSpeed(state.params.speed)
     }
 
@@ -1144,6 +1176,19 @@ private fun SleepTimerControls(sleepTimer: SleepTimerHandle) {
         }
         OutlinedButton(onClick = sleepTimer::cancel) { Text("Off") }
     }
+}
+
+@Composable
+private fun SleepTimerShortcut(sleepTimer: SleepTimerHandle, onTimer: () -> Unit) {
+    if (sleepTimer === SleepTimerHandle.None) return
+    var remaining by remember(sleepTimer) { mutableStateOf(sleepTimer.remainingMillis()) }
+    LaunchedEffect(sleepTimer) {
+        while (true) {
+            remaining = sleepTimer.remainingMillis()
+            delay(SLEEP_TIMER_TICK_MILLIS)
+        }
+    }
+    TextButton(onClick = onTimer) { Text(if (remaining > 0L) "Timer ${formatRemaining(remaining)}" else "Timer") }
 }
 
 private fun formatRemaining(millis: Long): String {

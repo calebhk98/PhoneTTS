@@ -83,6 +83,7 @@ object SystemTtsInit {
     ) {
         engine.setOnUtteranceProgressListener(utteranceListener(utteranceId, cont))
         val queued = engine.synthesizeToFile(text, Bundle(), file, utteranceId)
+        cont.invokeOnCancellation { runCatching { engine.stop() } }
         if (queued != TextToSpeech.SUCCESS) resumeOnce(cont, false)
     }
 

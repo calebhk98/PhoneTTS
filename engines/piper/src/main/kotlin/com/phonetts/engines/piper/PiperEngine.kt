@@ -286,13 +286,21 @@ internal class PiperEngine(
         assetPaths[assetKey(voiceId, SIDECAR_SUFFIX)] = joinAssetPath(rootPath, sidecarFile)
         val speakers = config.speakers()
         if (speakers.isEmpty()) {
-            return listOf(Voice(id = voiceId, name = prettify(voiceId), language = config.language))
+            return listOf(
+                Voice(
+                    id = voiceId,
+                    name = prettify(voiceId),
+                    language = config.language,
+                    languageKnown = config.languageKnown,
+                ),
+            )
         }
         return speakers.map { speaker ->
             Voice(
                 id = "$voiceId$SPEAKER_SEPARATOR${speaker.name}",
                 name = "${prettify(voiceId)} - ${speaker.name}",
                 language = config.language,
+                languageKnown = config.languageKnown,
             )
         }
     }

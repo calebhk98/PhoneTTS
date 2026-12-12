@@ -134,7 +134,7 @@ class TournamentController(
     private var comparisonInRound = 0
 
     // Models the user flagged/downvoted during THIS run (issue #113d), for the results-page review.
-    private val flaggedThisRun = mutableSetOf<String>()
+    private val flaggedEntries = mutableSetOf<String>()
 
     // Entries known to fail generation this run (issue: "auto-fail a failing voice") - once an id
     // lands here, every later pairing it would appear in short-circuits straight to auto-advancing
@@ -225,7 +225,7 @@ class TournamentController(
         prefetchOrder = shuffled.map { it.id }
         currentRoundNum = 0
         comparisonInRound = 0
-        flaggedThisRun.clear()
+        flaggedEntries.clear()
         update {
             it.copy(
                 running = true,
@@ -233,7 +233,7 @@ class TournamentController(
                 originalEstimate = estimate(state.roster, runText),
                 complete = false,
                 revealedRanking = emptyList(),
-                favoriteModelIds = favorites.favoriteModels().toSet(),
+                favoriteModelIds = emptySet(),
                 flaggedReview = emptyList(),
                 operationId = UUID.randomUUID().toString(),
                 status = "Starting tournament…",
@@ -269,7 +269,7 @@ class TournamentController(
         slot2 = null
         runText = ""
         prefetchOrder = emptyList()
-        flaggedThisRun.clear()
+        flaggedEntries.clear()
         currentRoundNum = 0
         comparisonInRound = 0
         update { CompareViewModel.TournamentUiState(roster = it.roster) }
@@ -424,8 +424,8 @@ class TournamentController(
                 comparisonsInRound = comparisonInRound - 1 + bracket.pairingsRemainingInRound(),
                 slot1Id = s1.id,
                 slot2Id = s2.id,
-                slot1Flagged = favorites.isFlagged(s1.payload.descriptor.modelId),
-                slot2Flagged = favorites.isFlagged(s2.payload.descriptor.modelId),
+                slot1Flagged = s1.id in flaggedEntries,
+                slot2Flagged = s2.id in flaggedEntries,
                 status = null,
             )
         }
@@ -601,20 +601,12 @@ class TournamentController(
         }
     }
 
-    /** Flag/downvote (or un-flag) the model behind a blind slot mid-tournament (issue #113d). Keeps
-     * the comparison blind: only the slot number is user-facing; the model id is resolved internally
-     * from the [slot1]/[slot2] mapping and never shown until the results page reveals identities. */
+    /** Toggle an anonymous entry flag. Model-level changes happen only when results are revealed. */
     fun flagSlot(slot: Int) {
         val contender = (if (slot == 1) slot1 else slot2) ?: return
-        val modelId = contender.payload.descriptor.modelId
-        val nowFlagged = !favorites.isFlagged(modelId)
-        if (nowFlagged) {
-            favorites.flagModel(modelId, reason = contender.payload.label, atMs = clock())
-            flaggedThisRun += modelId
-        } else {
-            favorites.unflagModel(modelId)
-            flaggedThisRun -= modelId
-        }
+        if (!currentState().canPick) return
+        val nowFlagged = flaggedEntries.add(contender.id)
+        if (!nowFlagged) flaggedEntries.remove(contender.id)
         update {
             it.copy(
                 slot1Flagged = if (slot == 1) nowFlagged else it.slot1Flagged,
@@ -636,7 +628,6 @@ class TournamentController(
         runScope?.launch {
             if (!deleteModel(modelId)) return@launch
             favorites.unflagModel(modelId)
-            flaggedThisRun -= modelId
             update { it.copy(flaggedReview = it.flaggedReview.filterNot { row -> row.modelId == modelId }) }
         }
     }
@@ -658,6 +649,11 @@ class TournamentController(
                     voiceId = ranked.contender.payload.voiceId,
                 )
             }
+        val flaggedModels = currentState().roster.filter { it.id in flaggedEntries }.distinctBy { it.descriptor.modelId }
+        flaggedModels.forEach {
+            val modelId = it.descriptor.modelId
+            if (!favorites.isFlagged(modelId)) favorites.flagModel(modelId, reason = it.label, atMs = clock())
+        }
         val status = when (rows.size) {
             0 -> "No voices generated valid audio. No champion."
             1 -> "Only successful contender"
@@ -674,7 +670,10 @@ class TournamentController(
                 disqualified = bracket.disqualified().map { entry -> entry.payload.label },
                 revealedRanking = rows,
                 favoriteModelIds = favorites.favoriteModels().toSet(),
-                flaggedReview = flaggedThisRun.map { id -> CompareViewModel.FlaggedReviewRow(id, modelLabel(id)) },
+                flaggedReview = flaggedModels.map {
+                    val modelId = it.descriptor.modelId
+                    CompareViewModel.FlaggedReviewRow(modelId, modelLabel(modelId))
+                },
                 status = status,
             )
         }

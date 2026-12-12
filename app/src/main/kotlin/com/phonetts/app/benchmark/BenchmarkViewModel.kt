@@ -1,11 +1,24 @@
 package com.phonetts.app.benchmark
 
+import com.phonetts.core.audio.InvalidSpeechException
+import com.phonetts.core.metrics.BenchmarkProfile
+import com.phonetts.core.metrics.BenchmarkTestContext
+import com.phonetts.core.metrics.SynthesisContext
+import com.phonetts.core.metrics.SynthesisFailure
+import com.phonetts.core.metrics.SynthesisOperation
+import com.phonetts.core.registry.InferencePhase
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.download.hf.ModelSpeedEstimate
+import com.phonetts.core.download.builtin.BuiltInCatalog
+import com.phonetts.core.download.builtin.PiperVoicesIndex
 import com.phonetts.core.format.ByteFormat
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.metrics.BenchmarkEta
@@ -89,6 +102,8 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         val engineId: String = "",
         val voiceId: String = "",
         val errorDetails: String? = null,
+        val test: BenchmarkTestContext? = null,
+        val shareableFailure: String? = null,
     )
 
     /** How the results table is ordered (issue #115). Each key maps to a comparable Row field. */
@@ -107,6 +122,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
 
     data class UiState(
         val running: Boolean = false,
+        val stopping: Boolean = false,
         val status: String? = null,
         val rows: List<Row> = emptyList(),
         /** OFF by default: the power-user history/regression view is hidden until the user opts in. */
@@ -119,6 +135,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         val query: String = "",
     )
 
+    private var runJob: Job? = null
     private val mutableState = MutableStateFlow(initialUiState())
     val state: StateFlow<UiState> = mutableState.asStateFlow()
 
@@ -190,9 +207,9 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
     internal val catalogRevision = graph.catalog.revision
     internal val benchmarkRevision = graph.benchmarkHistory.revision
     internal fun modelsForPicker() = graph.catalog.list().map { model ->
-        model.copy(voices = model.voices.filter { it.id == model.defaultVoiceId })
+        model.copy(displayName = model.benchmarkDisplayName(), voices = model.voices.filter { it.id == model.defaultVoiceId })
     }
-    internal fun performance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
+    internal fun performance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName, graph.synthesisHistory)
 
     fun run() = startRun(null)
 
@@ -208,10 +225,16 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         graph.catalog.list().filter { accept(graph.benchmarkHistory.outcome(ModelBenchmark.key(it), graph.deviceName)) }
             .map { it.modelId }.toSet()
 
+    fun cancel() {
+        if (!state.value.running || state.value.stopping) return
+        mutableState.update { it.copy(stopping = true, status = "Stopping after inference cleanup…") }
+        runJob?.cancel()
+    }
+
     private fun startRun(modelIds: Set<String>?) {
         if (mutableState.value.running) return
         mutableState.update { it.copy(running = true, status = "Preparing benchmarks…", progress = null) }
-        viewModelScope.launch {
+        runJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val models = withContext(Dispatchers.IO) { graph.modelManager.usage(modelIds) }
                 if (models.isEmpty()) {
@@ -219,20 +242,25 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
                     mutableState.update { it.copy(status = message) }
                     return@launch
                 }
-                val wordCount = WordCounter.count(BENCH_PHRASE)
-                val perModelSeconds = models.map { estimatedSeconds(wordCount, it) }
+                val perModelSeconds = models.map {
+                    val words = WordCounter.count(BenchmarkProfile.forModel(it.descriptor).text)
+                    estimatedSeconds(words, it)
+                }
                 val startMillis = System.currentTimeMillis()
                 mutableState.update {
                     it.copy(
-                        rows = if (modelIds == null) emptyList() else it.rows,
                         progress = BenchmarkEta.progress(startMillis, startMillis, perModelSeconds, completedModels = 0),
                     )
                 }
                 runBenchmarks(models, perModelSeconds, startMillis)
+            } catch (cancelled: CancellationException) {
+                mutableState.update { it.copy(status = "Benchmark cancelled") }
+                throw cancelled
             } finally {
-                mutableState.update { it.copy(running = false) }
+                mutableState.update { it.copy(running = false, stopping = false) }
             }
         }
+        runJob?.start()
     }
 
     private suspend fun runBenchmarks(
@@ -249,9 +277,10 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         }
         try {
             models.forEachIndexed { index, model ->
+                currentCoroutineContext().ensureActive()
                 val descriptor = model.descriptor
                 mutableState.update {
-                    it.copy(status = "Benchmarking ${index + 1}/${models.size} · ${descriptor.displayName}")
+                    it.copy(status = "Benchmarking ${index + 1}/${models.size} · ${descriptor.benchmarkDisplayName()}")
                 }
                 val result = benchmarkOne(descriptor).copy(
                     modelId = descriptor.modelId,
@@ -266,12 +295,13 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
                 publishProgress(perModelSeconds, startMillis, completed.size)
             }
             val succeeded = completed.count { it.ok }
-            val elapsed = mutableState.value.progress?.elapsedSeconds ?: 0.0
+            val elapsed = (System.currentTimeMillis() - startMillis).coerceAtLeast(0L) / 1_000.0
             mutableState.update {
                 it.copy(status = "$succeeded passed · ${completed.size - succeeded} failed · ${BenchmarkEta.formatClock(elapsed)}")
             }
         } finally {
             ticker.cancel()
+            publishProgress(perModelSeconds, startMillis, completed.size)
         }
     }
 
@@ -300,60 +330,79 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
 
     private suspend fun benchmarkOne(descriptor: ModelDescriptor): Row {
         val estimatedRam = graph.resourceUsageStore.peakRamEstimate(descriptor)
-        return runCatching {
-            // Weight load (switchTo) + the synthesis drain in RtfEstimator both block; keep the whole
-            // per-model benchmark off the main thread (issue #18-4b).
-            withContext(Dispatchers.IO) {
-                val loadStartNanos = System.nanoTime()
-                graph.engineManager.withInference(descriptor, descriptor.defaultVoiceId) { engine ->
-                    val modelLoadSeconds = (System.nanoTime() - loadStartNanos) / NANOS_PER_SECOND
-                    val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
-                    val rtf = RtfEstimator.estimate(engine, descriptor.defaultVoiceId, params, BENCH_PHRASE, descriptor.sampleRate)
-                    modelLoadSeconds to rtf
+        val profile = BenchmarkProfile.forModel(descriptor)
+        val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
+        val context = SynthesisContext.of(descriptor, descriptor.defaultVoiceId, SynthesisOperation.BENCHMARK, params)
+            .copy(language = profile.selectedLanguage, profile = profile.id)
+        var tested = descriptor
+        var loading = true
+        var observedProcessBytes: Long? = null
+        var availableBytes: Long? = null
+        return try {
+            val (loadSeconds, result) = withContext(Dispatchers.IO) {
+                var loadStart = System.nanoTime()
+                graph.engineManager.withSynthesis(
+                    descriptor, context,
+                    onPhase = { phase ->
+                        if (phase == InferencePhase.GENERATING) loading = false
+                    },
+                    onPrepared = {
+                        tested = it
+                        loadStart = System.nanoTime()
+                    },
+                ) { engine ->
+                    val elapsed = (System.nanoTime() - loadStart) / NANOS_PER_SECOND
+                    val measured = RtfEstimator.estimate(engine, descriptor.defaultVoiceId, params, profile.text, descriptor.sampleRate)
+                    if (!measured.isPlausibleSpeech || measured.audioSecondsProduced < profile.minimumAudioSeconds ||
+                        !measured.realTimeFactor.isFinite() || measured.realTimeFactor <= 0.0
+                    ) {
+                        throw InvalidSpeechException(
+                            "Produced %.2f s of audio for the %s sample".format(measured.audioSecondsProduced, profile.sampleLanguage),
+                        )
+                    }
+                    observedProcessBytes = graph.processMemoryBytes().takeIf { it > 0L }
+                    availableBytes = graph.availableRamBytes().takeIf { it > 0L }
+                    elapsed to measured
                 }
             }
-        }.fold(
-            onSuccess = { (modelLoadSeconds, result) ->
-                // A model can "succeed" (throw nothing) yet emit almost no audio - e.g. an Arabic
-                // model handed the English bench phrase produced 0.06s of sound. That is broken
-                // output, not a fast result, and at RTF near 0 it would even sort to the TOP as the
-                // "fastest" model. Treat implausibly short output as a failure so it sinks to the
-                // bottom with a clear reason instead of masquerading as the best result.
-                if (result.isPlausibleSpeech) {
-                    successRow(descriptor, modelLoadSeconds, result)
-                } else {
-                    implausibleOutputRow(descriptor, estimatedRam, result)
-                }
-            },
-            onFailure = { e -> failureRow(descriptor, estimatedRam, e) },
-        )
+            successRow(
+                tested, loadSeconds, result, testContext(tested, profile, context).copy(modelLoadSeconds = loadSeconds),
+                observedProcessBytes, availableBytes,
+            )
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            currentCoroutineContext().ensureActive()
+            val test = testContext(tested, profile, context).copy(failure = SynthesisFailure.classify(error, loading))
+            failureRow(tested, estimatedRam, error, test)
+        }
     }
 
-    // A run that completed without error but produced far too little audio to be real speech (see
-    // RtfResult.isPlausibleSpeech). Recorded as a failed row - ok=false sinks it below real results -
-    // with a reason the user can act on (likely a wrong-language or otherwise mismatched model).
-    private suspend fun implausibleOutputRow(
-        descriptor: ModelDescriptor,
-        estimatedRam: Long?,
-        result: RtfResult,
-    ): Row {
-        val reason =
-            "produced only %.2fs of audio for %d words - likely wrong-language or broken output"
-                .format(result.audioSecondsProduced, result.calibrationWordCount)
-        return failureRow(descriptor, estimatedRam, IllegalStateException(reason))
-    }
+    private fun testContext(
+        descriptor: ModelDescriptor, profile: BenchmarkProfile, context: SynthesisContext,
+    ) = BenchmarkTestContext(
+        profile = profile.id,
+        sampleLanguage = profile.sampleLanguage,
+        voiceLanguage = profile.selectedLanguage,
+        voiceId = descriptor.defaultVoiceId,
+        modelId = descriptor.modelId,
+        engineId = descriptor.engineId,
+        repository = descriptor.source?.repoId,
+        revision = descriptor.source?.revision,
+        variant = descriptor.source?.variant,
+        installation = ModelBenchmark.installationKey(descriptor),
+        parameters = context.parameters,
+        sampleRate = descriptor.sampleRate,
+    )
 
     private fun successRow(
         descriptor: ModelDescriptor,
         modelLoadSeconds: Double,
         result: RtfResult,
+        test: BenchmarkTestContext,
+        observedProcessBytes: Long?,
+        availableBytes: Long?,
     ): Row {
-        // Snapshot process/available RAM right after this run: refines the peak-RAM estimate (issue
-        // #38) and doubles as the honest "unknown unless actually read" RAM figures for issue #14.
-        // DeviceInfo returns <=0 when a reading isn't available; null out rather than show a lie.
-        val observedProcessBytes = graph.processMemoryBytes().takeIf { it > 0L }
         observedProcessBytes?.let { graph.resourceUsageStore.recordPeakRam(descriptor.modelId, it) }
-        val availableBytes = graph.availableRamBytes().takeIf { it > 0L }
 
         val metrics =
             BenchmarkMetrics(
@@ -364,13 +413,14 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
             )
 
         return Row(
-            displayName = descriptor.displayName,
+            displayName = descriptor.benchmarkDisplayName(),
             ok = true,
             realTimeFactor = result.realTimeFactor,
             audioSeconds = result.audioSecondsProduced,
             wallSeconds = result.wallClockElapsedSeconds,
             peakRamBytes = graph.resourceUsageStore.peakRamEstimate(descriptor),
-            regressionNote = recordAndDetect(descriptor, result.realTimeFactor),
+            regressionNote = recordAndDetect(descriptor, result.realTimeFactor, test),
+            test = test,
             metrics = metrics,
         )
     }
@@ -379,18 +429,26 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         descriptor: ModelDescriptor,
         estimatedRam: Long?,
         error: Throwable,
+        test: BenchmarkTestContext,
     ): Row {
         if (error is CancellationException) throw error
-        graph.benchmarkHistory.recordFailure(ModelBenchmark.key(descriptor), graph.deviceName, System.currentTimeMillis())
+        val key = ModelBenchmark.key(descriptor)
         val message = graph.durableErrorLog.persistFailure(
             "benchmark", error, FailureContext.GENERATING, "${descriptor.displayName} (${descriptor.modelId}), voice=${descriptor.defaultVoiceId}",
         )
+        currentCoroutineContext().ensureActive()
+        graph.benchmarkHistory.recordFailure(key, graph.deviceName, nextAttemptMillis(key), test)
         return Row(
-            displayName = descriptor.displayName,
+            displayName = descriptor.benchmarkDisplayName(),
             ok = false,
             peakRamBytes = estimatedRam,
             error = message,
+            test = test,
             errorDetails = error.stackTraceToString(),
+            shareableFailure = when (error) {
+                is InvalidSpeechException -> error.message
+                else -> error.javaClass.simpleName
+            },
         )
     }
 
@@ -398,38 +456,50 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
     private fun recordAndDetect(
         descriptor: ModelDescriptor,
         rtf: Double,
+        test: BenchmarkTestContext,
     ): String? {
         val device = graph.deviceName
         val key = ModelBenchmark.key(descriptor)
-        graph.benchmarkHistory.record(BenchmarkRecord(key, device, System.currentTimeMillis(), rtf))
+        graph.benchmarkHistory.record(BenchmarkRecord(key, device, nextAttemptMillis(key), rtf, test))
         val history = graph.benchmarkHistory.history(key, device)
         val regression = ThermalRegressionDetector.detect(history) ?: return null
         return "~%.1fx slower than your last benchmark - likely thermal throttling".format(regression.slowdownRatio)
     }
 
-    /** The results as a Markdown table, for the "Copy results" button (paste into an issue/notes). */
-    fun resultsAsMarkdown(): String {
-        val header =
-            "| Model | RTF (×real-time) | Audio (s) | Generation (s) | TTFA (s) | Load (s) | RAM used | Est. RAM |\n" +
-                "|---|---|---|---|---|---|---|---|"
-        val body = mutableState.value.rows.joinToString("\n", transform = ::markdownRow)
-        return "$header\n$body\n\n_Lower RTF is faster; below 1.0× means faster than real-time. Phrase: \"$BENCH_PHRASE\"._"
+    private fun nextAttemptMillis(key: String): Long {
+        val past = graph.benchmarkHistory.outcome(key, graph.deviceName)
+        val last = maxOf(past.latestSuccess?.timestampMillis ?: -1L, past.latestFailureMillis ?: -1L)
+        val now = System.currentTimeMillis()
+        return maxOf(now, last + 1)
     }
 
-    private fun markdownRow(row: Row): String {
-        val ramUsed = ramText(row.metrics?.processMemoryBytes)
-        val estRam = ramText(row.peakRamBytes)
-        // Surface the captured failure reason (crash message, or the implausible-output note) instead
-        // of a bare "failed", so the user can tell a crash from an OOM from a wrong-language model.
-        if (!row.ok) {
-            val why = row.error?.let { "failed: $it" } ?: "failed"
-            return "| ${row.displayName} | $why | - | - | - | - | $ramUsed | $estRam |"
-        }
-        val speed = "${fmt(row.realTimeFactor)} | ${fmt(row.audioSeconds)} | ${fmt(row.wallSeconds)}"
-        val ttfa = optionalFmt(row.metrics?.timeToFirstAudioSeconds)
-        val load = optionalFmt(row.metrics?.modelLoadSeconds)
-        return "| ${row.displayName} | $speed | $ttfa | $load | $ramUsed | $estRam |"
+    /** The results as a Markdown table, for the "Copy results" button (paste into an issue/notes). */
+    fun resultsAsMarkdown(): String {
+        val columns = listOf("Model", "Tested identity", "Profile", "Outcome", "RTF", "Throughput",
+            "Audio (s)", "Generation (s)", "TTFA (s)", "Load (s)", "RAM used", "Available RAM", "Est. peak RAM")
+        val body = state.value.rows.joinToString("\n", transform = ::markdownRow)
+        return "${markdownCells(columns)}\n${markdownCells(columns.map { "---" })}\n$body\n\n" +
+            "_RTF below 1 means faster than real-time. Compare runs with the same sample profile._"
     }
+
+    private fun markdownCells(fields: List<String>): String =
+        fields.joinToString(" | ", "| ", " |") { it.replace("|", "\\|").replace(Regex("[\\r\\n]+"), " ") }
+
+    private fun markdownRow(row: Row): String = markdownCells(listOf(
+        row.displayName,
+        row.identity(),
+        row.profileLabel(),
+        if (row.ok) "Passed" else listOfNotNull(row.test?.failure?.label ?: "Failed", row.shareableFailure).joinToString(" · "),
+        if (row.ok) fmt(row.realTimeFactor) else "—",
+        if (row.ok && row.realTimeFactor > 0) "${fmt(1.0 / row.realTimeFactor)}×" else "—",
+        if (row.ok) fmt(row.audioSeconds) else "—",
+        if (row.ok) fmt(row.wallSeconds) else "—",
+        optionalFmt(row.metrics?.timeToFirstAudioSeconds),
+        optionalFmt(row.metrics?.modelLoadSeconds),
+        ramText(row.metrics?.processMemoryBytes),
+        ramText(row.metrics?.availableRamBytes),
+        ramText(row.peakRamBytes),
+    ))
 
     private fun fmt(value: Double): String = "%.2f".format(value)
 
@@ -445,10 +515,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         // and total generation time are mathematically forced to be identical no matter how correct
         // the measurement code is. Three sentences exercise the actual streaming/chunking path so the
         // benchmark table shows a real TTFA distinct from total Gen time, as issue #14 intends.
-        const val BENCH_PHRASE =
-            "The quick brown fox jumps over the lazy dog. " +
-                "Pack my box with five dozen liquor jugs. " +
-                "The five boxing wizards jump quickly."
+        const val BENCH_PHRASE = BenchmarkProfile.ENGLISH
         private const val PROGRESS_TICK_MILLIS = 1_000L
 
         // Persisted-filter map key (issue #131) - see [persistBenchmark]/[initialUiState]. A plain
@@ -468,7 +535,10 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
             query: String,
         ): List<Row> {
             val needle = query.trim()
-            val filtered = rows.filter { needle.isEmpty() || it.displayName.contains(needle, ignoreCase = true) }
+            val filtered = rows.filter { row ->
+                needle.isEmpty() || listOf(row.displayName, row.modelId, row.engineId, row.test?.repository.orEmpty())
+                    .any { it.contains(needle, ignoreCase = true) }
+            }
             val (ok, failed) = filtered.partition { it.ok }
             val sorted = ok.sortedWith(rowComparator(sort.key))
             val ordered = if (sort.ascending) sorted else sorted.reversed()
@@ -482,4 +552,42 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
                 SortKey.RAM -> compareBy { it.peakRamBytes ?: Long.MAX_VALUE }
             }
     }
+}
+
+internal fun BenchmarkViewModel.Row.identity(): String = listOfNotNull(
+    engineId, modelId, test?.repository?.takeIf { repositoryIdentifier.matches(it) },
+    test?.revision?.takeIf { revisionIdentifier.matches(it) }?.let { "revision $it" },
+    test?.variant?.takeIf { variantIdentifier.matches(it) }?.let { "variant $it" },
+    "speaker $voiceId", test?.installation?.take(16),
+).filter(String::isNotBlank).joinToString(" · ")
+
+internal fun BenchmarkViewModel.Row.profileLabel(): String = test?.let {
+    val settings = it.parameters.entries.joinToString(", ") { (name, value) -> "$name=$value" }
+    listOfNotNull(it.profile, "voice locale ${it.voiceLanguage ?: "unknown"}",
+        it.sampleRate?.let { rate -> "$rate Hz" }, settings.takeIf(String::isNotBlank)).joinToString(" · ")
+} ?: "Unknown profile"
+
+private val repositoryIdentifier = Regex("[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?")
+private val revisionIdentifier = Regex("[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
+private val variantIdentifier = Regex("[A-Za-z0-9._+= -]+")
+
+private val piperVoiceKey = Regex("([a-z]{2,3}_[A-Z]{2})-([a-z0-9_]+)-(x_low|low|medium|high)")
+
+private fun ModelDescriptor.benchmarkDisplayName(): String {
+    val raw = displayName.trim()
+    val identifier = raw.substringAfter(" - ")
+    val genericNames = setOf("model", "default", "weights", "model.onnx")
+    if (raw.isNotEmpty() && identifier.lowercase(java.util.Locale.ROOT) !in genericNames) return raw
+
+    val curated = BuiltInCatalog.ALL.firstOrNull {
+        it.id == modelId && it.repoId == source?.repoId && it.revision == source?.revision && source?.variant == null
+    }
+    curated?.let { return it.displayName }
+
+    if (source?.repoId == PiperVoicesIndex.REPO_ID) {
+        piperVoiceKey.matchEntire(defaultVoiceId)?.destructured?.let { (locale, speaker, quality) ->
+            return "$speaker ($locale, $quality)"
+        }
+    }
+    return source?.repoId?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: raw.ifBlank { modelId }
 }

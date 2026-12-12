@@ -622,7 +622,7 @@ private fun RtfSliderRow(
             onValueChange = { onMinRealtimeChange(if (it <= 0f) null else it.toDouble()) },
             valueRange = 0f..RTF_SLIDER_MAX,
         )
-        SupportingText("Any at 0 · Up to ${formatRealtimeMultiple(RTF_SLIDER_MAX.toDouble())}× real time")
+        SupportingText(if (minMultiple == null) "Includes unknown estimates" else "Unknown estimates hidden")
     }
 }
 

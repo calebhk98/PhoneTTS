@@ -38,6 +38,7 @@ internal data class PiperVoiceConfig(
     val sampleRate: Int,
     val phonemeIdMap: Map<String, List<Long>>,
     val language: String,
+    val languageKnown: Boolean = true,
     val defaultLengthScale: Float,
     val noiseScale: Float,
     val noiseW: Float,
@@ -107,12 +108,13 @@ internal data class PiperVoiceConfig(
             val root = MiniJson.parse(json)?.asObjectOrNull() ?: return null
             val sampleRate = root[KEY_AUDIO]?.asObjectOrNull()?.get(KEY_SAMPLE_RATE)?.asIntOrNull() ?: return null
             val phonemeIdMap = parsePhonemeIdMap(root) ?: return null
+            val espeakVoice = root[KEY_ESPEAK]?.asObjectOrNull()?.get(KEY_ESPEAK_VOICE)?.asStringOrNull()
+                ?.takeIf { it.isNotBlank() }
             return PiperVoiceConfig(
                 sampleRate = sampleRate,
                 phonemeIdMap = phonemeIdMap,
-                language =
-                    root[KEY_ESPEAK]?.asObjectOrNull()?.get(KEY_ESPEAK_VOICE)?.asStringOrNull()
-                        ?: DEFAULT_LANGUAGE,
+                language = espeakVoice ?: DEFAULT_LANGUAGE,
+                languageKnown = espeakVoice != null,
                 defaultLengthScale = inferenceFloat(root, KEY_LENGTH_SCALE) ?: DEFAULT_LENGTH_SCALE,
                 noiseScale = inferenceFloat(root, KEY_NOISE_SCALE) ?: DEFAULT_NOISE_SCALE,
                 noiseW = inferenceFloat(root, KEY_NOISE_W) ?: DEFAULT_NOISE_W,
@@ -142,6 +144,7 @@ internal data class PiperVoiceConfig(
                 sampleRate = DEFAULT_SAMPLE_RATE,
                 phonemeIdMap = emptyMap(),
                 language = DEFAULT_LANGUAGE,
+                languageKnown = false,
                 defaultLengthScale = DEFAULT_LENGTH_SCALE,
                 noiseScale = DEFAULT_NOISE_SCALE,
                 noiseW = DEFAULT_NOISE_W,

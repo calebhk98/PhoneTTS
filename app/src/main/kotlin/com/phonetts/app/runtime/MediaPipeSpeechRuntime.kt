@@ -2,6 +2,7 @@ package com.phonetts.app.runtime
 
 import android.os.Build
 import android.os.Process
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
 import com.google.mediapipe.tasks.audio.texttospeech.AudioChunk
 import com.google.mediapipe.tasks.audio.texttospeech.SynthesisOptions
@@ -44,6 +45,7 @@ internal class MediaPipeSpeechRuntime(
         }
     }
 
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.P)
     private fun supportedProcess(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             Process.is64Bit() &&
@@ -51,18 +53,21 @@ internal class MediaPipeSpeechRuntime(
 
     override fun isAvailable(): Boolean = supportedProcess() && nativeLoad.isSuccess
 
-    override fun open(modelPath: String, delegate: SpeechDelegate): SpeechTaskSession {
-        check(supportedProcess()) { "MediaPipe speech requires an Android 9 or later ARM64 process" }
+    override fun open(modelPath: String, delegate: SpeechDelegate): SpeechTaskSession =
+        open(modelPath, delegate, contentFingerprint = null)
+
+    override fun open(modelPath: String, delegate: SpeechDelegate, contentFingerprint: String?): SpeechTaskSession {
+        if (!supportedProcess()) error("MediaPipe speech requires an Android 9 or later ARM64 process")
         nativeLoad.getOrThrow()
-        return createSession(modelPath, delegate)
+        return createSession(modelPath, delegate, contentFingerprint)
     }
 
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun createSession(modelPath: String, delegate: SpeechDelegate): SpeechTaskSession {
+    private fun createSession(modelPath: String, delegate: SpeechDelegate, contentFingerprint: String?): SpeechTaskSession {
         val diagnostic = SpeechDiagnostic(modelPath, delegate)
         return journal.begin(id, modelPath, "$diagnostic ${nativeMemory()}").use { entry ->
             diagnostic.capture {
-                val key = cacheKey(File(modelPath), delegate)
+                val key = cacheKey(File(modelPath), delegate, contentFingerprint)
                 val modelCache = cache.resolve(key)
                 check(modelCache.isDirectory || modelCache.mkdirs() || modelCache.isDirectory) {
                     "Could not create MediaPipe speech cache"
@@ -80,10 +85,10 @@ internal class MediaPipeSpeechRuntime(
         }
     }
 
-    private fun cacheKey(model: File, delegate: SpeechDelegate): String {
+    private fun cacheKey(model: File, delegate: SpeechDelegate, contentFingerprint: String?): String {
+        val fileIdentity = contentFingerprint ?: "${model.length()}:${model.lastModified()}"
         val identity = listOf(
-            model.canonicalPath, model.length(), model.lastModified(),
-            delegate, MEDIAPIPE_TARGET_BUCKET, BuildConfig.MEDIAPIPE_AUDIO_VERSION,
+            model.canonicalPath, fileIdentity, delegate, MEDIAPIPE_TARGET_BUCKET, BuildConfig.MEDIAPIPE_AUDIO_VERSION,
         ).joinToString("|")
         return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
     }

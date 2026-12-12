@@ -90,6 +90,11 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
             Button(onClick = viewModel::run, enabled = !state.running) {
                 Text(if (state.running) "Running…" else "Benchmark all")
             }
+            if (state.running) {
+                OutlinedButton(onClick = viewModel::cancel, enabled = !state.stopping) {
+                    Text(if (state.stopping) "Stopping…" else "Cancel")
+                }
+            }
             OutlinedButton(onClick = { showModels = true }, enabled = !state.running && models.isNotEmpty()) {
                 Text("Choose models")
             }
@@ -112,7 +117,8 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
             val original = BenchmarkEta.formatClock(progress.estimatedTotalSeconds)
             val elapsed = BenchmarkEta.formatClock(progress.elapsedSeconds)
             val remaining = BenchmarkEta.formatClock(progress.remainingSeconds)
-            Text(if (state.running) "$elapsed elapsed · ~$original originally · ~$remaining left" else "Original estimate ~$original")
+            Text(if (state.running && !state.stopping) "$elapsed elapsed · ~$original originally · ~$remaining left"
+                else "$elapsed elapsed · original estimate ~$original")
         }
 
         TextButton(onClick = viewModel::toggleHistory) {
@@ -246,7 +252,7 @@ private fun BenchmarkResultCard(
     val clipboard = LocalClipboardManager.current
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(row.displayName, style = MaterialTheme.typography.titleMedium)
+            Text(row.displayName, style = MaterialTheme.typography.titleMedium.copy(lineBreak = LineBreak.Paragraph))
             Text(
                 listOfNotNull(row.engineId.takeIf { it.isNotBlank() }, row.modelId.takeIf { disambiguate }).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Paragraph),
@@ -255,7 +261,7 @@ private fun BenchmarkResultCard(
                 val throughput = row.realTimeFactor.takeIf { it > 0.0 && it.isFinite() }?.let { " · %.2f× real-time throughput".format(1.0 / it) }
                 Text("RTF ${fmt(row.realTimeFactor)}${throughput.orEmpty()}")
             } else {
-                Text("Benchmark failed", color = MaterialTheme.colorScheme.error)
+                Text(row.test?.failure?.label ?: "Benchmark failed", color = MaterialTheme.colorScheme.error)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { details = true }) { Text(if (row.ok) "Metrics" else "Error details") }
@@ -266,7 +272,8 @@ private fun BenchmarkResultCard(
     if (details) {
         val body = if (row.ok) {
             listOfNotNull(
-                "Engine ${row.engineId} · Voice ${row.voiceId}",
+                row.identity(),
+                row.profileLabel(),
                 "Audio duration ${fmt(row.audioSeconds)} s",
                 "Generation time ${fmt(row.wallSeconds)} s",
                 row.metrics?.timeToFirstAudioSeconds?.let { "Time to first audio ${fmt(it)} s" },
@@ -275,8 +282,11 @@ private fun BenchmarkResultCard(
                 row.peakRamBytes?.let { "Estimated peak RAM ${ByteFormat.format(it)}" },
             ).joinToString("\n")
         } else {
-            listOfNotNull(row.error, row.errorDetails).joinToString("\n\n").ifBlank { "No additional error details are available." }
+            listOfNotNull(row.identity(), row.profileLabel(), row.error, row.errorDetails).joinToString("\n\n").ifBlank { "No additional error details are available." }
         }
+        val shareable = if (row.ok) body else listOfNotNull(
+            row.identity(), row.profileLabel(), row.test?.failure?.label, row.shareableFailure,
+        ).joinToString("\n")
         AlertDialog(
             onDismissRequest = { details = false },
             title = { Text(row.displayName) },
@@ -286,7 +296,7 @@ private fun BenchmarkResultCard(
                 }
             },
             confirmButton = { TextButton(onClick = { details = false }) { Text("Close") } },
-            dismissButton = { TextButton(onClick = { clipboard.setText(AnnotatedString(body)) }) { Text("Copy") } },
+            dismissButton = { TextButton(onClick = { clipboard.setText(AnnotatedString(shareable)) }) { Text("Copy") } },
         )
     }
 }

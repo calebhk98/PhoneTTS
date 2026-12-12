@@ -3,6 +3,7 @@ package com.phonetts.app.runtime
 import android.content.Context
 import android.content.Intent
 import android.speech.tts.TextToSpeech
+import androidx.core.content.pm.PackageInfoCompat
 import com.phonetts.core.engine.Voice as CoreVoice
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.model.ModelParameter
@@ -81,7 +82,12 @@ object SystemTtsDiscovery {
         val voices = offlineVoices(session)
         if (voices.isEmpty()) return null
         val defaultVoice = defaultVoiceAmong(session, voices)
+        val androidVoice = session.voices?.firstOrNull { it.name == defaultVoice.id } ?: return null
+        if (session.setVoice(androidVoice) != TextToSpeech.SUCCESS) return null
         val sampleRate = probeSampleRate(context, session) ?: return null
+        val packageVersion = runCatching {
+            PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(installed.packageName, 0))
+        }.getOrNull()
         return ModelDescriptor(
             modelId = SystemTtsEngine.modelIdFor(installed.packageName),
             engineId = engineId,
@@ -99,6 +105,7 @@ object SystemTtsDiscovery {
             // Synthesis runs out-of-process in the OS's own TTS service; this app has no basis for a
             // peak-RAM estimate of its own footprint, so honest-unknown rather than a guess.
             resourceCost = ResourceCost.UNKNOWN,
+            installedAssetFingerprint = packageVersion?.let { "provider-version-$it" },
         )
     }
 

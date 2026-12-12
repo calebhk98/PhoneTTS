@@ -1,6 +1,8 @@
 package com.phonetts.app.stats
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,6 +10,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
@@ -27,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.phonetts.core.download.hf.DiagnosticsEntry
+import com.phonetts.app.ui.pickers.VoiceTestFilter
 import com.phonetts.core.download.hf.DiagnosticsKind
 import com.phonetts.core.format.ByteFormat
 import java.text.DateFormat
@@ -46,8 +52,14 @@ fun StatsScreen(viewModel: StatsViewModel) {
     var showModels by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var sortBySize by rememberSaveable { mutableStateOf(false) }
-    val visibleModels = remember(state.modelStorageRows, query, sortBySize) {
-        val matches = state.modelStorageRows.filter { it.displayName.contains(query.trim(), true) || it.modelId.contains(query.trim(), true) }
+    var status by rememberSaveable { mutableStateOf(VoiceTestFilter.ALL) }
+    var fastOnly by rememberSaveable { mutableStateOf(false) }
+    val visibleModels = remember(state.modelStorageRows, query, sortBySize, status, fastOnly) {
+        val matches = state.modelStorageRows.filter { row ->
+            (row.displayName.contains(query.trim(), true) || row.modelId.contains(query.trim(), true)) &&
+                (!fastOnly || row.performance?.fasterThanRealtime == true) &&
+                (status == VoiceTestFilter.ALL || (row.problem == null && status.matches(row.performance)))
+        }
         if (sortBySize) matches.sortedByDescending { it.sizeBytes } else matches.sortedBy { it.displayName.lowercase() }
     }
 
@@ -69,13 +81,33 @@ fun StatsScreen(viewModel: StatsViewModel) {
                     value = query, onValueChange = { query = it }, label = { Text("Find a model") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    var expanded by remember { mutableStateOf(false) }
+                    Box {
+                        FilterChip(selected = status != VoiceTestFilter.ALL, onClick = { expanded = true },
+                            label = { Text(if (status == VoiceTestFilter.ALL) "Test status" else status.label) })
+                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            VoiceTestFilter.entries.forEach { option ->
+                                DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                    status = option
+                                    expanded = false
+                                })
+                            }
+                        }
+                    }
+                    FilterChip(selected = fastOnly, onClick = { fastOnly = !fastOnly }, label = { Text("RTF < 1") })
+                }
                 TextButton(onClick = { sortBySize = !sortBySize }) { Text(if (sortBySize) "Sort by name" else "Sort by disk size") }
             }
             if (visibleModels.isEmpty()) item { Text("No model statistics match this search") }
             items(visibleModels, key = { it.modelId }) { row ->
                 ListItem(
                     headlineContent = { Text(row.displayName) },
-                    supportingContent = { Text(peakRamLabel(row.observedPeakRamBytes)) },
+                    supportingContent = {
+                        Text(row.problem?.label ?: listOfNotNull(
+                            row.performance?.label(), peakRamLabel(row.observedPeakRamBytes),
+                        ).joinToString(" · "))
+                    },
                     trailingContent = { Text(ByteFormat.format(row.sizeBytes)) },
                     modifier = MergedListItem,
                 )
@@ -218,9 +250,12 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
                         supportingContent = {
                             val lastAttempt = if (row.latestAttemptFailed) " · Latest attempt failed" else ""
                             val date = row.latestSuccessMillis.takeIf { it > 0L }?.let { " · ${format.format(Date(it))}" }.orEmpty()
-                            Text("${row.sampleCount} samples · ${trendLabel(row)}$date$lastAttempt")
+                            val profile = row.test?.let { " · ${it.profile} · ${it.voiceId}" }.orEmpty()
+                            val measurement = if (row.sampleCount > 0) "${row.sampleCount} samples · ${trendLabel(row)}"
+                                else "No successful measurements"
+                            Text("$measurement$date$lastAttempt$profile")
                         },
-                        trailingContent = { Text("RTF ${fmt2(row.latestRealTimeFactor)}") },
+                        trailingContent = { row.latestRealTimeFactor?.let { Text("RTF ${fmt2(it)}") } },
                         modifier = MergedListItem,
                     )
                 }
@@ -233,11 +268,12 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
 // a decrease is an improvement (or normal warm-cache variance) and an increase reads as "slower".
 // A single sample has nothing to compare against, so it just states the one measurement.
 private fun trendLabel(row: BenchmarkTrendRow): String {
-    val latest = row.latestRealTimeFactor
+    val latest = row.latestRealTimeFactor ?: return "Throughput unavailable"
     if (latest <= 0.0 || !latest.isFinite()) return "Throughput unavailable"
     val throughput = "${fmt2(1.0 / latest)}× real-time throughput"
-    if (row.sampleCount <= 1 || row.firstRealTimeFactor <= 0.0 || !row.firstRealTimeFactor.isFinite()) return throughput
-    val change = ((row.firstRealTimeFactor / latest - 1.0) * 100.0).roundToInt()
+    val first = row.firstRealTimeFactor ?: return throughput
+    if (row.sampleCount <= 1 || first <= 0.0 || !first.isFinite()) return throughput
+    val change = ((first / latest - 1.0) * 100.0).roundToInt()
     return when {
         change > 0 -> "$throughput · $change% above first"
         change < 0 -> "$throughput · ${-change}% below first"

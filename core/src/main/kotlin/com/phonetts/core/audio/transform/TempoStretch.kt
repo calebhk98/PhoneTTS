@@ -38,6 +38,10 @@ class TempoStretch(
         return segments.map { stretch(it, sampleRate) }
     }
 
+    fun outputSampleCount(inputSamples: Int, sampleRate: Int): Int =
+        if (kotlin.math.abs(factor - 1f) < NEUTRAL_EPSILON || inputSamples <= frameSize(sampleRate)) inputSamples
+        else max(1, (inputSamples / factor).roundToInt())
+
     // WSOLA on one segment. Windowed frames are lifted from the input at an analysis hop scaled by
     // [factor], each nudged (within [tolerance]) to the offset that best continues the previous
     // frame's waveform, then overlap-added at a fixed synthesis hop. The running normalization
@@ -53,7 +57,7 @@ class TempoStretch(
         val synthesisHop = n / 2
         val analysisHop = max(1, (synthesisHop * factor).roundToInt())
         val tolerance = max(1, sampleRate * TOLERANCE_MS / MILLIS_PER_SECOND)
-        val outLen = max(1, (input.size / factor).roundToInt())
+        val outLen = outputSampleCount(input.size, sampleRate)
 
         val acc = Accumulator(FloatArray(outLen + n), FloatArray(outLen + n))
         overlapAll(input, hann, Hops(synthesisHop, analysisHop, tolerance), outLen, acc)
