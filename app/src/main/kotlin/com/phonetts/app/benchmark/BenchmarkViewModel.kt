@@ -11,8 +11,10 @@ import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.metrics.BenchmarkEta
 import com.phonetts.core.metrics.BenchmarkMetrics
 import com.phonetts.core.metrics.BenchmarkProgress
+import com.phonetts.core.metrics.BenchmarkHistory
 import com.phonetts.core.metrics.BenchmarkRecord
 import com.phonetts.core.metrics.ModelBenchmark
+import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.core.metrics.RtfEstimator
 import com.phonetts.core.metrics.RtfResult
 import com.phonetts.core.metrics.ThermalRegressionDetector
@@ -185,40 +187,52 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
      * real synthesis of [BENCH_PHRASE], and records the measured RTF. Best-effort: a model that fails
      * to load/generate becomes a failed row, not a fatal error.
      */
+    internal val catalogRevision = graph.catalog.revision
+    internal val benchmarkRevision = graph.benchmarkHistory.revision
+    internal fun modelsForPicker() = graph.catalog.list().map { model ->
+        model.copy(voices = model.voices.filter { it.id == model.defaultVoiceId })
+    }
+    internal fun performance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
+
     fun run() = startRun(null)
 
-    fun benchmarkMissing() = startRun(graph.catalog.list().filter { model ->
-        val key = ModelBenchmark.key(model)
-        graph.benchmarkHistory.currentMeasurement(key, graph.deviceName) == null &&
-            !graph.benchmarkHistory.latestAttemptFailed(key, graph.deviceName)
-    }.map { it.modelId }.toSet())
+    fun benchmarkMissing() = startRun(benchmarkIds { it.currentRtf == null && !it.failed })
 
     fun retest(modelId: String) = startRun(setOf(modelId))
 
-    fun retryFailures() = startRun(mutableState.value.rows.filterNot { it.ok }.map { it.modelId }.toSet())
+    fun retryFailures() = startRun(benchmarkIds { it.failed })
+
+    fun runSelected(modelIds: Set<String>) = startRun(modelIds)
+
+    private fun benchmarkIds(accept: (BenchmarkHistory.Outcome) -> Boolean): Set<String> =
+        graph.catalog.list().filter { accept(graph.benchmarkHistory.outcome(ModelBenchmark.key(it), graph.deviceName)) }
+            .map { it.modelId }.toSet()
 
     private fun startRun(modelIds: Set<String>?) {
         if (mutableState.value.running) return
-        val models = graph.modelManager.usage().filter { modelIds == null || it.descriptor.modelId in modelIds }
-        if (models.isEmpty()) {
-            mutableState.update { it.copy(status = if (modelIds == null) "Download a model to benchmark" else "No models in this benchmark group") }
-            return
+        mutableState.update { it.copy(running = true, status = "Preparing benchmarks…", progress = null) }
+        viewModelScope.launch {
+            try {
+                val models = withContext(Dispatchers.IO) { graph.modelManager.usage(modelIds) }
+                if (models.isEmpty()) {
+                    val message = if (modelIds == null) "Download a model to benchmark" else "No models in this benchmark group"
+                    mutableState.update { it.copy(status = message) }
+                    return@launch
+                }
+                val wordCount = WordCounter.count(BENCH_PHRASE)
+                val perModelSeconds = models.map { estimatedSeconds(wordCount, it) }
+                val startMillis = System.currentTimeMillis()
+                mutableState.update {
+                    it.copy(
+                        rows = if (modelIds == null) emptyList() else it.rows,
+                        progress = BenchmarkEta.progress(startMillis, startMillis, perModelSeconds, completedModels = 0),
+                    )
+                }
+                runBenchmarks(models, perModelSeconds, startMillis)
+            } finally {
+                mutableState.update { it.copy(running = false) }
+            }
         }
-        // Issue #116: estimate each model's run time up front (prompt word count + its estimated RTF
-        // + a load allowance) so the screen can show elapsed / estimated-total / predicted-remaining
-        // from the very first tick. All the timing math is the pure, unit-tested [BenchmarkEta] seam.
-        val wordCount = WordCounter.count(BENCH_PHRASE)
-        val perModelSeconds = models.map { estimatedSeconds(wordCount, it) }
-        val startMillis = System.currentTimeMillis()
-        mutableState.update {
-            it.copy(
-                running = true,
-                rows = if (modelIds == null) emptyList() else it.rows,
-                status = "Benchmarking…",
-                progress = BenchmarkEta.progress(startMillis, startMillis, perModelSeconds, completedModels = 0),
-            )
-        }
-        viewModelScope.launch { runBenchmarks(models, perModelSeconds, startMillis) }
     }
 
     private suspend fun runBenchmarks(
@@ -258,7 +272,6 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
             }
         } finally {
             ticker.cancel()
-            mutableState.update { it.copy(running = false) }
         }
     }
 

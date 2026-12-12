@@ -2,6 +2,7 @@ package com.phonetts.app.ui.pickers
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -369,6 +370,8 @@ internal fun VoicePickerSheet(
     onAddMatching: ((Set<Pair<String, String>>) -> Unit)? = null,
     hasLegacyBenchmarks: Boolean = false,
     onOpenBenchmarks: (() -> Unit)? = null,
+    confirmSelection: (() -> Unit)? = null,
+    benchmarkModelPicker: Boolean = false,
     previewVoice: Pair<String, String>? = null,
     previewError: String? = null,
     onPreview: ((String, String) -> Unit)? = null,
@@ -376,9 +379,12 @@ internal fun VoicePickerSheet(
     var query by rememberSaveable { mutableStateOf("") }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var fastOnly by rememberSaveable { mutableStateOf(false) }
-    val matches = remember(models, favoritePairs, performance, query, favoritesOnly, fastOnly) {
+    var statusFilter by rememberSaveable { mutableStateOf(VoiceTestFilter.ALL) }
+    var showStatusFilters by remember { mutableStateOf(false) }
+    val matches = remember(models, favoritePairs, performance, query, favoritesOnly, fastOnly, statusFilter) {
         models.asSequence()
             .filter { !fastOnly || performance[it.modelId]?.fasterThanRealtime == true }
+            .filter { statusFilter.matches(performance[it.modelId]) }
             .flatMap { model -> model.voices.asSequence().map { model to it } }
             .filter { (model, voice) -> !favoritesOnly || (model.modelId to voice.id) in favoritePairs }
             .filter { (model, voice) ->
@@ -403,7 +409,7 @@ internal fun VoicePickerSheet(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("Search voices") },
+                        label = { Text(if (benchmarkModelPicker) "Search models" else "Search voices") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -412,9 +418,26 @@ internal fun VoicePickerSheet(
                     IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Close voice picker") }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly }, label = { Text("Favorites") })
+                    if (!benchmarkModelPicker) {
+                        FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly }, label = { Text("Favorites") })
+                    }
                     if (performance.isNotEmpty()) {
                         FilterChip(selected = fastOnly, onClick = { fastOnly = !fastOnly }, label = { Text("RTF < 1") })
+                        Box {
+                            FilterChip(
+                                selected = statusFilter != VoiceTestFilter.ALL,
+                                onClick = { showStatusFilters = true },
+                                label = { Text(if (statusFilter == VoiceTestFilter.ALL) "Test status" else statusFilter.label) },
+                            )
+                            DropdownMenu(expanded = showStatusFilters, onDismissRequest = { showStatusFilters = false }) {
+                                VoiceTestFilter.entries.forEach { filter ->
+                                    DropdownMenuItem(text = { Text(filter.label) }, onClick = {
+                                        statusFilter = filter
+                                        showStatusFilters = false
+                                    })
+                                }
+                            }
+                        }
                     }
                 }
                 if (onAddMatching != null) {
@@ -422,10 +445,13 @@ internal fun VoicePickerSheet(
                         TextButton(
                             onClick = { onAddMatching(matchingKeys) },
                             enabled = matchingKeys.any { it !in roster },
-                        ) { Text("Select matching voices") }
+                        ) { Text(if (benchmarkModelPicker) "Select matching models" else "Select matching voices") }
                         TextButton(
-                            onClick = onDismiss,
-                        ) { Text("Done (${roster.size} selected)") }
+                            onClick = confirmSelection ?: onDismiss,
+                            enabled = confirmSelection == null || roster.isNotEmpty(),
+                        ) {
+                            Text(if (benchmarkModelPicker) "Run selected (${roster.size})" else "Done (${roster.size} selected)")
+                        }
                     }
                 }
                 previewError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -439,6 +465,14 @@ internal fun VoicePickerSheet(
                         else -> "No measured models below RTF 1"
                     }
                     Text(reason, Modifier.padding(vertical = 12.dp))
+                    if (query.isNotBlank() || favoritesOnly || fastOnly || statusFilter != VoiceTestFilter.ALL) {
+                        TextButton(onClick = {
+                            query = ""
+                            favoritesOnly = false
+                            fastOnly = false
+                            statusFilter = VoiceTestFilter.ALL
+                        }) { Text("Clear filters") }
+                    }
                     if (fastOnly && onOpenBenchmarks != null) {
                         TextButton(onClick = {
                             onDismiss()
@@ -455,9 +489,10 @@ internal fun VoicePickerSheet(
                             key in roster
                         }
                         ListItem(
-                            headlineContent = { Text(voice.name) },
+                            headlineContent = { Text(if (benchmarkModelPicker) model.pickerName(duplicateNames) else voice.name) },
                             supportingContent = {
-                                Text(listOfNotNull(model.pickerName(duplicateNames), voice.language, performance[model.modelId]?.label()).joinToString(" · "))
+                                val identity = if (benchmarkModelPicker) model.engineId else model.pickerName(duplicateNames)
+                                Text(listOfNotNull(identity, voice.language, performance[model.modelId]?.label()).joinToString(" · "))
                             },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -494,6 +529,17 @@ internal fun VoicePickerSheet(
                 }
             }
         }
+    }
+}
+
+internal enum class VoiceTestFilter(val label: String) {
+    ALL("All test states"), WORKING("Working"), UNTESTED("Untested"), FAILED("Latest test failed");
+
+    fun matches(result: ModelPerformance?): Boolean = when (this) {
+        ALL -> true
+        WORKING -> result?.rtf != null
+        UNTESTED -> result?.rtf == null && result?.failed != true
+        FAILED -> result?.failed == true
     }
 }
 

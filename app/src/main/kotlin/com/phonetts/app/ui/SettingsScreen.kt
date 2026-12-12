@@ -101,7 +101,7 @@ fun SettingsScreen(
             ThemeSetting(currentTheme, onThemeSelected)
         }
 
-        AudioProcessingSettings(state, viewModel)
+        AudioSettings(state, viewModel)
 
         SettingsSection("Storage and memory") {
             SettingToggle(
@@ -181,14 +181,14 @@ internal fun AudioProcessingSettings(state: TtsViewModel.UiState, viewModel: Tts
 
     SettingsSection("Playback tempo") {
         SettingToggle(
-            "Playback speed (post-processed)",
+            "Pitch-preserving playback speed",
             "Change listening speed while preserving pitch. Applies to playback.",
             state.tempoBoost,
             viewModel::setTempoBoost,
         )
         if (state.tempoBoost) {
             Text(
-                "Tempo ${"%.1f".format(state.tempoFactor)}x",
+                "Tempo ${"%.1f".format(state.tempoFactor)}x · ${TempoStretch.MIN_FACTOR}x–${TempoStretch.MAX_FACTOR}x",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

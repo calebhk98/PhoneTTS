@@ -78,7 +78,7 @@ fun VoicesHubScreen(
             Box(Modifier.weight(1f)) {
                 tabState.SaveableStateProvider(selectedTab.name) {
                     when (selectedTab) {
-                        VoicesTab.BROWSE -> BrowseTabContent(graph, ttsViewModel)
+                        VoicesTab.BROWSE -> BrowseTabContent(graph, ttsViewModel) { onSelectTab(VoicesTab.DOWNLOADED) }
                         VoicesTab.DOWNLOADED -> DownloadedTabContent(graph, ttsViewModel, onSelectTab)
                         VoicesTab.MIX -> MixTabContent(graph, ttsViewModel)
                         VoicesTab.COMPARE -> CompareTabContent(graph, ttsViewModel, onOpenBenchmarks)
@@ -145,7 +145,7 @@ internal fun VoicesTabs(selectedTab: VoicesTab, onSelectTab: (VoicesTab) -> Unit
  * auto-resume-on-connectivity hookup (issue #105); `refreshModels()` on leaving so a download picked
  * up here shows up in the model dropdown and Downloaded tab right away (unchanged from before). */
 @Composable
-private fun BrowseTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
+private fun BrowseTabContent(graph: AppGraph, ttsViewModel: TtsViewModel, onOpenDownloads: () -> Unit) {
     val hfViewModel: HfBrowseViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -174,7 +174,7 @@ private fun BrowseTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
             ttsViewModel.refreshModels()
         }
     }
-    HfBrowseScreen(hfViewModel)
+    HfBrowseScreen(hfViewModel, onOpenDownloads = onOpenDownloads)
 }
 
 /** Same [ModelManagementViewModel] wiring MainActivity's old Screen.MANAGE branch built. The

@@ -66,6 +66,7 @@ import com.phonetts.core.model.DeviceRamFit
 import com.phonetts.core.model.ExportableModel
 import com.phonetts.core.model.ManageModelFacts
 import com.phonetts.core.model.ModelListExport
+import com.phonetts.core.model.ModelProblem
 import com.phonetts.core.model.Origin
 import com.phonetts.core.registry.ManagedEngineFilter
 import com.phonetts.core.registry.ManagedModelEntry
@@ -551,11 +552,19 @@ private fun ManageSortKeyMenu(
  * confirmation dialog rather than as a same-colored button that is the easiest thing to hit.
  */
 private enum class InventoryFilter(val label: String) {
-    ALL("All downloads"), TESTED("Working"), FAST("RTF < 1"), FAILED("Failed"), UNTESTED("Untested"), UNRESOLVED("Unresolved");
+    ALL("All downloads"), TESTED("Working"), FAST("RTF < 1"), FAILED("Failed"), UNTESTED("Untested"),
+    UNRESOLVED("Needs attention"), UNSUPPORTED("Unsupported");
 
     fun matches(entry: ManagedModelEntry, performance: Map<String, ModelPerformance>): Boolean {
         if (this == ALL) return true
-        if (entry is ManagedModelEntry.Unresolved) return this == UNRESOLVED
+        if (entry is ManagedModelEntry.Unresolved) {
+            return this == UNRESOLVED || (this == UNSUPPORTED && entry.usage.problem in setOf(
+                ModelProblem.UNSUPPORTED_ARCHITECTURE,
+                ModelProblem.UNSUPPORTED_FORMAT,
+                ModelProblem.INCOMPATIBLE_QUANTIZATION,
+                ModelProblem.RUNTIME_UNAVAILABLE,
+            ))
+        }
         val result = performance[(entry as ManagedModelEntry.Resolved).usage.descriptor.modelId]
         return when (this) {
             TESTED -> result?.rtf != null && !result.failed
