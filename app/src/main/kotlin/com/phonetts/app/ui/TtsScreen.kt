@@ -231,7 +231,7 @@ fun TtsScreen(
                                 SupportingText("Voice synthesis · ${it.displayName}")
                                 ParameterControls(it, state.paramValues, viewModel::setParam)
                             }
-                            TextButton(onClick = viewModel::sampleVoice, enabled = !state.busy) { Text("Preview voice") }
+                            TextButton(onClick = viewModel::sampleVoice, enabled = !state.busy) { Text("Measure voice speed") }
                         }
                         AudioProcessingSettings(state, viewModel)
                     }

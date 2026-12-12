@@ -142,7 +142,7 @@ fun SettingsScreen(
 
 @Composable
 internal fun AudioProcessingSettings(state: TtsViewModel.UiState, viewModel: TtsViewModel) {
-    SettingsSection("Audio cleanup · playback and export") {
+    SettingsSection("Audio cleanup · export") {
         SettingToggle(
             "Trim silence",
             "Remove leading and trailing silence from each clip.",
@@ -163,7 +163,7 @@ internal fun AudioProcessingSettings(state: TtsViewModel.UiState, viewModel: Tts
         )
     }
 
-    SettingsSection("Equalization · playback and export") {
+    SettingsSection("Equalization · export") {
         SettingToggle(
             BassCut().displayName,
             "Cut low rumble for a clearer voice.",

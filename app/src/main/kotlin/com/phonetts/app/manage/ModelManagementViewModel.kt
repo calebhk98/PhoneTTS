@@ -3,6 +3,8 @@ package com.phonetts.app.manage
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.ModelPerformance
+import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.metrics.BenchmarkHistory
@@ -111,6 +113,7 @@ class ModelManagementViewModel(
         val peakRamByModelId: Map<String, Long?> = emptyMap(),
         /** modelId → derived link/RAM/RTF/param-count facts (issue: Manage screen model info). */
         val factsByModelId: Map<String, ManageModelFacts> = emptyMap(),
+        val benchmarkStatusByModelId: Map<String, ModelPerformance> = emptyMap(),
         /** Device free RAM right now - informational only, no longer what the fit warning checks. */
         val availableRamBytes: Long = 0L,
         /** This device's TOTAL RAM - the only figure [com.phonetts.core.model.DeviceRamFit] checks. */
@@ -263,6 +266,7 @@ class ModelManagementViewModel(
                 totalBytes = modelManager.totalBytes(),
                 peakRamByModelId = estimates,
                 factsByModelId = facts,
+                benchmarkStatusByModelId = benchmarkHistory?.modelPerformance(usage.map { it.descriptor }, deviceName).orEmpty(),
                 availableRamBytes = availableRamBytes(),
                 totalRamBytes = totalRamBytes(),
                 error = null,

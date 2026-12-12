@@ -342,7 +342,7 @@ fun UnifiedVoicePicker(
     )
 }
 
-internal data class ModelPerformance(val rtf: Double?, val failed: Boolean) {
+data class ModelPerformance(val rtf: Double?, val failed: Boolean) {
     val fasterThanRealtime: Boolean get() = !failed && rtf != null && rtf.isFinite() && rtf > 0.0 && rtf < 1.0
 
     fun label(): String = when {

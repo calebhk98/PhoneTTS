@@ -27,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -121,6 +122,10 @@ import kotlin.math.roundToLong
  * stable callbacks - the dropdown's own open/close state was always local and cheap; it only *looked*
  * unresponsive because the main thread was busy with unrelated work.
  */
+private enum class BrowseCatalog(val label: String) {
+    HUGGING_FACE("Hugging Face"), RECOMMENDED("Recommended"), PIPER("Piper voices"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
@@ -214,34 +219,47 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
         remember(state.piperVoices, state.piperVoiceQuery) {
             viewModel.filterPiperVoices(state.piperVoices, state.piperVoiceQuery)
         }
-    // Collapsible "Recommended" box (issue: collapsible recommended box) - local Compose state,
-    // not HfBrowseUiState, since (unlike the Piper voices section) nothing here needs to survive
-    // navigating away and back, or trigger a fetch on first expand; the list is already computed
-    // up front (viewModel.recommended). Expanded by default so existing behavior is unchanged
-    // until the user chooses to collapse it.
-    var recommendedExpanded by rememberSaveable { mutableStateOf(true) }
+    var catalog by rememberSaveable { mutableStateOf(BrowseCatalog.HUGGING_FACE) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
         verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
     ) {
+        item(key = "catalog-sources") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                BrowseCatalog.entries.forEach { source ->
+                    FilterChip(
+                        selected = catalog == source,
+                        onClick = {
+                            catalog = source
+                            if (source == BrowseCatalog.PIPER && !state.piperVoicesExpanded) {
+                                viewModel.onPiperVoicesExpandedChange(true)
+                            }
+                        },
+                        label = { Text(source.label) },
+                    )
+                }
+            }
+        }
         item(key = "browse-controls") {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = viewModel::onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("Search Hugging Face") },
-                trailingIcon = {
-                    IconButton(
-                        onClick = { focusManager.clearFocus(); viewModel.search() },
-                        enabled = !state.loading && !rateLimited,
-                    ) { Icon(Icons.Filled.Search, "Search") }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); viewModel.search() }),
-            )
-            FiltersPanel(state, callbacks, menus)
+            if (catalog == BrowseCatalog.HUGGING_FACE) {
+                OutlinedTextField(
+                    value = state.query,
+                    onValueChange = viewModel::onQueryChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Search Hugging Face") },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { focusManager.clearFocus(); viewModel.search() },
+                            enabled = !state.loading && !rateLimited,
+                        ) { Icon(Icons.Filled.Search, "Search") }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); viewModel.search() }),
+                )
+                FiltersPanel(state, callbacks, menus)
+            }
             if (rateLimited) RateLimitNotice(cooldownSeconds)
             BrowseHeader(downloads = state.downloads, queuedIds = state.queuedDownloadIds)
             state.error?.let { message ->
@@ -270,21 +288,10 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
                     }
                 }
             }
-            if (state.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (state.loading && catalog == BrowseCatalog.HUGGING_FACE) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
-        // Recommended one-tap models come first - they're the curated, known-good downloads most
-        // users want; the broader Hugging Face results follow under their own header.
-        if (viewModel.recommended.isNotEmpty()) {
-            item(key = "recommended-header") {
-                RecommendedHeader(
-                    expanded = recommendedExpanded,
-                    count = viewModel.recommended.size,
-                    onExpandedChange = { recommendedExpanded = it },
-                )
-            }
-        }
-        if (viewModel.recommended.isNotEmpty() && recommendedExpanded) {
+        if (catalog == BrowseCatalog.RECOMMENDED) {
             items(viewModel.recommended, key = { "rec:${it.id}" }) { model ->
                 RecommendedRow(
                     model = model,
@@ -302,21 +309,7 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
             }
         }
 
-        // "Piper voices" (issue #71): every voice rhasspy/piper-voices publishes, fetched at
-        // runtime from upstream's own `voices.json` the first time this section is expanded
-        // (never a checked-in snapshot - see PiperVoicesIndex/HfBrowseViewModel.loadPiperVoices)
-        // and cached in state for the rest of the session. Reuses the exact same
-        // downloadBuiltIn() path (and RecommendedRow styling) the "Recommended" grid above uses,
-        // no second download path. Collapsed by default; nothing below the header enters the
-        // LazyColumn until expanded, so nothing here is eagerly laid out or fetched.
-        item(key = "piper-voices-header") {
-            PiperVoicesHeader(
-                expanded = state.piperVoicesExpanded,
-                totalCount = state.piperVoices.size,
-                onExpandedChange = viewModel::onPiperVoicesExpandedChange,
-            )
-        }
-        if (state.piperVoicesExpanded) {
+        if (catalog == BrowseCatalog.PIPER) {
             if (state.piperVoicesLoading) {
                 item(key = "piper-voices-loading") {
                     Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
@@ -365,64 +358,66 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
             }
         }
 
-        if (!state.loading && displayedResults.isEmpty()) {
-            item(key = "empty-results") { SupportingText("No Hugging Face results match these search settings.") }
-        }
-        if (displayedResults.isNotEmpty()) {
-            item(key = "results-header") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider()
-                    SectionHeading("Hugging Face results")
-                    // Honest labeling (issue #104): a size/param/RTF sort only reorders the
-                    // most-downloaded prefix loaded so far - HF is always queried by downloads, so
-                    // a globally-smallest/fastest model that hasn't been paged in can't appear yet.
-                    PrefixSortNotice(
-                        sort = state.sort,
-                        canLoadMore = state.canLoadMore,
-                        loaded = displayedResults.size,
-                    )
+        if (catalog == BrowseCatalog.HUGGING_FACE) {
+            if (!state.loading && displayedResults.isEmpty()) {
+                item(key = "empty-results") { SupportingText("No Hugging Face results match these search settings.") }
+            }
+            if (displayedResults.isNotEmpty()) {
+                item(key = "results-header") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HorizontalDivider()
+                        SectionHeading("Hugging Face results")
+                        // Honest labeling (issue #104): a size/param/RTF sort only reorders the
+                        // most-downloaded prefix loaded so far - HF is always queried by downloads, so
+                        // a globally-smallest/fastest model that hasn't been paged in can't appear yet.
+                        PrefixSortNotice(
+                            sort = state.sort,
+                            canLoadMore = state.canLoadMore,
+                            loaded = displayedResults.size,
+                        )
+                    }
                 }
             }
-        }
-        items(displayedResults, key = { "hf:${it.id}" }) { model ->
-            ModelRow(
-                model = model,
-                progress = state.downloads[model.id],
-                queued = model.id in state.queuedDownloadIds,
-                localStatus = remember(model.id, catalogRevision) { viewModel.localStatus(model.id) },
-                compatibility = state.compatibility[model.id],
-                formats = state.fileFormats[model.id].orEmpty(),
-                reviewing = state.reviewingId == model.id,
-                canReview = state.reviewingId == null,
-                failed = model.id in state.failedDownloadIds,
-                sizeState =
-                    SizeState(
-                        estimate = state.sizeEstimates[model.id],
-                        loading = model.id in state.sizeLoading,
-                        onLoad = { viewModel.loadSize(model.id) },
-                        hasVariants = model.id in state.variantRepositories,
-                        modelEstimate = state.modelEstimates[model.id],
-                    ),
-                actions =
-                    RowActions(
-                        onDownload = { viewModel.download(model) },
-                        onCancel = { viewModel.cancelDownload(model.id) },
-                        onLicense = { licenseTarget = ModelLicenseTarget(model.id.substringAfterLast('/'), model.id, model.tags) },
-                    ),
-            )
-        }
-        // Pagination (issue: Browse "Load more"): appears once the last-fetched page came back
-        // full (state.canLoadMore - see HfBrowseViewModel.search/loadMore) and disappears once a
-        // short page proves the Hub has nothing further for this query. Its own row so it always
-        // sits after every fetched result, never interleaved mid-list.
-        if (state.canLoadMore || state.loadingMore) {
-            item(key = "load-more") {
-                LoadMoreRow(
-                    loading = state.loadingMore,
-                    rateLimited = rateLimited,
-                    cooldownSeconds = cooldownSeconds,
-                    onLoadMore = viewModel::loadMore,
+            items(displayedResults, key = { "hf:${it.id}" }) { model ->
+                ModelRow(
+                    model = model,
+                    progress = state.downloads[model.id],
+                    queued = model.id in state.queuedDownloadIds,
+                    localStatus = remember(model.id, catalogRevision) { viewModel.localStatus(model.id) },
+                    compatibility = state.compatibility[model.id],
+                    formats = state.fileFormats[model.id].orEmpty(),
+                    reviewing = state.reviewingId == model.id,
+                    canReview = state.reviewingId == null,
+                    failed = model.id in state.failedDownloadIds,
+                    sizeState =
+                        SizeState(
+                            estimate = state.sizeEstimates[model.id],
+                            loading = model.id in state.sizeLoading,
+                            onLoad = { viewModel.loadSize(model.id) },
+                            hasVariants = model.id in state.variantRepositories,
+                            modelEstimate = state.modelEstimates[model.id],
+                        ),
+                    actions =
+                        RowActions(
+                            onDownload = { viewModel.download(model) },
+                            onCancel = { viewModel.cancelDownload(model.id) },
+                            onLicense = { licenseTarget = ModelLicenseTarget(model.id.substringAfterLast('/'), model.id, model.tags) },
+                        ),
                 )
+            }
+            // Pagination (issue: Browse "Load more"): appears once the last-fetched page came back
+            // full (state.canLoadMore - see HfBrowseViewModel.search/loadMore) and disappears once a
+            // short page proves the Hub has nothing further for this query. Its own row so it always
+            // sits after every fetched result, never interleaved mid-list.
+            if (state.canLoadMore || state.loadingMore) {
+                item(key = "load-more") {
+                    LoadMoreRow(
+                        loading = state.loadingMore,
+                        rateLimited = rateLimited,
+                        cooldownSeconds = cooldownSeconds,
+                        onLoadMore = viewModel::loadMore,
+                    )
+                }
             }
         }
     }
@@ -633,8 +628,13 @@ private fun LanguageFilterDropdown(
 ) {
     val value = languageFilter?.let { HfLanguages.displayName(it) } ?: "All languages"
     DropdownBox(label = "Language", value = value, modifier = modifier, showLabel = false) { dismiss ->
+        var search by remember { mutableStateOf("") }
+        OutlinedTextField(
+            value = search, onValueChange = { search = it }, label = { Text("Find a language") },
+            singleLine = true, modifier = Modifier.padding(horizontal = 12.dp),
+        )
         DropdownMenuItem(text = { Text("All languages") }, onClick = { onLanguageFilterChange(null); dismiss() })
-        availableLanguages.forEach { code ->
+        availableLanguages.filter { it.contains(search, true) || HfLanguages.displayName(it).contains(search, true) }.forEach { code ->
             DropdownMenuItem(
                 text = { Text(HfLanguages.displayName(code)) },
                 onClick = { onLanguageFilterChange(code); dismiss() },
@@ -800,47 +800,6 @@ private fun NumberField(
         singleLine = true,
         modifier = modifier,
     )
-}
-
-/**
- * Collapsible header for the "Recommended (one-tap)" box (issue: collapsible recommended box) - lets
- * the curated models be hidden entirely rather than always taking the top of the screen. Mirrors
- * [PiperVoicesHeader]'s ▾/▸ affordance for a consistent expand/collapse pattern across the screen.
- */
-@Composable
-private fun RecommendedHeader(
-    expanded: Boolean,
-    count: Int,
-    onExpandedChange: (Boolean) -> Unit,
-) {
-    TextButton(onClick = { onExpandedChange(!expanded) }) {
-        Text(
-            if (expanded) "Recommended (one-tap) - $count ▾" else "Recommended (one-tap) - $count ▸",
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}
-
-/**
- * Collapsible header for the "Piper voices" section (issue #71): 166+ voices, fetched at runtime
- * (see [HfBrowseViewModel.loadPiperVoices]), is too many to dump into the list unfiltered, so this
- * starts collapsed (`expanded = false`) and nothing else in the section - not the search field,
- * not a single row - enters the LazyColumn until the user taps it open. [totalCount] is 0 before
- * the first fetch completes (or on a failed one), so the count is only shown once it's real.
- */
-@Composable
-private fun PiperVoicesHeader(
-    expanded: Boolean,
-    totalCount: Int,
-    onExpandedChange: (Boolean) -> Unit,
-) {
-    val label = if (totalCount > 0) "Piper voices ($totalCount)" else "Piper voices"
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HorizontalDivider()
-        TextButton(onClick = { onExpandedChange(!expanded) }) {
-            Text(if (expanded) "$label ▾" else "$label ▸")
-        }
-    }
 }
 
 /** Filters the expanded Piper section by voice name or language (issue #71) - see
@@ -1330,9 +1289,10 @@ private fun PrefixSortNotice(
     canLoadMore: Boolean,
     loaded: Int,
 ) {
-    if (!canLoadMore || !(sort.needsSize() || sort.needsRtf())) return
+    if (!canLoadMore) return
+    val scope = if (sort.needsSize() || sort.needsRtf()) "Sorting applies to these results." else "Load more to expand the search."
     Text(
-        "Sorting the $loaded most-downloaded loaded so far - load more to include others.",
+        "$loaded results loaded from Hugging Face. $scope",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = NOT_SUPPORTED_ALPHA),
     )
