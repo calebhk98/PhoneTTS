@@ -53,8 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.phonetts.app.ui.pickers.ModelPicker
-import com.phonetts.app.ui.pickers.VoicePicker
+import com.phonetts.app.ui.pickers.UnifiedVoicePicker
 import com.phonetts.app.ui.pickers.VoicePickerSheet
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
@@ -62,6 +61,8 @@ import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.metrics.BenchmarkEta
+import com.phonetts.core.metrics.ListeningTimeEstimator
+import com.phonetts.core.metrics.WordCounter
 import com.phonetts.core.store.ErrorLogEntry
 import java.text.DateFormat
 import java.util.Date
@@ -253,17 +254,18 @@ private fun AbCompareSection(
     onSaveA: () -> Unit,
     onSaveB: () -> Unit,
 ) {
+    var pickerSlot by rememberSaveable { mutableStateOf<CompareViewModel.Slot?>(null) }
+    val locked = state.busy || state.tournament.running
     Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
         SlotCard(
             label = "A",
             models = state.models,
             selection = state.a,
-            onSelectModel = viewModel::selectModelA,
-            onSelectVoice = viewModel::selectVoiceA,
+            onChoose = { pickerSlot = CompareViewModel.Slot.A },
             playing = state.playing == CompareViewModel.Slot.A,
             operation = clipStatus(state.generation[CompareViewModel.Slot.A], state.playback[CompareViewModel.Slot.A]),
             result = state.resultA,
-            locked = state.busy,
+            locked = locked,
             onReplay = viewModel::replayA,
             onStop = viewModel::stopPlayback,
             onSave = onSaveA,
@@ -272,18 +274,37 @@ private fun AbCompareSection(
             label = "B",
             models = state.models,
             selection = state.b,
-            onSelectModel = viewModel::selectModelB,
-            onSelectVoice = viewModel::selectVoiceB,
+            onChoose = { pickerSlot = CompareViewModel.Slot.B },
             playing = state.playing == CompareViewModel.Slot.B,
             operation = clipStatus(state.generation[CompareViewModel.Slot.B], state.playback[CompareViewModel.Slot.B]),
             result = state.resultB,
-            locked = state.busy,
+            locked = locked,
             onReplay = viewModel::replayB,
             onStop = viewModel::stopPlayback,
             onSave = onSaveB,
         )
 
+        if (state.models.isNotEmpty()) {
+            TextButton(onClick = viewModel::swapComparisonVoices, enabled = !locked && state.a != state.b) { Text("Swap A and B") }
+        }
+        if (state.text.isNotBlank() && state.a.descriptor != null && state.b.descriptor != null) {
+            val listening = remember(state.text) { ListeningTimeEstimator.estimateSeconds(WordCounter.count(state.text), 1f) * 2 }
+            SupportingText("Two clips · about ${BenchmarkEta.formatClock(listening)} to hear both")
+        }
         state.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    }
+    pickerSlot?.takeUnless { locked }?.let { slot ->
+        val selection = if (slot == CompareViewModel.Slot.A) state.a else state.b
+        val revision by viewModel.benchmarkRevision.collectAsState()
+        VoicePickerSheet(
+            models = state.models,
+            selectedModelId = selection.descriptor?.modelId,
+            selectedVoiceId = selection.voiceId,
+            favoritePairs = remember { viewModel.pickerFavorites() },
+            performance = remember(state.models, revision) { viewModel.pickerPerformance(state.models) },
+            onDismiss = { pickerSlot = null },
+            onPick = { modelId, voiceId -> viewModel.selectComparisonVoice(slot, modelId, voiceId) },
+        )
     }
 }
 
@@ -293,8 +314,7 @@ private fun SlotCard(
     label: String,
     models: List<ModelDescriptor>,
     selection: CompareViewModel.Selection,
-    onSelectModel: (ModelDescriptor) -> Unit,
-    onSelectVoice: (String) -> Unit,
+    onChoose: () -> Unit,
     playing: Boolean,
     operation: String?,
     result: CompareViewModel.ResultMetrics?,
@@ -317,14 +337,10 @@ private fun SlotCard(
             selection.descriptor?.let { SupportingText(it.displayName) }
             selection.voices.firstOrNull { it.id == selection.voiceId }?.let { SupportingText(it.name) }
         } else {
-            ModelPicker(models, selection.descriptor, onSelectModel, outlined = true, label = "Model")
-            VoicePicker(
-                voices = selection.voices,
-                selectedVoiceId = selection.voiceId,
-                onSelect = onSelectVoice,
-                outlined = true,
-                label = "Voice",
-                voiceLabel = { voice -> "${voice.name} (${voice.language})" },
+            UnifiedVoicePicker(
+                selectedModel = selection.descriptor,
+                selectedVoice = selection.voices.firstOrNull { it.id == selection.voiceId },
+                onOpen = onChoose,
             )
         }
         if (result != null) {
@@ -644,7 +660,7 @@ private fun BlindSlot(
         }
         TextButton(onClick = { onReplay(id) }, enabled = ready) { Text("Restart $slot") }
         Button(onClick = { onPick(slot) }, enabled = t.canPick) { Text("Choose $slot") }
-        TextButton(onClick = { onFlag(slot) }, enabled = ready) { Text(if (flagged) "Undo flag" else "Flag") }
+        TextButton(onClick = { onFlag(slot) }, enabled = ready) { Text(if (flagged) "Undo flag" else "Flag model") }
     }
 }
 
@@ -721,8 +737,7 @@ private fun FlaggedReviewSection(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Flagged models (${rows.size})", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Downvoted during this tournament. Delete one to reclaim its space, or copy the list to " +
-                "share/investigate.",
+            "Flags are saved for review. Deleting a model removes its local files.",
             style = MaterialTheme.typography.bodySmall,
         )
         rows.forEach { row ->

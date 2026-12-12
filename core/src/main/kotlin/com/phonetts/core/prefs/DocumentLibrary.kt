@@ -1,7 +1,9 @@
 package com.phonetts.core.prefs
 
+import com.phonetts.core.metrics.WordCounter
 import com.phonetts.core.store.DurableStore
 import com.phonetts.core.store.JsonListStore
+import com.phonetts.core.text.TextChunker
 import kotlinx.serialization.Serializable
 
 /**
@@ -17,7 +19,16 @@ data class DocumentMeta(
     val title: String,
     val savedAtMillis: Long,
     val length: Int,
+    val readingDetails: DocumentReadingDetails? = null,
 )
+
+@Serializable
+data class DocumentReadingDetails(val wordCount: Int, val chunkCount: Int) {
+    companion object {
+        fun from(text: String): DocumentReadingDetails =
+            DocumentReadingDetails(WordCounter.count(text), TextChunker.intoSentences(text).size)
+    }
+}
 
 /**
  * One saved document's metadata AND full text - what's needed to actually open it back into the
@@ -45,6 +56,9 @@ enum class LibrarySort {
 
     /** Longest document (by character count) first. */
     LONGEST,
+
+    /** Shortest document (by character count) first. */
+    SHORTEST,
 }
 
 /**
@@ -121,7 +135,7 @@ class DocumentLibrary(
         title: String? = null,
     ): LibraryDocument {
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: deriveTitle(text)
-        val meta = DocumentMeta(id, resolvedTitle, savedAtMillis, text.length)
+        val meta = DocumentMeta(id, resolvedTitle, savedAtMillis, text.length, DocumentReadingDetails.from(text))
         persistIndex(listOf(meta) + index.all().filterNot { it.id == id })
         store.write(textDocumentName(id), text)
         return LibraryDocument(id, resolvedTitle, text, savedAtMillis)
@@ -166,6 +180,7 @@ class DocumentLibrary(
             LibrarySort.OLDEST -> metas.sortedBy { it.savedAtMillis }
             LibrarySort.TITLE -> metas.sortedBy { it.title.lowercase() }
             LibrarySort.LONGEST -> metas.sortedByDescending { it.length }
+            LibrarySort.SHORTEST -> metas.sortedBy { it.length }
         }
 
     companion object {

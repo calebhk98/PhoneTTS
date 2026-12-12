@@ -363,24 +363,39 @@ class CompareViewModel(
         if (it.busy || it.tournament.running) it else it.copy(text = text)
     }
 
-    fun selectModelA(descriptor: ModelDescriptor) {
+    internal fun selectComparisonVoice(slot: Slot, modelId: String, voiceId: String) {
+        val model = graph.catalog.get(modelId) ?: return
+        if (model.voices.none { it.id == voiceId } || state.value.busy || state.value.tournament.running) return
         stopPlayback()
-        mutableState.update { it.copy(a = defaultSelection(descriptor), resultA = null, generation = it.generation - Slot.A) }
+        mutableState.update {
+            val selection = Selection(model, voiceId)
+            when (slot) {
+                Slot.A -> it.copy(a = selection, resultA = null, generation = it.generation - slot, playback = it.playback - slot)
+                Slot.B -> it.copy(b = selection, resultB = null, generation = it.generation - slot, playback = it.playback - slot)
+            }
+        }
     }
 
-    fun selectVoiceA(voiceId: String) {
+    internal fun swapComparisonVoices() {
+        val current = state.value
+        if (current.busy || current.tournament.running) return
         stopPlayback()
-        mutableState.update { it.copy(a = it.a.copy(voiceId = voiceId), resultA = null, generation = it.generation - Slot.A) }
-    }
-
-    fun selectModelB(descriptor: ModelDescriptor) {
-        stopPlayback()
-        mutableState.update { it.copy(b = defaultSelection(descriptor), resultB = null, generation = it.generation - Slot.B) }
-    }
-
-    fun selectVoiceB(voiceId: String) {
-        stopPlayback()
-        mutableState.update { it.copy(b = it.b.copy(voiceId = voiceId), resultB = null, generation = it.generation - Slot.B) }
+        val previousA = bufferA
+        bufferA = bufferB
+        bufferB = previousA
+        val previousRateA = sampleRateA
+        sampleRateA = sampleRateB
+        sampleRateB = previousRateA
+        mutableState.update {
+            it.copy(
+                a = it.b,
+                b = it.a,
+                resultA = it.resultB,
+                resultB = it.resultA,
+                generation = it.generation.mapKeys { (slot, _) -> if (slot == Slot.A) Slot.B else Slot.A },
+                playback = emptyMap(),
+            )
+        }
     }
 
     /** Prepare two clips for manual, interruptible listening. */

@@ -316,7 +316,9 @@ private fun AppNav(
     // Every navigation request goes through here. A request for one of the Voices hub's own
     // screens (Browse/Manage/Mix/Compare) opens the hub on that tab instead of treating it as a
     // standalone destination - "which voice do I use" is one place, not four.
+    var benchmarkReturnScreen by rememberSaveable { mutableStateOf(Screen.SETTINGS) }
     val navigateTo: (Screen) -> Unit = { target ->
+        if (target == Screen.BENCHMARK && screen != Screen.BENCHMARK) benchmarkReturnScreen = screen
         val tab = voicesTabFor(target)
         if (tab != null) {
             voicesTab = tab
@@ -327,7 +329,8 @@ private fun AppNav(
     }
 
     val backDestination = when (screen) {
-        Screen.STATS, Screen.BENCHMARK, Screen.HELP -> Screen.SETTINGS
+        Screen.BENCHMARK -> benchmarkReturnScreen
+        Screen.STATS, Screen.HELP -> Screen.SETTINGS
         else -> Screen.MAIN
     }
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -365,7 +368,7 @@ private fun AppNav(
                         onThemeSelected = onThemeSelected,
                         onNavigate = navigateTo,
                         onSelectVoicesTab = { voicesTab = it },
-                        onBackToSettings = { screen = Screen.SETTINGS },
+                        onBackFromTool = { navigateTo(backDestination) },
                     )
                 }
             }
@@ -385,7 +388,7 @@ private fun AppNavContent(
     onThemeSelected: (AppTheme) -> Unit,
     onNavigate: (Screen) -> Unit,
     onSelectVoicesTab: (VoicesTab) -> Unit,
-    onBackToSettings: () -> Unit,
+    onBackFromTool: () -> Unit,
 ) {
     when (screen) {
         Screen.MAIN ->
@@ -404,12 +407,12 @@ private fun AppNavContent(
                 onOpenBenchmarks = { onNavigate(Screen.BENCHMARK) },
             )
         Screen.SETTINGS -> SettingsDestination(graph, ttsViewModel, theme, onThemeSelected, onNavigate)
-        Screen.STATS -> StatsDestination(graph, onBackToSettings)
-        Screen.BENCHMARK -> BenchmarkDestination(graph, onBackToSettings)
+        Screen.STATS -> StatsDestination(graph, onBackFromTool)
+        Screen.BENCHMARK -> BenchmarkDestination(graph, onBackFromTool)
         Screen.HELP ->
             HelpDestination(
                 graph = graph,
-                onBack = onBackToSettings,
+                onBack = onBackFromTool,
                 onReplayTutorial = { onNavigate(Screen.ONBOARDING) },
                 onBrowse = { onNavigate(Screen.BROWSE) },
                 onManage = { onNavigate(Screen.MANAGE) },

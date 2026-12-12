@@ -340,7 +340,11 @@ private fun ReaderDocument(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                savedTitle ?: if (editing) "Edit text" else "Document",
+                savedTitle ?: when {
+                    state.text.isNotBlank() -> "Unsaved text"
+                    editing -> "Edit text"
+                    else -> "Document"
+                },
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,

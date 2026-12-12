@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -88,6 +89,7 @@ fun SettingsScreen(
     onNavigateRow: (SettingsRow) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
+    val uriHandler = LocalUriHandler.current
     Column(
         modifier =
             Modifier
@@ -123,6 +125,9 @@ fun SettingsScreen(
                     automationEnabled = enabled
                 },
             )
+            TextButton(onClick = { uriHandler.openUri("${updateInfo.repoUrl}/blob/main/docs/play/device-qa.md") }) {
+                Text("Automation setup guide")
+            }
         }
 
         SettingsSection("Backup and restore") { BackupSection(showHeading = false) }
@@ -272,6 +277,8 @@ private fun FontSizeSetting(
         ) { Text("A+") }
         Text("${"%.0f".format(state.readingScale * PERCENT)}%", style = MaterialTheme.typography.bodyMedium)
     }
+    val readingStyle = MaterialTheme.typography.bodyLarge
+    Text("Sample reading text", style = readingStyle.copy(fontSize = readingStyle.fontSize * state.readingScale))
     HorizontalDivider()
 }
 

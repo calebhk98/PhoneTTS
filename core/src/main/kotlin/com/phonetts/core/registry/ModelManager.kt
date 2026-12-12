@@ -273,7 +273,9 @@ class ModelManager(
 ) {
     /** Every model in the catalog, paired with its on-disk size. */
     fun usage(modelIds: Set<String>? = null): List<ModelUsage> =
-        catalog.list().filter { modelIds == null || it.modelId in modelIds }.map { ModelUsage(it, dirSizeBytes(it.modelId)) }
+        catalog.list()
+            .filter { modelIds == null || it.modelId in modelIds }
+            .map { ModelUsage(it, dirSizeBytes(it.modelId)) }
 
     /**
      * Sum of every model's on-disk size - [usage] (identified models) AND [unresolvedUsage]
