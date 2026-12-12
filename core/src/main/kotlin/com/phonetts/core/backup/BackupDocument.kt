@@ -82,6 +82,9 @@ data class BackupBenchmarkRecord(
     val realTimeFactor: Double,
 )
 
+@Serializable
+data class BackupBenchmarkFailure(val seriesKey: String, val device: String, val timestampMillis: Long)
+
 /**
  * The one versioned, self-describing local backup document (issue #149): the reading library
  * (metadata AND full text), resume positions, favorites/flags, blended voices, session/reader
@@ -110,6 +113,8 @@ data class BackupDocument(
     val session: SessionState = SessionState(),
     val usageStats: BackupUsageStats = BackupUsageStats(),
     val benchmarkHistory: List<BackupBenchmarkRecord> = emptyList(),
+    // Optional additive field. Version 1 files written before this field still decode.
+    val benchmarkFailures: List<BackupBenchmarkFailure> = emptyList(),
 ) {
     companion object {
         /** The schema this build writes, and fully understands on read. Bump on any breaking shape change. */

@@ -1,9 +1,11 @@
 package com.phonetts.app.ui
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
@@ -52,7 +54,7 @@ class TournamentWorkflowTest {
             compose.onNodeWithText("Tournament").performClick()
             compose.onNodeWithText("Start blind tournament (0 entries)").assertIsNotEnabled()
             compose.onNodeWithText("Choose voices").performClick()
-            compose.onNodeWithText("RTF < 1").performClick()
+            compose.onNodeWithText("RTF < 1").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithText("Older benchmarks need rerunning").assertExists()
             compose.onNodeWithText("Anna").assertDoesNotExist()
 
@@ -66,20 +68,20 @@ class TournamentWorkflowTest {
             compose.onNodeWithText("Latest benchmarks failed").assertExists()
             compose.runOnIdle { graph.benchmarkHistory.record(BenchmarkRecord(key, graph.deviceName, 4L, 0.99)) }
 
-            compose.onNodeWithText("Select matching voices").performClick()
+            compose.onNodeWithText("Select matching voices").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithText("Done (1 selected)").assertExists()
-            compose.onNodeWithText("RTF < 1").performClick()
-            compose.onNodeWithText("Search voices").performClick().performTextInput("Bea")
+            compose.onNodeWithText("RTF < 1").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Search voices").performClick().performTextInput("Be")
             compose.onNodeWithText("Anna").assertDoesNotExist()
-            compose.onNodeWithText("Bea").performClick()
-            compose.onNodeWithText("Done (2 selected)").performClick()
+            compose.onNodeWithText("Bea").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Done (2 selected)").performSemanticsAction(SemanticsActions.OnClick)
 
             compose.onNodeWithText("Bracket roster (2)").assertExists()
             compose.onNodeWithText("Model fast - Anna").assertExists()
             compose.onNodeWithText("Model untested - Bea").assertExists()
             compose.onNodeWithText("1 rounds · Up to 1 comparisons").assertExists()
             compose.onNodeWithText("Choose voices").performClick()
-            compose.onNodeWithText("Done (2 selected)").performClick()
+            compose.onNodeWithText("Done (2 selected)").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithText("Start blind tournament (2 entries)").assertIsEnabled().performClick()
             compose.runOnIdle {
                 assertTrue(vm.state.value.tournament.running)

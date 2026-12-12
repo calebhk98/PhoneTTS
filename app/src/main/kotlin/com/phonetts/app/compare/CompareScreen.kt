@@ -144,7 +144,7 @@ fun CompareScreen(
         }
         if (mode == CompareMode.AB) ComparisonActions(viewModel, state)
         else if (!state.tournament.running && !state.tournament.complete) {
-            TournamentStart(state, viewModel.tournamentController::start)
+            TournamentStart(state, viewModel::startTournament)
         }
     }
 }
@@ -399,6 +399,7 @@ private fun TournamentSection(
                 RosterBuilder(
                     models = state.models,
                     roster = t.roster,
+                    unavailable = state.unavailableTournamentEntries,
                     onBrowse = { showRosterPicker = true },
                     onAddAll = { controller.addAllModels(state.models) },
                     onRemove = controller::removeEntry,
@@ -427,7 +428,7 @@ private fun TournamentSection(
             selectedVoiceId = null,
             favoritePairs = remember { viewModel.pickerFavorites() },
             performance = remember(state.models, benchmarkRevision) { viewModel.pickerPerformance(state.models) },
-            hasLegacyBenchmarks = remember(benchmarkRevision) { viewModel.hasLegacyBenchmarks() },
+            hasLegacyBenchmarks = remember(state.models, benchmarkRevision) { viewModel.hasOlderBenchmarks(state.models) },
             onOpenBenchmarks = onOpenBenchmarks,
             onDismiss = { showRosterPicker = false },
             onPick = { _, _ -> },
@@ -447,12 +448,7 @@ private fun TournamentSection(
 @Composable
 private fun TournamentStart(state: CompareViewModel.UiState, onStart: () -> Unit) {
     val count = state.tournament.roster.size
-    val blocked = when {
-        state.busy -> "Wait for the A/B comparison to finish"
-        count < 2 -> "Select at least 2 voices"
-        state.text.isBlank() -> "Enter comparison text"
-        else -> null
-    }
+    val blocked = state.tournamentStartBlock
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.tight)) {
             blocked?.let { SupportingText(it) }
@@ -506,18 +502,18 @@ private fun formatTournamentErrorLine(
 private fun RosterBuilder(
     models: List<ModelDescriptor>,
     roster: List<CompareViewModel.TournamentEntry>,
+    unavailable: Set<String>,
     onBrowse: () -> Unit,
     onAddAll: () -> Unit,
     onRemove: (String) -> Unit,
 ) {
     if (models.isEmpty()) {
         Text("No models downloaded yet.")
-        return
-    }
-
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onBrowse) { Text("Choose voices") }
-        OutlinedButton(onClick = onAddAll) { Text("Add model defaults") }
+    } else {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onBrowse) { Text("Choose voices") }
+            OutlinedButton(onClick = onAddAll) { Text("Add model defaults") }
+        }
     }
 
     if (roster.isEmpty()) return
@@ -535,7 +531,10 @@ private fun RosterBuilder(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(entry.label, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(entry.label)
+                    if (entry.id in unavailable) SupportingText("Unavailable")
+                }
                 OutlinedButton(onClick = { onRemove(entry.id) }) { Text("Remove") }
             }
         }

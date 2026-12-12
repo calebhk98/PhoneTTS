@@ -1,6 +1,7 @@
 package com.phonetts.app.backup
 
 import android.content.Context
+import com.phonetts.app.PhoneTtsApplication
 import com.phonetts.app.PrefsPreferenceStore
 import com.phonetts.app.store.FilesDurableStore
 import com.phonetts.core.backup.BackupStores
@@ -43,7 +44,7 @@ object BackupStoreFactory {
             blendedVoiceStore = BlendedVoiceStore(preferenceStore),
             sessionStateStore = SessionStateStore(durableStore),
             usageStatsStore = UsageStatsStore(durableStore),
-            benchmarkHistory = BenchmarkHistory(preferenceStore),
+            benchmarkHistory = (appContext as? PhoneTtsApplication)?.graph?.benchmarkHistory ?: BenchmarkHistory(preferenceStore),
         )
     }
 }

@@ -73,6 +73,8 @@ data class ModelDescriptor(
      */
     val supportsVoiceBlend: Boolean = false,
     val source: ModelSource? = null,
+    /** Filesystem identity collected by the importer off the UI thread. */
+    val installedAssetFingerprint: String? = null,
 ) {
     /** The speed knob if this model has one, else null (e.g. CosyVoice3 exposes no speed parameter). */
     val speedParameter: ModelParameter?

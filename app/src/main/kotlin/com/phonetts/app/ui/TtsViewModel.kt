@@ -3,8 +3,8 @@ package com.phonetts.app.ui
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.hasOlderHistory
 import com.phonetts.app.ui.pickers.modelPerformance
-import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.playback.GenerationNotifier
@@ -283,8 +283,8 @@ class TtsViewModel(
     private val sideloadController = SideloadController(graph)
     internal val benchmarkRevision = graph.benchmarkHistory.revision
 
-    internal fun hasLegacyBenchmarks() =
-        graph.benchmarkHistory.allKeys().any { (key, device) -> device == graph.deviceName && !ModelBenchmark.isModelSeries(key) }
+    internal fun hasOlderBenchmarks(models: List<ModelDescriptor>) =
+        graph.benchmarkHistory.hasOlderHistory(models, graph.deviceName)
 
     internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
 

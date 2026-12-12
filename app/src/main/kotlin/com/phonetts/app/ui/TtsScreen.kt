@@ -318,7 +318,7 @@ private fun ReaderVoicePicker(
         previewError = state.previewError,
         onPreview = if (state.busy || state.playing || state.generating) null else viewModel::toggleVoicePreview,
         performance = remember(voiceModels, benchmarkRevision) { viewModel.pickerPerformance(voiceModels) },
-        hasLegacyBenchmarks = remember(benchmarkRevision) { viewModel.hasLegacyBenchmarks() },
+        hasLegacyBenchmarks = remember(voiceModels, benchmarkRevision) { viewModel.hasOlderBenchmarks(voiceModels) },
         onOpenBenchmarks = onOpenBenchmarks,
         onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
         onDismiss = onDismiss,

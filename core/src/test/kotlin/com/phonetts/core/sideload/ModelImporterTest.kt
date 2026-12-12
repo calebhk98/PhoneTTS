@@ -1,13 +1,16 @@
 package com.phonetts.core.sideload
 
+import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.core.model.ModelBundle
 import com.phonetts.core.registry.ModelCatalog
 import com.phonetts.core.resolver.InMemoryOverrideStore
 import com.phonetts.core.resolver.Resolver
 import com.phonetts.core.testing.FakeEngine
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /** A [BundleReader] that returns a fixed bundle, so the importer can be tested with no files. */
@@ -17,6 +20,26 @@ private class StubReader(private val bundle: ModelBundle) : BundleReader {
 
 class ModelImporterTest {
     private val bundle = ModelBundle(id = "dropped", fileNames = setOf("model.onnx"))
+
+    @Test
+    fun replacingFilesUnderTheSameInstallationChangesItsBenchmarkSeries() {
+        val directory = createTempDirectory().toFile()
+        try {
+            val weights = directory.resolve("model.onnx").apply { writeText("first weights") }
+            val engine = FakeEngine(id = "eng", claims = { true })
+            val resolver = Resolver(listOf(engine), InMemoryOverrideStore()) { error("should not be asked") }
+            val importer = ModelImporter(DirectoryBundleReader(), resolver, ModelCatalog())
+            val original = importer.import(directory.path)
+            val key = ModelBenchmark.key(original)
+
+            assertEquals(key, ModelBenchmark.key(importer.import(directory.path)))
+            assertEquals(key, ModelBenchmark.key(original.copy(displayName = "Renamed")))
+            weights.writeText("changed weights with the same name")
+            assertNotEquals(key, ModelBenchmark.key(importer.import(directory.path)))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
 
     @Test
     fun importedDetectedModelLandsInTheCatalog() {

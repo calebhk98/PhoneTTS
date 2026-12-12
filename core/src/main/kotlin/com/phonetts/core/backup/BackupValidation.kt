@@ -28,6 +28,7 @@ data class ValidatedBackup(
     val usageStats: UsageStatsSnapshot,
     val benchmarkRecords: List<BenchmarkRecord>,
     val skippedCount: Int,
+    val benchmarkFailures: List<BackupBenchmarkFailure>,
 )
 
 /**
@@ -60,6 +61,11 @@ object BackupValidation {
             document.benchmarkHistory.mapNotNull(::toValidRecord)
                 .also { skipped += document.benchmarkHistory.size - it.size }
 
+        val benchmarkFailures =
+            document.benchmarkFailures.keepValid {
+                it.seriesKey.isNotBlank() && it.device.isNotBlank() && it.timestampMillis >= 0L
+            }
+
         return ValidatedBackup(
             library = library,
             resumePositions = resumePositions,
@@ -71,6 +77,7 @@ object BackupValidation {
             usageStats = sanitizeUsageStats(document.usageStats),
             benchmarkRecords = benchmarkRecords,
             skippedCount = skipped,
+            benchmarkFailures = benchmarkFailures,
         )
     }
 

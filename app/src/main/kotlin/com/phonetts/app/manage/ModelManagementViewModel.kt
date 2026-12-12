@@ -167,6 +167,15 @@ class ModelManagementViewModel(
 
     init {
         refresh()
+        benchmarkHistory?.let { history ->
+            viewModelScope.launch {
+                history.revision.collect {
+                    mutableState.update { current ->
+                        current.copy(benchmarkStatusByModelId = history.modelPerformance(current.usage.map { it.descriptor }, deviceName))
+                    }
+                }
+            }
+        }
         if (catalogRevision != null) {
             viewModelScope.launch(Dispatchers.IO) { catalogRevision.collect { refresh() } }
         }

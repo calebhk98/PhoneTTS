@@ -304,8 +304,8 @@ class HfBrowseViewModel(
         return results.mapNotNull { model ->
             val descriptor = descriptorsByRepo[model.id]?.singleOrNull() ?: return@mapNotNull null
             if (descriptor.source?.variant != null) return@mapNotNull null
-            val latest = history.currentMeasurement(ModelBenchmark.key(descriptor), deviceName) ?: return@mapNotNull null
-            model.id to latest.realTimeFactor
+            val rtf = history.outcome(ModelBenchmark.key(descriptor), deviceName).currentRtf ?: return@mapNotNull null
+            model.id to rtf
         }.toMap()
     }
 

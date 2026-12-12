@@ -33,12 +33,23 @@ data class BenchmarkRecord(
  * history, and malformed lines are skipped rather than crashing the parse.
  */
 class BenchmarkHistory(private val store: PreferenceStore) {
+    data class Outcome(val latestSuccess: BenchmarkRecord?, val latestFailureMillis: Long?) {
+        val failed: Boolean get() = latestFailureMillis?.let { it >= (latestSuccess?.timestampMillis ?: -1L) } == true
+        val current: BenchmarkRecord? get() = latestSuccess?.takeUnless { failed }
+        val currentRtf: Double? get() = current?.realTimeFactor?.takeIf { it.isFinite() && it > 0.0 }
+        val fasterThanRealtime: Boolean get() = currentRtf?.let { it < 1.0 } == true
+    }
+
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
 
     /** Appends [record] to the saved history for its engine+device, trimming to the most recent [MAX_SAMPLES]. */
+    @Synchronized
     fun record(record: BenchmarkRecord) {
-        val kept = (history(record.engineId, record.device) + record).takeLast(MAX_SAMPLES)
+        val kept =
+            (history(record.engineId, record.device) + record)
+                .sortedBy { it.timestampMillis }
+                .takeLast(MAX_SAMPLES)
         val serialized = kept.joinToString(RECORD_SEPARATOR, transform = ::encode)
         store.putString(key(record.engineId, record.device), serialized)
         addToIndex(record.engineId, record.device)
@@ -46,28 +57,41 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     }
 
     /** Persist the outcome independently so a failure cannot erase a past successful sample. */
+    @Synchronized
     fun recordFailure(
         seriesKey: String,
         device: String,
         timestampMillis: Long,
     ) {
-        store.putString(failureKey(seriesKey, device), timestampMillis.toString())
+        require(timestampMillis >= 0L)
+        val previous = failureTimestamp(seriesKey, device)
+        if (previous == null || timestampMillis > previous) {
+            store.putString(failureKey(seriesKey, device), timestampMillis.toString())
+        }
+        addToIndex(seriesKey, device)
         changes.update { it + 1 }
     }
 
     fun latestAttemptFailed(
         seriesKey: String,
         device: String,
-    ): Boolean {
-        val failure = store.getString(failureKey(seriesKey, device))?.toLongOrNull() ?: return false
-        val success = history(seriesKey, device).lastOrNull()?.timestampMillis ?: -1L
-        return failure >= success
-    }
+    ): Boolean = outcome(seriesKey, device).failed
+
+    @Synchronized
+    fun outcome(
+        seriesKey: String,
+        device: String,
+    ): Outcome = Outcome(history(seriesKey, device).lastOrNull(), failureTimestamp(seriesKey, device))
+
+    fun failureTimestamp(
+        seriesKey: String,
+        device: String,
+    ): Long? = store.getString(failureKey(seriesKey, device))?.toLongOrNull()?.takeIf { it >= 0L }
 
     fun currentMeasurement(
         seriesKey: String,
         device: String,
-    ): BenchmarkRecord? = history(seriesKey, device).lastOrNull()?.takeUnless { latestAttemptFailed(seriesKey, device) }
+    ): BenchmarkRecord? = outcome(seriesKey, device).current
 
     private fun failureKey(
         seriesKey: String,
@@ -107,6 +131,7 @@ class BenchmarkHistory(private val store: PreferenceStore) {
      * incrementally measured; every other caller should keep using [record]. An empty [records]
      * behaves like [clear].
      */
+    @Synchronized
     fun replaceHistory(
         engineId: String,
         device: String,
@@ -114,7 +139,9 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     ) {
         val matching = records.filter { it.engineId == engineId && it.device == device }
         if (matching.isEmpty()) {
-            clear(engineId, device)
+            store.remove(key(engineId, device))
+            if (failureTimestamp(engineId, device) == null) removeFromIndex(engineId, device)
+            changes.update { it + 1 }
             return
         }
         val kept = matching.sortedBy { it.timestampMillis }.takeLast(MAX_SAMPLES)
@@ -125,14 +152,22 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     }
 
     /** Forgets the saved history for [engineId] on [device]. A no-op if none was recorded. */
+    @Synchronized
     fun clear(
         engineId: String,
         device: String,
     ) {
         store.remove(key(engineId, device))
-        val remaining = allKeys().filterNot { it == engineId to device }
-        store.putStringSet(INDEX_KEY, remaining.map { (e, d) -> indexEntry(e, d) }.toSet())
+        store.remove(failureKey(engineId, device))
+        removeFromIndex(engineId, device)
         changes.update { it + 1 }
+    }
+
+    private fun removeFromIndex(
+        engineId: String,
+        device: String,
+    ) {
+        store.putStringSet(INDEX_KEY, store.getStringSet(INDEX_KEY) - indexEntry(engineId, device))
     }
 
     private fun addToIndex(

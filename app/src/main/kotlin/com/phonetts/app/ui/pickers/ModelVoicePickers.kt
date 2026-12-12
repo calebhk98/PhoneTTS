@@ -344,8 +344,14 @@ data class ModelPerformance(val rtf: Double?, val failed: Boolean) {
 internal fun BenchmarkHistory.modelPerformance(models: List<ModelDescriptor>, device: String): Map<String, ModelPerformance> =
     models.associate { model ->
         val key = ModelBenchmark.key(model)
-        model.modelId to ModelPerformance(currentMeasurement(key, device)?.realTimeFactor, latestAttemptFailed(key, device))
+        val outcome = outcome(key, device)
+        model.modelId to ModelPerformance(outcome.currentRtf, outcome.failed)
     }
+
+internal fun BenchmarkHistory.hasOlderHistory(models: List<ModelDescriptor>, device: String): Boolean {
+    val currentKeys = models.map(ModelBenchmark::key).toSet()
+    return allKeys().any { (key, measuredDevice) -> measuredDevice == device && key !in currentKeys }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -423,26 +429,24 @@ internal fun VoicePickerSheet(
                     }
                 }
                 previewError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    if (matches.isEmpty()) {
-                        item {
-                            val reason = when {
-                                !fastOnly || performance.values.any { it.fasterThanRealtime } -> "No matching voices"
-                                performance.values.none { it.rtf != null || it.failed } && hasLegacyBenchmarks ->
-                                    "Older benchmarks need rerunning"
-                                performance.values.none { it.rtf != null || it.failed } -> "No current benchmarks"
-                                performance.values.none { !it.failed && it.rtf != null } -> "Latest benchmarks failed"
-                                else -> "No measured models below RTF 1"
-                            }
-                            Text(reason, Modifier.padding(vertical = 12.dp))
-                            if (fastOnly && onOpenBenchmarks != null) {
-                                TextButton(onClick = {
-                                    onDismiss()
-                                    onOpenBenchmarks()
-                                }) { Text("Open benchmarks") }
-                            }
-                        }
+                if (matches.isEmpty()) {
+                    val reason = when {
+                        !fastOnly || performance.values.any { it.fasterThanRealtime } -> "No matching voices"
+                        performance.values.none { it.rtf != null || it.failed } && hasLegacyBenchmarks ->
+                            "Older benchmarks need rerunning"
+                        performance.values.none { it.rtf != null || it.failed } -> "No current benchmarks"
+                        performance.values.none { !it.failed && it.rtf != null } -> "Latest benchmarks failed"
+                        else -> "No measured models below RTF 1"
                     }
+                    Text(reason, Modifier.padding(vertical = 12.dp))
+                    if (fastOnly && onOpenBenchmarks != null) {
+                        TextButton(onClick = {
+                            onDismiss()
+                            onOpenBenchmarks()
+                        }) { Text("Open benchmarks") }
+                    }
+                }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     items(matches, key = { (model, voice) -> "${model.modelId.length}:${model.modelId}${voice.id}" }) { (model, voice) ->
                         val key = model.modelId to voice.id
                         val isSelected = if (onToggleRosterVoice == null) {

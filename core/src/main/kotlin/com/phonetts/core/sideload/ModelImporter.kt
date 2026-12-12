@@ -1,10 +1,13 @@
 package com.phonetts.core.sideload
 
+import com.phonetts.core.model.ModelBundle
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.model.ModelProblem
 import com.phonetts.core.model.ModelResolutionException
 import com.phonetts.core.registry.ModelCatalog
 import com.phonetts.core.resolver.Resolver
+import java.io.File
+import java.security.MessageDigest
 
 /**
  * The auto-load entry point (spec §4 Phase 3, §6.2). Reads a user-picked location into a bundle,
@@ -38,7 +41,7 @@ class ModelImporter(
                     "Resume the download from Browse to verify and finish it.",
                 )
             }
-            validate(resolver.resolve(bundle).withSource(bundle.source))
+            validate(resolver.resolve(bundle).withInstallation(bundle))
         }
             .onSuccess { catalog.add(it) }
             .onFailure { error ->
@@ -68,7 +71,7 @@ class ModelImporter(
         engineId: String,
     ): ModelDescriptor {
         val bundle = reader.read(location)
-        val descriptor = validate(resolver.resolveWithChosenEngine(bundle, engineId).withSource(bundle.source))
+        val descriptor = validate(resolver.resolveWithChosenEngine(bundle, engineId).withInstallation(bundle))
         catalog.add(descriptor)
         return descriptor
     }
@@ -78,6 +81,17 @@ class ModelImporter(
         throw ModelResolutionException(ModelProblem.RUNTIME_UNAVAILABLE, reason)
     }
 
-    private fun ModelDescriptor.withSource(fallback: com.phonetts.core.model.ModelSource?): ModelDescriptor =
-        if (source == null && fallback != null) copy(source = fallback) else this
+    private fun ModelDescriptor.withInstallation(bundle: ModelBundle): ModelDescriptor {
+        val root = bundle.rootPath?.let(::File)
+        val fingerprint =
+            root?.let { directory ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                bundle.fileNames.sorted().forEach { name ->
+                    val file = directory.resolve(name)
+                    digest.update("${name.length}:$name:${file.length()}:${file.lastModified()}\n".encodeToByteArray())
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            }
+        return copy(source = source ?: bundle.source, installedAssetFingerprint = fingerprint)
+    }
 }

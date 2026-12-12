@@ -74,7 +74,7 @@ object BackupRestorer {
         val blendedCount = restoreBlendedVoices(stores.blendedVoiceStore, validated.blendedVoices, mode)
         restoreSession(stores.sessionStateStore, validated.session)
         restoreUsageStats(stores.usageStatsStore, validated.usageStats, mode)
-        val benchmarkCount = restoreBenchmarkHistory(stores.benchmarkHistory, validated.benchmarkRecords, mode)
+        val benchmarkCount = restoreBenchmarkHistory(stores.benchmarkHistory, validated, mode)
 
         return BackupRestoreSummary(
             mode = mode,
@@ -238,16 +238,23 @@ object BackupRestorer {
     // cap. REPLACE clobbers every key touched by either side, clearing a local-only key entirely.
     private fun restoreBenchmarkHistory(
         history: BenchmarkHistory,
-        records: List<BenchmarkRecord>,
+        backup: ValidatedBackup,
         mode: RestoreMode,
     ): Int {
-        val importByKey = records.groupBy { it.engineId to it.device }
+        val importByKey = backup.benchmarkRecords.groupBy { it.engineId to it.device }
+        val failureKeys = backup.benchmarkFailures.map { it.seriesKey to it.device }.toSet()
         val touchedKeys = (history.allKeys() + importByKey.keys).distinct()
         touchedKeys.forEach { (engineId, device) ->
-            val importGroup = importByKey[engineId to device].orEmpty()
-            applyBenchmarkKey(history, engineId, device, importGroup, mode)
+            val key = engineId to device
+            val importGroup = importByKey[key].orEmpty()
+            if (mode == RestoreMode.REPLACE && importGroup.isEmpty() && key !in failureKeys) {
+                history.clear(engineId, device)
+            } else {
+                applyBenchmarkKey(history, engineId, device, importGroup, mode)
+            }
         }
-        return records.size
+        backup.benchmarkFailures.forEach { history.recordFailure(it.seriesKey, it.device, it.timestampMillis) }
+        return backup.benchmarkRecords.size
     }
 
     private fun applyBenchmarkKey(

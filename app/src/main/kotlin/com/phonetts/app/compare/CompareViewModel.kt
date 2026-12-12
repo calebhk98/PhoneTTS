@@ -2,6 +2,7 @@ package com.phonetts.app.compare
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.hasOlderHistory
 import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.app.AppGraph
 import com.phonetts.app.benchmark.BenchmarkViewModel
@@ -183,7 +184,24 @@ class CompareViewModel(
         val generation: Map<Slot, InferencePhase> = emptyMap(),
         val playback: Map<Slot, PlaybackPhase> = emptyMap(),
         val tournament: TournamentUiState = TournamentUiState(),
-    )
+    ) {
+        val unavailableTournamentEntries: Set<String>
+            get() {
+                val installed = models.associateBy { it.modelId }
+                return tournament.roster.filter { entry ->
+                    installed[entry.descriptor.modelId]?.voices?.none { it.id == entry.voiceId } != false
+                }.map { it.id }.toSet()
+            }
+
+        val tournamentStartBlock: String?
+            get() = when {
+                busy -> "Wait for the A/B comparison to finish"
+                unavailableTournamentEntries.isNotEmpty() -> "Remove unavailable voices"
+                tournament.roster.size < 2 -> "Select at least 2 voices"
+                text.isBlank() -> "Enter comparison text"
+                else -> null
+            }
+    }
 
     private val mutableState = MutableStateFlow(initialState(initialText))
     val state: StateFlow<UiState> = mutableState.asStateFlow()
@@ -232,8 +250,8 @@ class CompareViewModel(
     // catalog descriptor is the only source of a display name, never a literal here.
     internal val benchmarkRevision = graph.benchmarkHistory.revision
 
-    internal fun hasLegacyBenchmarks() =
-        graph.benchmarkHistory.allKeys().any { (key, device) -> device == graph.deviceName && !ModelBenchmark.isModelSeries(key) }
+    internal fun hasOlderBenchmarks(models: List<ModelDescriptor>) =
+        graph.benchmarkHistory.hasOlderHistory(models, graph.deviceName)
 
     internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
 
@@ -243,8 +261,7 @@ class CompareViewModel(
         val generation = roster.mapNotNull { entry ->
             val model = entry.descriptor
             if (entry.voiceId != model.defaultVoiceId) return@mapNotNull null
-            val measured = graph.benchmarkHistory.currentMeasurement(ModelBenchmark.key(model), graph.deviceName)
-            val rtf = measured?.realTimeFactor?.takeIf { it.isFinite() && it > 0 } ?: return@mapNotNull null
+            val rtf = graph.benchmarkHistory.outcome(ModelBenchmark.key(model), graph.deviceName).currentRtf ?: return@mapNotNull null
             BenchmarkEta.estimateModelSeconds(words, 1.0 / rtf)
         }
         val clipSeconds = ListeningTimeEstimator.estimateSeconds(words, 1f)
@@ -257,6 +274,15 @@ class CompareViewModel(
     }
 
     internal fun pickerFavorites() = graph.favoritesStore.favoriteVoices().map { it.modelId to it.voiceId }.toSet()
+
+    init {
+        viewModelScope.launch { graph.catalog.revision.collect { refreshModels() } }
+    }
+
+    internal fun startTournament() {
+        refreshModels()
+        if (state.value.tournamentStartBlock == null) tournamentController.start()
+    }
 
     private fun modelDisplayName(modelId: String): String =
         graph.catalog.list().firstOrNull { it.modelId == modelId }?.displayName ?: modelId
@@ -307,8 +333,14 @@ class CompareViewModel(
     fun refreshModels() {
         val models = graph.catalog.list()
         mutableState.update { current ->
+            val byId = models.associateBy { it.modelId }
+            val tournament = current.tournament
+            val roster = if (tournament.running || tournament.complete) tournament.roster else tournament.roster.map { entry ->
+                byId[entry.descriptor.modelId]?.let { entry.copy(descriptor = it) } ?: entry
+            }
             current.copy(
                 models = models,
+                tournament = tournament.copy(roster = roster),
                 a = reconcile(current.a, models) ?: defaultSelection(models.getOrNull(0)),
                 b = reconcile(current.b, models) ?: defaultSelection(models.getOrNull(1) ?: models.getOrNull(0)),
             )
@@ -324,7 +356,7 @@ class CompareViewModel(
     ): Selection? {
         val modelId = selection.descriptor?.modelId ?: return null
         val current = models.firstOrNull { it.modelId == modelId } ?: return null
-        return selection.copy(descriptor = current)
+        return Selection(current, selection.voiceId?.takeIf { id -> current.voices.any { it.id == id } } ?: current.defaultVoiceId)
     }
 
     fun setText(text: String) = mutableState.update {

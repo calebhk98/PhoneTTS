@@ -551,7 +551,7 @@ private fun ManageSortKeyMenu(
  * confirmation dialog rather than as a same-colored button that is the easiest thing to hit.
  */
 private enum class InventoryFilter(val label: String) {
-    ALL("All downloads"), TESTED("Working"), FAILED("Failed"), UNTESTED("Untested"), UNRESOLVED("Unresolved");
+    ALL("All downloads"), TESTED("Working"), FAST("RTF < 1"), FAILED("Failed"), UNTESTED("Untested"), UNRESOLVED("Unresolved");
 
     fun matches(entry: ManagedModelEntry, performance: Map<String, ModelPerformance>): Boolean {
         if (this == ALL) return true
@@ -559,6 +559,7 @@ private enum class InventoryFilter(val label: String) {
         val result = performance[(entry as ManagedModelEntry.Resolved).usage.descriptor.modelId]
         return when (this) {
             TESTED -> result?.rtf != null && !result.failed
+            FAST -> result?.fasterThanRealtime == true
             FAILED -> result?.failed == true
             UNTESTED -> result?.rtf == null && result?.failed != true
             else -> false
