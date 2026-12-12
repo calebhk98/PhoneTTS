@@ -2,6 +2,7 @@ package com.phonetts.app.compare
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.app.AppGraph
 import com.phonetts.app.benchmark.BenchmarkViewModel
 import com.phonetts.app.diagnostics.persistFailure
@@ -211,6 +212,10 @@ class CompareViewModel(
 
     // Look up a model's revealed display name for the flagged-review list (issue #113d). SSOT: the
     // catalog descriptor is the only source of a display name, never a literal here.
+    internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
+
+    internal fun pickerFavorites() = graph.favoritesStore.favoriteVoices().map { it.modelId to it.voiceId }.toSet()
+
     private fun modelDisplayName(modelId: String): String =
         graph.catalog.list().firstOrNull { it.modelId == modelId }?.displayName ?: modelId
 

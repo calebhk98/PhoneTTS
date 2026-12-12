@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.pickers.ModelPicker
 import com.phonetts.app.ui.pickers.VoicePicker
+import com.phonetts.app.ui.pickers.VoicePickerSheet
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
@@ -336,6 +337,7 @@ private fun TournamentSection(
     val errors = remember(log, t.operationId, t.complete) {
         if (t.complete) log.filter { it.source == "tournament" && it.operationId == t.operationId } else emptyList()
     }
+    var showRosterPicker by rememberSaveable { mutableStateOf(false) }
     var showErrorLog by remember(t.operationId) { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
@@ -379,7 +381,7 @@ private fun TournamentSection(
                 RosterBuilder(
                     models = state.models,
                     roster = t.roster,
-                    onAdd = controller::addEntry,
+                    onBrowse = { showRosterPicker = true },
                     onAddAll = { controller.addAllModels(state.models) },
                     onRemove = controller::removeEntry,
                 )
@@ -402,6 +404,22 @@ private fun TournamentSection(
             }
         }
         t.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    }
+
+    if (showRosterPicker && !t.running && !t.complete) {
+        val modelsById = remember(state.models) { state.models.associateBy { it.modelId } }
+        VoicePickerSheet(
+            models = state.models,
+            selectedModelId = null,
+            selectedVoiceId = null,
+            favoritePairs = remember { viewModel.pickerFavorites() },
+            performance = remember(state.models) { viewModel.pickerPerformance(state.models) },
+            onDismiss = { showRosterPicker = false },
+            onPick = { _, _ -> },
+            onAdd = { pairs ->
+                pairs.forEach { (modelId, voiceId) -> modelsById[modelId]?.let { controller.addEntry(it, voiceId) } }
+            },
+        )
     }
 
     if (showErrorLog) {
@@ -454,7 +472,7 @@ private fun formatTournamentErrorLine(
 private fun RosterBuilder(
     models: List<ModelDescriptor>,
     roster: List<CompareViewModel.TournamentEntry>,
-    onAdd: (ModelDescriptor, String) -> Unit,
+    onBrowse: () -> Unit,
     onAddAll: () -> Unit,
     onRemove: (String) -> Unit,
 ) {
@@ -463,37 +481,9 @@ private fun RosterBuilder(
         return
     }
 
-    var pendingModel by remember(models) { mutableStateOf(models.first()) }
-    var pendingVoice by remember(pendingModel) { mutableStateOf(pendingModel.defaultVoiceId) }
-
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(PhoneTtsLayout.cardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Add an entry to the bracket", style = MaterialTheme.typography.titleMedium)
-            ModelPicker(
-                models = models,
-                selected = pendingModel,
-                onSelect = {
-                    pendingModel = it
-                    pendingVoice = it.defaultVoiceId
-                },
-                outlined = true,
-                label = "Model",
-            )
-            VoicePicker(
-                voices = pendingModel.voices,
-                selectedVoiceId = pendingVoice,
-                onSelect = { pendingVoice = it },
-                outlined = true,
-                label = "Voice",
-                voiceLabel = { voice -> "${voice.name} (${voice.language})" },
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onAdd(pendingModel, pendingVoice) }) { Text("Add to bracket") }
-                // Convenience so you don't have to add every model by hand for a full-field bracket
-                // (each is added with its default voice; already-added picks are skipped).
-                OutlinedButton(onClick = onAddAll) { Text("Add all models") }
-            }
-        }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onBrowse) { Text("Choose voices") }
+        OutlinedButton(onClick = onAddAll) { Text("Add model defaults") }
     }
 
     if (roster.isEmpty()) return

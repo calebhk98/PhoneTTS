@@ -301,6 +301,7 @@ private fun ReaderVoicePicker(
         selectedVoiceId = state.voiceId,
         favoritePairs = state.favoriteVoiceOptions.map { it.modelId to it.voiceId }.toSet(),
         onPick = viewModel::selectFavoriteVoice,
+        performance = remember(voiceModels) { viewModel.pickerPerformance(voiceModels) },
         onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
         onDismiss = onDismiss,
     )
