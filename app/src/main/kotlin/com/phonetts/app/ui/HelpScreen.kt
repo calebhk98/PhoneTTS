@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,59 +47,46 @@ fun HelpScreen(
     onBrowse: (() -> Unit)? = null,
     onManage: (() -> Unit)? = null,
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val matching = remember(query) {
+        val needle = query.trim()
+        helpArticles.mapNotNull { article ->
+            val entries = if (article.title.contains(needle, ignoreCase = true)) article.entries
+            else article.entries.filter { it.title.contains(needle, ignoreCase = true) || it.body.contains(needle, ignoreCase = true) }
+            entries.takeIf { it.isNotEmpty() }?.let { article.copy(entries = it) }
+        }
+    }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Section("Getting a voice") {
-            Body("Voices has separate catalogs for Hugging Face, Recommended downloads, and Piper voices.")
-            if (onBrowse != null) OutlinedButton(onClick = onBrowse) { Text("Browse voices") }
-            if (onManage != null) OutlinedButton(onClick = onManage) { Text("Manage downloads and imports") }
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, label = { Text("Search Help") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+        )
+        if (query.isBlank()) {
+            Section("Getting a voice") {
+                Body("Voices has catalogs for Hugging Face, Recommended downloads, and Piper voices.")
+                if (onBrowse != null) OutlinedButton(onClick = onBrowse) { Text("Browse voices") }
+                if (onManage != null) OutlinedButton(onClick = onManage) { Text("Manage downloads and imports") }
+            }
+            ErrorLogSection(errorLogEntries, onClearErrorLog)
+            Section("Tutorial") {
+                OutlinedButton(onClick = onReplayTutorial) { Text("Replay tutorial") }
+            }
         }
 
-        ErrorLogSection(errorLogEntries, onClearErrorLog)
-        Section("Tutorial") {
-            OutlinedButton(onClick = onReplayTutorial) { Text("Replay tutorial") }
+        if (matching.isEmpty()) Body("No help topics match your search.")
+        matching.forEach { article ->
+            androidx.compose.runtime.key(article.title) {
+                HelpTopic(article.title, showForSearch = query.isNotBlank()) {
+                    article.entries.forEach { entry ->
+                        Text(entry.title, fontWeight = FontWeight.Medium)
+                        Body(entry.body)
+                    }
+                }
+            }
         }
-
-        HelpTopic("Bringing your own model") {
-            Body("Import the model and its companion files together. PhoneTTS inspects their graph and metadata before choosing an engine.")
-            Engine("Piper", "rhasspy/piper-voices", "<voice>.onnx + <voice>.onnx.json from a compatible Piper VITS export.")
-            Engine("KittenTTS", "KittenML/kitten-tts-nano-*", "<model>.onnx + config.json + voices.npz. Tiny, English.")
-            Engine(
-                "Kokoro-82M",
-                "onnx-community/Kokoro-82M-v1.0-ONNX",
-                "onnx/model.onnx (fp32) + config.json + tokenizer.json + voices/<name>.bin. " +
-                    "Use the tested FP32 export.",
-            )
-            Engine(
-                "MeloTTS",
-                "MiaoMint/MeloTTS-ONNX",
-                "A compatible language export with model.onnx + tokens.txt + lexicon.txt + metadata.json.",
-            )
-        }
-
-        HelpTopic("Runtime compatibility") {
-            Bullet("ONNX and GGUF describe files. A supported engine still needs the expected architecture and companion files.")
-            Bullet("LiteRT-LM needs a compatible .litertlm package and runtime. Generic .tflite files do not have a TTS engine here.")
-            Bullet("Raw checkpoints generally need a compatible Android export. Core ML and MLX exports have no matching runtime in this build.")
-            Bullet("An installed Android system voice uses its provider's download and network settings.")
-        }
-
-        HelpTopic("Troubleshooting") {
-            Q("No sound, or it's garbled?", "Check the voice language and test a short phrase. Some engines require the eSpeak NG phonemizer included in release builds.")
-            Q("Unsupported graph?", "Use the export listed for your engine. A recognized file extension alone cannot verify compatibility.")
-            Q(
-                "MeloTTS won't work?",
-                "Use the MiaoMint sherpa export (with tokens.txt/lexicon.txt), not myshell-ai/MeloTTS.",
-            )
-            Q(
-                "It asked me to pick an engine?",
-                "Review the companion files and graph requirements. If you know the intended engine, you can try assigning it from Downloaded.",
-            )
-            Q("Storage or memory error?", "Downloaded shows disk usage. Manage storage shows device RAM and lets you free disk space.")
-        }
-
     }
 }
 
@@ -183,8 +171,12 @@ private fun Section(
 }
 
 @Composable
-private fun HelpTopic(title: String, content: @Composable () -> Unit) {
+private fun HelpTopic(title: String, showForSearch: Boolean, content: @Composable () -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    if (showForSearch) {
+        Section(title, content)
+        return
+    }
     Column {
         OutlinedButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
             Text(title, Modifier.weight(1f))
@@ -195,26 +187,30 @@ private fun HelpTopic(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Bullet(text: String) = Text("• $text")
-
-@Composable
 private fun Body(text: String) = Text(text, style = MaterialTheme.typography.bodyMedium)
 
-@Composable
-private fun Engine(
-    name: String,
-    repo: String,
-    needs: String,
-) {
-    Text("• $name ($repo)", fontWeight = FontWeight.Medium)
-    Body("   $needs")
-}
+private data class HelpEntry(val title: String, val body: String)
+private data class HelpArticle(val title: String, val entries: List<HelpEntry>)
 
-@Composable
-private fun Q(
-    question: String,
-    answer: String,
-) {
-    Text(question, fontWeight = FontWeight.Medium)
-    Body("   $answer")
-}
+private val helpArticles = listOf(
+    HelpArticle("Bringing your own model", listOf(
+        HelpEntry("Import model files together", "PhoneTTS inspects the graph and companion files before choosing an engine."),
+        HelpEntry("Piper · rhasspy/piper-voices", "Required: <voice>.onnx and <voice>.onnx.json from a compatible Piper VITS export."),
+        HelpEntry("KittenTTS · KittenML/kitten-tts-nano-*", "Required: <model>.onnx, config.json, voices.npz. English voices."),
+        HelpEntry("Kokoro-82M · onnx-community/Kokoro-82M-v1.0-ONNX", "Tested FP32 export: onnx/model.onnx, config.json, tokenizer.json, voices/<name>.bin."),
+        HelpEntry("MeloTTS · MiaoMint/MeloTTS-ONNX", "Compatible language export: model.onnx, tokens.txt, lexicon.txt and metadata.json."),
+    )),
+    HelpArticle("Runtime compatibility", listOf(
+        HelpEntry("ONNX and GGUF", "A supported engine needs the expected graph architecture and companion files."),
+        HelpEntry("LiteRT-LM and TensorFlow Lite", "Use a compatible .litertlm package and runtime. This build has no generic .tflite TTS engine."),
+        HelpEntry("Other exports", "Raw checkpoints generally need an Android export. This build has no Core ML or MLX runtime."),
+        HelpEntry("Android system voices", "The system TTS provider manages voice downloads and network settings."),
+    )),
+    HelpArticle("Troubleshooting", listOf(
+        HelpEntry("No sound or garbled output?", "Check the speaker language and test a short matching phrase. Some engines require eSpeak NG."),
+        HelpEntry("Unsupported graph?", "Use the documented architecture and export for your engine. File extensions identify the format."),
+        HelpEntry("MeloTTS won't work?", "Use the MiaoMint sherpa export with tokens.txt and lexicon.txt."),
+        HelpEntry("Asked to pick an engine?", "Check the graph and companion files. You can try assigning a known engine in Downloaded."),
+        HelpEntry("Storage or memory error?", "Downloaded shows disk use. The Storage panel shows device RAM and model-file tools."),
+    )),
+)

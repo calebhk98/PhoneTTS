@@ -27,6 +27,26 @@ class BackupRestorerTest {
     }
 
     @Test
+    fun `backup round trip keeps failures scoped to the measured installation and device`() {
+        val source = populated()
+        source.benchmarkHistory.recordFailure("piper", "Pixel", 101L)
+        source.benchmarkHistory.recordFailure("failure-only", "Pixel", 102L)
+
+        val restored = freshStores()
+        val exported = BackupExporter.export(source, nowMillis = 1L)
+        BackupRestorer.restore(exported, restored, RestoreMode.REPLACE)
+
+        assertEquals(exported, BackupExporter.export(restored, nowMillis = 1L))
+        assertNull(restored.benchmarkHistory.currentMeasurement("piper", "Pixel"))
+        assertTrue(restored.benchmarkHistory.latestAttemptFailed("failure-only", "Pixel"))
+        assertEquals(0.8, restored.benchmarkHistory.history("piper", "Pixel").single().realTimeFactor)
+        restored.benchmarkHistory.record(BenchmarkRecord("piper", "Other", 100L, 0.25))
+        restored.benchmarkHistory.record(BenchmarkRecord("piper", "Pixel", 103L, 0.18))
+        assertEquals(0.25, restored.benchmarkHistory.currentMeasurement("piper", "Other")?.realTimeFactor)
+        assertEquals(0.18, restored.benchmarkHistory.currentMeasurement("piper", "Pixel")?.realTimeFactor)
+    }
+
+    @Test
     fun `export then restore into an empty set of stores reproduces the exact same export`() {
         val original = BackupExporter.export(populated(), nowMillis = 1L)
 

@@ -200,6 +200,7 @@ class HfBrowseViewModel(
         localStatus(rawId) in setOf(LocalModelStatus.ENGINE_CONFIGURED, LocalModelStatus.ENGINE_REQUIRED)
 
     val modelCatalogRevision = modelCatalog.revision
+    internal val benchmarkRevision = benchmarkHistory?.revision ?: MutableStateFlow(0L)
 
     fun localStatus(rawId: String): LocalModelStatus {
         val bundleId = ModelStorage.sanitize(rawId)
@@ -304,8 +305,8 @@ class HfBrowseViewModel(
         return results.mapNotNull { model ->
             val descriptor = descriptorsByRepo[model.id]?.singleOrNull() ?: return@mapNotNull null
             if (descriptor.source?.variant != null) return@mapNotNull null
-            val latest = history.currentMeasurement(ModelBenchmark.key(descriptor), deviceName) ?: return@mapNotNull null
-            model.id to latest.realTimeFactor
+            val rtf = history.outcome(ModelBenchmark.key(descriptor), deviceName).currentRtf ?: return@mapNotNull null
+            model.id to rtf
         }.toMap()
     }
 
@@ -1084,7 +1085,11 @@ class HfBrowseViewModel(
      * HTTP Range, it does not restart. [beginTracking] clears the failed mark as each one restarts.
      * A no-op when nothing has failed. */
     fun resumeFailedDownloads() {
-        mutableState.value.failedDownloadIds.toList().forEach { id -> retryActions[id]?.invoke() }
+        mutableState.value.failedDownloadIds.toList().forEach(::resumeFailedDownload)
+    }
+
+    internal fun resumeFailedDownload(modelId: String) {
+        if (modelId in mutableState.value.failedDownloadIds) retryActions[modelId]?.invoke()
     }
 
     /**

@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,6 +44,9 @@ import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.text.DocumentId
 import com.phonetts.core.prefs.DocumentBookmark
 import com.phonetts.core.prefs.DocumentMeta
+import com.phonetts.core.prefs.DocumentReadingDetails
+import com.phonetts.core.metrics.BenchmarkEta
+import com.phonetts.core.metrics.ListeningTimeEstimator
 import com.phonetts.core.prefs.LibraryDocument
 import com.phonetts.core.prefs.LibrarySort
 import java.text.DateFormat
@@ -107,8 +111,12 @@ fun ReadingLibraryScreen(
             }
         }
         items(state.rows, key = { it.meta.id }) { row ->
+            val details by produceState(row.meta.readingDetails, row.meta.id) {
+                if (value == null) value = viewModel.readingDetails(row.meta)
+            }
             DocumentRow(
                 row = row,
+                readingDetails = details,
                 isCurrent = row.meta.id == currentId,
                 onResume = { viewModel.open(row.meta.id)?.let { onOpen(it, true) } },
                 onOpen = {
@@ -223,11 +231,13 @@ private fun sortLabel(sort: LibrarySort): String =
         LibrarySort.OLDEST -> "Oldest first"
         LibrarySort.TITLE -> "Title (A-Z)"
         LibrarySort.LONGEST -> "Longest first"
+        LibrarySort.SHORTEST -> "Shortest first"
     }
 
 @Composable
 private fun DocumentRow(
     row: ReadingLibraryViewModel.Row,
+    readingDetails: DocumentReadingDetails?,
     isCurrent: Boolean,
     onResume: () -> Unit,
     onOpen: () -> Unit,
@@ -252,11 +262,15 @@ private fun DocumentRow(
                 SupportingText(listOfNotNull(
                     "Current document".takeIf { isCurrent },
                     "Saved ${formatSavedAt(meta.savedAtMillis)}",
-                    lengthLabel(meta.length),
+                    readingDetails?.wordCount?.takeIf { it > 0 }?.let { words ->
+                        "About ${BenchmarkEta.formatClock(ListeningTimeEstimator.estimateSeconds(words, 1f))} listening"
+                    } ?: lengthLabel(meta.length),
                 ).joinToString(" · "))
                 if (row.bookmarkCount > 0) TextButton(onClick = onBookmarks) { Text(bookmarkCountLabel(row.bookmarkCount)) }
                 row.resumeSentenceIndex?.let { sentence ->
-                    TextButton(onClick = onResume) { Text("Resume at sentence ${sentence + 1}") }
+                    val total = readingDetails?.chunkCount?.takeIf { it > 0 }
+                    val position = total?.let { "${(sentence + 1).coerceIn(1, it)} of $it" } ?: "${sentence + 1}"
+                    TextButton(onClick = onResume) { Text("Resume at chunk $position") }
                 }
             }
             Box {

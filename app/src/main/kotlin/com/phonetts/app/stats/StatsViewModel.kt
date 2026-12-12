@@ -151,9 +151,11 @@ class StatsViewModel(
             val model = usage.descriptor
             trendRowFor(ModelBenchmark.key(model), model.displayName)
         }
+        val currentKeys = modelUsage.map { ModelBenchmark.key(it.descriptor) }.toSet()
         val legacy = benchmarkHistory.allKeys().mapNotNull { (key, device) ->
-            if (device != deviceName || ModelBenchmark.isModelSeries(key)) return@mapNotNull null
-            trendRowFor(key, "$key · Legacy engine history")
+            if (device != deviceName || key in currentKeys) return@mapNotNull null
+            val label = if (ModelBenchmark.isModelSeries(key)) "Older installation · ${key.takeLast(8)}" else "$key · Legacy engine history"
+            trendRowFor(key, label)
         }
         val trends = attributed + legacy
 

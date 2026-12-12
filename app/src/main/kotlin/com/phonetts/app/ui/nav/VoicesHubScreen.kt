@@ -69,6 +69,7 @@ fun VoicesHubScreen(
     ttsViewModel: TtsViewModel,
     selectedTab: VoicesTab,
     onSelectTab: (VoicesTab) -> Unit,
+    onOpenBenchmarks: (() -> Unit)? = null,
 ) {
     val tabState = rememberSaveableStateHolder()
     SimpleScaffold(title = "Voices") {
@@ -77,10 +78,10 @@ fun VoicesHubScreen(
             Box(Modifier.weight(1f)) {
                 tabState.SaveableStateProvider(selectedTab.name) {
                     when (selectedTab) {
-                        VoicesTab.BROWSE -> BrowseTabContent(graph, ttsViewModel)
+                        VoicesTab.BROWSE -> BrowseTabContent(graph, ttsViewModel) { onSelectTab(VoicesTab.DOWNLOADED) }
                         VoicesTab.DOWNLOADED -> DownloadedTabContent(graph, ttsViewModel, onSelectTab)
                         VoicesTab.MIX -> MixTabContent(graph, ttsViewModel)
-                        VoicesTab.COMPARE -> CompareTabContent(graph, ttsViewModel)
+                        VoicesTab.COMPARE -> CompareTabContent(graph, ttsViewModel, onOpenBenchmarks)
                     }
                 }
             }
@@ -144,7 +145,7 @@ internal fun VoicesTabs(selectedTab: VoicesTab, onSelectTab: (VoicesTab) -> Unit
  * auto-resume-on-connectivity hookup (issue #105); `refreshModels()` on leaving so a download picked
  * up here shows up in the model dropdown and Downloaded tab right away (unchanged from before). */
 @Composable
-private fun BrowseTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
+private fun BrowseTabContent(graph: AppGraph, ttsViewModel: TtsViewModel, onOpenDownloads: () -> Unit) {
     val hfViewModel: HfBrowseViewModel = viewModel(
         factory = viewModelFactory {
             initializer {
@@ -173,7 +174,7 @@ private fun BrowseTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
             ttsViewModel.refreshModels()
         }
     }
-    HfBrowseScreen(hfViewModel)
+    HfBrowseScreen(hfViewModel, onOpenDownloads = onOpenDownloads)
 }
 
 /** Same [ModelManagementViewModel] wiring MainActivity's old Screen.MANAGE branch built. The
@@ -227,7 +228,7 @@ private fun MixTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
 /** Same [CompareViewModel] wiring MainActivity's old Screen.COMPARE branch built; stops playback on
  * leaving the tab exactly like the old drawer's onNavigate used to. */
 @Composable
-private fun CompareTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
+private fun CompareTabContent(graph: AppGraph, ttsViewModel: TtsViewModel, onOpenBenchmarks: (() -> Unit)?) {
     val ttsState by ttsViewModel.state.collectAsState()
     val compareViewModel: CompareViewModel =
         viewModel(factory = viewModelFactory { initializer { CompareViewModel(graph, ttsState.text) } })
@@ -235,5 +236,5 @@ private fun CompareTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
         compareViewModel.setPlaybackVisible(true)
         onDispose { compareViewModel.setPlaybackVisible(false) }
     }
-    CompareScreen(compareViewModel, onUseVoice = ttsViewModel::selectFavoriteVoice)
+    CompareScreen(compareViewModel, onUseVoice = ttsViewModel::selectFavoriteVoice, onOpenBenchmarks = onOpenBenchmarks)
 }

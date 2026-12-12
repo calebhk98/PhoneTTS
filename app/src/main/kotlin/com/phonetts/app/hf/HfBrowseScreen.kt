@@ -129,9 +129,10 @@ private enum class BrowseCatalog(val label: String) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
+fun HfBrowseScreen(viewModel: HfBrowseViewModel, onOpenDownloads: (() -> Unit)? = null) {
     val state by viewModel.state.collectAsState()
     val catalogRevision by viewModel.modelCatalogRevision.collectAsState()
+    val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
     val focusManager = LocalFocusManager.current
     val log by viewModel.errors.collectAsState()
     val errors = remember(log) { log.filter { it.source == HfBrowseViewModel.DURABLE_ERROR_SOURCE } }
@@ -204,6 +205,7 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
             state.sizeEstimates,
             state.modelEstimates,
             catalogRevision,
+            benchmarkRevision,
             state.sizeFilter,
             state.installedFilter,
             state.downloads.keys,
@@ -443,6 +445,20 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel) {
     if (showDiagnosticsLog) {
         DiagnosticsLogDialog(
             entries = diagnostics,
+            failedIds = state.failedDownloadIds,
+            onResolve = { issue ->
+                showDiagnosticsLog = false
+                when {
+                    issue.kind == DiagnosticsKind.NO_ENGINE_YET -> onOpenDownloads?.invoke()
+                    issue.modelId in state.failedDownloadIds -> viewModel.resumeFailedDownload(issue.modelId)
+                    else -> {
+                        catalog = BrowseCatalog.HUGGING_FACE
+                        viewModel.onQueryChange(issue.modelId)
+                        viewModel.search()
+                    }
+                }
+            },
+            canOpenDownloads = onOpenDownloads != null,
             onClear = viewModel::clearDiagnostics,
             onDismiss = { showDiagnosticsLog = false },
         )
@@ -927,6 +943,9 @@ private fun formatErrorLine(
 @Composable
 private fun DiagnosticsLogDialog(
     entries: List<DiagnosticsEntry>,
+    failedIds: Set<String>,
+    onResolve: (DiagnosticsEntry) -> Unit,
+    canOpenDownloads: Boolean,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -943,7 +962,7 @@ private fun DiagnosticsLogDialog(
             }
         },
         title = { Text("Download diagnostics") },
-        text = { DiagnosticsLogBody(entries, formatter) },
+        text = { DiagnosticsLogBody(entries, formatter, failedIds, onResolve, canOpenDownloads) },
     )
 }
 
@@ -951,6 +970,9 @@ private fun DiagnosticsLogDialog(
 private fun DiagnosticsLogBody(
     entries: List<DiagnosticsEntry>,
     formatter: DateFormat,
+    failedIds: Set<String>,
+    onResolve: (DiagnosticsEntry) -> Unit,
+    canOpenDownloads: Boolean,
 ) {
     if (entries.isEmpty()) {
         Text("No download issues recorded yet.", style = MaterialTheme.typography.bodySmall)
@@ -973,7 +995,15 @@ private fun DiagnosticsLogBody(
                 val stage = if (entry.kind == DiagnosticsKind.FAILURE) "Download failed" else "Files downloaded · Engine required"
                 SupportingText("$stage · ${formatter.format(Date(entry.atMs))}")
                 TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Details") }
-                if (showDetails) SelectionContainer { Text(formatDiagnosticsLine(entry, formatter)) }
+                if (showDetails) {
+                    SelectionContainer { Text(formatDiagnosticsLine(entry, formatter)) }
+                    val action = when {
+                        entry.kind == DiagnosticsKind.NO_ENGINE_YET -> "Open Downloaded".takeIf { canOpenDownloads }
+                        entry.modelId in failedIds -> "Resume download"
+                        else -> "Find model"
+                    }
+                    action?.let { TextButton(onClick = { onResolve(entry) }) { Text(it) } }
+                }
             }
         }
     }

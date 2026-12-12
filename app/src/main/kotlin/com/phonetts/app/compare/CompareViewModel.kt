@@ -2,6 +2,7 @@ package com.phonetts.app.compare
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.hasOlderHistory
 import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.app.AppGraph
 import com.phonetts.app.benchmark.BenchmarkViewModel
@@ -183,7 +184,24 @@ class CompareViewModel(
         val generation: Map<Slot, InferencePhase> = emptyMap(),
         val playback: Map<Slot, PlaybackPhase> = emptyMap(),
         val tournament: TournamentUiState = TournamentUiState(),
-    )
+    ) {
+        val unavailableTournamentEntries: Set<String>
+            get() {
+                val installed = models.associateBy { it.modelId }
+                return tournament.roster.filter { entry ->
+                    installed[entry.descriptor.modelId]?.voices?.none { it.id == entry.voiceId } != false
+                }.map { it.id }.toSet()
+            }
+
+        val tournamentStartBlock: String?
+            get() = when {
+                busy -> "Wait for the A/B comparison to finish"
+                unavailableTournamentEntries.isNotEmpty() -> "Remove unavailable voices"
+                tournament.roster.size < 2 -> "Select at least 2 voices"
+                text.isBlank() -> "Enter comparison text"
+                else -> null
+            }
+    }
 
     private val mutableState = MutableStateFlow(initialState(initialText))
     val state: StateFlow<UiState> = mutableState.asStateFlow()
@@ -230,6 +248,11 @@ class CompareViewModel(
 
     // Look up a model's revealed display name for the flagged-review list (issue #113d). SSOT: the
     // catalog descriptor is the only source of a display name, never a literal here.
+    internal val benchmarkRevision = graph.benchmarkHistory.revision
+
+    internal fun hasOlderBenchmarks(models: List<ModelDescriptor>) =
+        graph.benchmarkHistory.hasOlderHistory(models, graph.deviceName)
+
     internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
 
     internal fun tournamentEstimate(roster: List<TournamentEntry>, text: String): TournamentEstimate? {
@@ -238,8 +261,7 @@ class CompareViewModel(
         val generation = roster.mapNotNull { entry ->
             val model = entry.descriptor
             if (entry.voiceId != model.defaultVoiceId) return@mapNotNull null
-            val measured = graph.benchmarkHistory.currentMeasurement(ModelBenchmark.key(model), graph.deviceName)
-            val rtf = measured?.realTimeFactor?.takeIf { it.isFinite() && it > 0 } ?: return@mapNotNull null
+            val rtf = graph.benchmarkHistory.outcome(ModelBenchmark.key(model), graph.deviceName).currentRtf ?: return@mapNotNull null
             BenchmarkEta.estimateModelSeconds(words, 1.0 / rtf)
         }
         val clipSeconds = ListeningTimeEstimator.estimateSeconds(words, 1f)
@@ -252,6 +274,15 @@ class CompareViewModel(
     }
 
     internal fun pickerFavorites() = graph.favoritesStore.favoriteVoices().map { it.modelId to it.voiceId }.toSet()
+
+    init {
+        viewModelScope.launch { graph.catalog.revision.collect { refreshModels() } }
+    }
+
+    internal fun startTournament() {
+        refreshModels()
+        if (state.value.tournamentStartBlock == null) tournamentController.start()
+    }
 
     private fun modelDisplayName(modelId: String): String =
         graph.catalog.list().firstOrNull { it.modelId == modelId }?.displayName ?: modelId
@@ -302,8 +333,14 @@ class CompareViewModel(
     fun refreshModels() {
         val models = graph.catalog.list()
         mutableState.update { current ->
+            val byId = models.associateBy { it.modelId }
+            val tournament = current.tournament
+            val roster = if (tournament.running || tournament.complete) tournament.roster else tournament.roster.map { entry ->
+                byId[entry.descriptor.modelId]?.let { entry.copy(descriptor = it) } ?: entry
+            }
             current.copy(
                 models = models,
+                tournament = tournament.copy(roster = roster),
                 a = reconcile(current.a, models) ?: defaultSelection(models.getOrNull(0)),
                 b = reconcile(current.b, models) ?: defaultSelection(models.getOrNull(1) ?: models.getOrNull(0)),
             )
@@ -319,31 +356,46 @@ class CompareViewModel(
     ): Selection? {
         val modelId = selection.descriptor?.modelId ?: return null
         val current = models.firstOrNull { it.modelId == modelId } ?: return null
-        return selection.copy(descriptor = current)
+        return Selection(current, selection.voiceId?.takeIf { id -> current.voices.any { it.id == id } } ?: current.defaultVoiceId)
     }
 
     fun setText(text: String) = mutableState.update {
         if (it.busy || it.tournament.running) it else it.copy(text = text)
     }
 
-    fun selectModelA(descriptor: ModelDescriptor) {
+    internal fun selectComparisonVoice(slot: Slot, modelId: String, voiceId: String) {
+        val model = graph.catalog.get(modelId) ?: return
+        if (model.voices.none { it.id == voiceId } || state.value.busy || state.value.tournament.running) return
         stopPlayback()
-        mutableState.update { it.copy(a = defaultSelection(descriptor), resultA = null, generation = it.generation - Slot.A) }
+        mutableState.update {
+            val selection = Selection(model, voiceId)
+            when (slot) {
+                Slot.A -> it.copy(a = selection, resultA = null, generation = it.generation - slot, playback = it.playback - slot)
+                Slot.B -> it.copy(b = selection, resultB = null, generation = it.generation - slot, playback = it.playback - slot)
+            }
+        }
     }
 
-    fun selectVoiceA(voiceId: String) {
+    internal fun swapComparisonVoices() {
+        val current = state.value
+        if (current.busy || current.tournament.running) return
         stopPlayback()
-        mutableState.update { it.copy(a = it.a.copy(voiceId = voiceId), resultA = null, generation = it.generation - Slot.A) }
-    }
-
-    fun selectModelB(descriptor: ModelDescriptor) {
-        stopPlayback()
-        mutableState.update { it.copy(b = defaultSelection(descriptor), resultB = null, generation = it.generation - Slot.B) }
-    }
-
-    fun selectVoiceB(voiceId: String) {
-        stopPlayback()
-        mutableState.update { it.copy(b = it.b.copy(voiceId = voiceId), resultB = null, generation = it.generation - Slot.B) }
+        val previousA = bufferA
+        bufferA = bufferB
+        bufferB = previousA
+        val previousRateA = sampleRateA
+        sampleRateA = sampleRateB
+        sampleRateB = previousRateA
+        mutableState.update {
+            it.copy(
+                a = it.b,
+                b = it.a,
+                resultA = it.resultB,
+                resultB = it.resultA,
+                generation = it.generation.mapKeys { (slot, _) -> if (slot == Slot.A) Slot.B else Slot.A },
+                playback = emptyMap(),
+            )
+        }
     }
 
     /** Prepare two clips for manual, interruptible listening. */

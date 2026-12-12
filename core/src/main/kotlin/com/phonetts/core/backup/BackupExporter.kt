@@ -23,6 +23,7 @@ object BackupExporter {
         nowMillis: Long,
     ): BackupDocument {
         val documents = stores.library.list()
+        val benchmarkKeys = stores.benchmarkHistory.allKeys()
         return BackupDocument(
             exportedAtMillis = nowMillis,
             library = documents.mapNotNull { meta -> stores.library.get(meta.id) }.map(::toBackupDocument),
@@ -36,9 +37,14 @@ object BackupExporter {
             session = stores.sessionStateStore.current(),
             usageStats = toBackupUsageStats(stores.usageStatsStore.snapshot()),
             benchmarkHistory =
-                stores.benchmarkHistory.allKeys()
+                benchmarkKeys
                     .flatMap { (engineId, device) -> stores.benchmarkHistory.history(engineId, device) }
                     .map(::toBackupBenchmarkRecord),
+            benchmarkFailures =
+                benchmarkKeys.mapNotNull { (key, device) ->
+                    val timestamp = stores.benchmarkHistory.failureTimestamp(key, device)
+                    timestamp?.let { BackupBenchmarkFailure(key, device, it) }
+                },
         )
     }
 

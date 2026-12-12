@@ -8,9 +8,12 @@ import com.phonetts.core.prefs.BookmarkAddResult
 import com.phonetts.core.prefs.DocumentBookmark
 import com.phonetts.core.prefs.DocumentBookmarksStore
 import com.phonetts.core.prefs.DocumentMeta
+import com.phonetts.core.prefs.DocumentReadingDetails
 import com.phonetts.core.prefs.LibraryDocument
 import com.phonetts.core.prefs.LibrarySort
 import com.phonetts.core.text.DocumentId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,8 +81,14 @@ class ReadingLibraryViewModel(
         val sort: LibrarySort = LibrarySort.RECENT,
     )
 
+    private val readingDetailsDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val mutableState = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = mutableState.asStateFlow()
+
+    internal suspend fun readingDetails(meta: DocumentMeta): DocumentReadingDetails? =
+        meta.readingDetails ?: withContext(readingDetailsDispatcher) {
+            graph.documentLibrary.get(meta.id)?.text?.let(DocumentReadingDetails::from)
+        }
 
     /** Whether the main screen had any text to save when this screen was opened. */
     val canSaveCurrent: Boolean = initialText.isNotBlank()
@@ -137,9 +146,16 @@ class ReadingLibraryViewModel(
     fun saveCurrentDocument(text: String = initialText) {
         if (text.isBlank()) return
         viewModelScope.launch {
-            graph.documentLibrary.add(id = DocumentId.of(text), text = text, savedAtMillis = nowMillis())
+            val saved = withContext(Dispatchers.IO) {
+                val id = DocumentId.of(text)
+                if (graph.documentLibrary.metaFor(id) != null) false
+                else {
+                    graph.documentLibrary.add(id = id, text = text, savedAtMillis = nowMillis())
+                    true
+                }
+            }
             refresh()
-            mutableState.update { it.copy(status = "Saved to library") }
+            mutableState.update { it.copy(status = if (saved) "Saved to library" else "Already saved") }
         }
     }
 

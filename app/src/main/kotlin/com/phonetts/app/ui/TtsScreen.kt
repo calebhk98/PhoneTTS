@@ -39,7 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
@@ -167,7 +166,7 @@ fun TtsScreen(
                 onAdjust = { panel = ReaderPanel.AUDIO },
             )
         }
-        val header: @Composable () -> Unit = { ScreenHeader("PhoneTTS") }
+        val header: @Composable () -> Unit = { ScreenHeader("Home") }
         Column(Modifier.fillMaxSize()) {
             if (!keyboardVisible) {
                 if (wideAndShort) {
@@ -210,7 +209,7 @@ fun TtsScreen(
     // The keyboard hides the reader controls. Keep the picker outside those controls so
     // opening the IME for a search cannot remove the dialog from composition.
     if (showVoicePicker) {
-        ReaderVoicePicker(state, viewModel, onDismiss = { showVoicePicker = false })
+        ReaderVoicePicker(state, viewModel, { onNavigate(Screen.BENCHMARK) }, onDismiss = { showVoicePicker = false })
     }
 
     val openPanel = panel
@@ -226,21 +225,8 @@ fun TtsScreen(
             ) {
                 when (openPanel) {
                     ReaderPanel.AUDIO -> {
-                        DisposableEffect(viewModel) { onDispose { viewModel.stopVoicePreview() } }
                         SectionHeading("Audio settings")
-                        state.selected?.let {
-                            if (it.parameters.isNotEmpty()) {
-                                SupportingText("Voice synthesis · ${it.displayName}")
-                                ParameterControls(it, state.paramValues, viewModel::setParam)
-                            }
-                            val voiceId = state.voiceId ?: it.defaultVoiceId
-                            TextButton(
-                                onClick = { viewModel.toggleVoicePreview(it.modelId, voiceId) },
-                                enabled = !state.busy && !state.playing && !state.generating,
-                            ) { Text(if (state.previewVoice != null) "Stop preview" else "Preview audio") }
-                            state.previewError?.let { error -> SupportingText(error) }
-                        }
-                        AudioProcessingSettings(state, viewModel)
+                        AudioSettings(state, viewModel)
                     }
                     ReaderPanel.PLAYBACK -> PlaybackCard(state, viewModel, sleepTimer)
                     ReaderPanel.OUTPUT -> OutputCard(
@@ -294,8 +280,10 @@ private fun ReaderVoiceRow(
 private fun ReaderVoicePicker(
     state: TtsViewModel.UiState,
     viewModel: TtsViewModel,
+    onOpenBenchmarks: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
     val voiceModels = remember(state.models, state.selected?.modelId, state.blendedVoices) {
         if (state.blendedVoices.isEmpty()) {
             state.models
@@ -315,7 +303,9 @@ private fun ReaderVoicePicker(
         previewVoice = state.previewVoice,
         previewError = state.previewError,
         onPreview = if (state.busy || state.playing || state.generating) null else viewModel::toggleVoicePreview,
-        performance = remember(voiceModels) { viewModel.pickerPerformance(voiceModels) },
+        performance = remember(voiceModels, benchmarkRevision) { viewModel.pickerPerformance(voiceModels) },
+        hasLegacyBenchmarks = remember(voiceModels, benchmarkRevision) { viewModel.hasOlderBenchmarks(voiceModels) },
+        onOpenBenchmarks = onOpenBenchmarks,
         onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
         onDismiss = onDismiss,
     )
@@ -350,13 +340,17 @@ private fun ReaderDocument(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                savedTitle ?: if (editing) "Edit text" else "Document",
+                savedTitle ?: when {
+                    state.text.isNotBlank() -> "Unsaved text"
+                    editing -> "Edit text"
+                    else -> "Document"
+                },
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            IconButton(onClick = onImport) { Icon(Icons.Filled.FileOpen, "Import from file") }
+            TextButton(onClick = onImport) { Text("Import") }
             if (!editing && current != null && !follow) {
                 IconButton(onClick = { follow = true }) { Icon(Icons.Filled.MyLocation, "Follow playback") }
             }
@@ -671,12 +665,17 @@ internal fun BottomTransportBar(
                             }
                             SupportingText(
                                 when {
-                                    state.playing -> playbackSummary(state) + " · ${formatSpeed(speed)}"
+                                    state.playing -> playbackSummary(state)
                                     !state.busy && !state.generating && listeningEstimate > 0 ->
                                         formatListeningEstimate(listeningEstimate, speed)
                                     else -> playbackSummary(state)
                                 },
                             )
+                            if (state.playbackTotalMillis > 0 && !state.generating) {
+                                val elapsed = formatRemaining(state.playbackElapsedMillis)
+                                val total = formatRemaining(state.playbackTotalMillis)
+                                SupportingText("$elapsed / $total")
+                            }
                         }
                     }
                     if (inlineSeek && sentenceCount > 1) {
@@ -750,7 +749,7 @@ private fun PlaybackOverflowMenu(
                 )
             }
             DropdownMenuItem(
-                text = { Text("Generate") },
+                text = { Text("Generate without playing") },
                 enabled = selected != null && !state.busy && !state.playing,
                 onClick = {
                     expanded = false
@@ -960,6 +959,25 @@ private fun SideloadFailureBanner(
     }
 }
 
+@Composable
+internal fun AudioSettings(state: TtsViewModel.UiState, viewModel: TtsViewModel) {
+    DisposableEffect(viewModel) { onDispose { viewModel.stopVoicePreview() } }
+    state.selected?.let { model ->
+        if (model.parameters.isNotEmpty()) {
+            SectionHeading("Voice synthesis")
+            SupportingText(model.displayName)
+            ParameterControls(model, state.paramValues, viewModel::setParam)
+        }
+        val voiceId = state.voiceId ?: model.defaultVoiceId
+        TextButton(
+            onClick = { viewModel.toggleVoicePreview(model.modelId, voiceId) },
+            enabled = !state.busy && !state.playing && !state.generating,
+        ) { Text(if (state.previewVoice != null) "Stop preview" else "Preview audio") }
+        state.previewError?.let { SupportingText(it) }
+    }
+    AudioProcessingSettings(state, viewModel)
+}
+
 // DYNAMIC: one control per parameter the model DECLARES (descriptor.parameters - the SSOT the engine
 // filled by inspecting the model). A model with no tunable parameters (e.g. CosyVoice3) renders no
 // controls at all; a model that later adds an emotion selector shows a chooser here with NO change to
@@ -988,7 +1006,8 @@ private fun ContinuousControl(
 ) {
     val range = param.range ?: return
     Row(modifier = Modifier.fillMaxWidth()) {
-        Text(param.displayName, modifier = Modifier.weight(1f))
+        val label = if (param.id == ModelParameter.SPEED_ID) "Synthesis speed" else param.displayName
+        Text(label, modifier = Modifier.weight(1f))
         Text("%.2f".format(value), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
     }
     Slider(value = value, onValueChange = onValue, valueRange = range)
@@ -998,6 +1017,7 @@ private fun ContinuousControl(
     // adjustments... on 2 lines, looking unprofessional") - still generated from the model's own
     // declared range (SSOT), never a hardcoded control or bound.
     if (param.id != ModelParameter.SPEED_ID) return
+    SupportingText("Model range ${formatSpeedPreset(range.start)}–${formatSpeedPreset(range.endInclusive)}")
     // Only presets the model's own range actually supports - clamping out-of-range presets to
     // the boundary instead would show the same value twice (e.g. two "1.50x" segments).
     val presets = SPEED_PRESETS.filter { it in range }

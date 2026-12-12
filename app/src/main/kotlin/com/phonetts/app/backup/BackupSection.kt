@@ -79,9 +79,8 @@ fun BackupSection(showHeading: Boolean = true) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showHeading) Text("Backup", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         Text(
-            "Save your reading library, favorites, blended voices, and settings to a file you " +
-                "control, or restore from one - fully local, nothing is uploaded. " +
-                BackupDocument.WEIGHTS_NOTE,
+            "App data includes your library, favorites, mixes, settings and benchmark history. " +
+                "Back up model files separately under Voices → Downloaded → Storage.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

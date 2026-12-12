@@ -3,6 +3,7 @@ package com.phonetts.app.ui
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.hasOlderHistory
 import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
@@ -280,6 +281,11 @@ class TtsViewModel(
         ReaderPlaybackController(graph = graph, player = player, scope = viewModelScope, notifier = generationNotifier)
     private val exportController = ExportController(graph, player)
     private val sideloadController = SideloadController(graph)
+    internal val benchmarkRevision = graph.benchmarkHistory.revision
+
+    internal fun hasOlderBenchmarks(models: List<ModelDescriptor>) =
+        graph.benchmarkHistory.hasOlderHistory(models, graph.deviceName)
+
     internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
 
     private val favoritesController = FavoritesController(graph)

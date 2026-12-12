@@ -53,8 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.phonetts.app.ui.pickers.ModelPicker
-import com.phonetts.app.ui.pickers.VoicePicker
+import com.phonetts.app.ui.pickers.UnifiedVoicePicker
 import com.phonetts.app.ui.pickers.VoicePickerSheet
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
@@ -62,6 +61,8 @@ import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.metrics.BenchmarkEta
+import com.phonetts.core.metrics.ListeningTimeEstimator
+import com.phonetts.core.metrics.WordCounter
 import com.phonetts.core.store.ErrorLogEntry
 import java.text.DateFormat
 import java.util.Date
@@ -78,7 +79,11 @@ private enum class CompareMode { AB, TOURNAMENT }
  * a new screen or toggle, not default").
  */
 @Composable
-fun CompareScreen(viewModel: CompareViewModel, onUseVoice: ((String, String) -> Unit)? = null) {
+fun CompareScreen(
+    viewModel: CompareViewModel,
+    onUseVoice: ((String, String) -> Unit)? = null,
+    onOpenBenchmarks: (() -> Unit)? = null,
+) {
     val state by viewModel.state.collectAsState()
     var mode by rememberSaveable { mutableStateOf(CompareMode.AB) }
     val context = LocalContext.current
@@ -135,10 +140,13 @@ fun CompareScreen(viewModel: CompareViewModel, onUseVoice: ((String, String) -> 
                         onSaveA = { saveALauncher.launch("compare-a.wav") },
                         onSaveB = { saveBLauncher.launch("compare-b.wav") },
                     )
-                CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry, onUseVoice)
+                CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry, onUseVoice, onOpenBenchmarks)
             }
         }
         if (mode == CompareMode.AB) ComparisonActions(viewModel, state)
+        else if (!state.tournament.running && !state.tournament.complete) {
+            TournamentStart(state, viewModel::startTournament)
+        }
     }
 }
 
@@ -246,17 +254,18 @@ private fun AbCompareSection(
     onSaveA: () -> Unit,
     onSaveB: () -> Unit,
 ) {
+    var pickerSlot by rememberSaveable { mutableStateOf<CompareViewModel.Slot?>(null) }
+    val locked = state.busy || state.tournament.running
     Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
         SlotCard(
             label = "A",
             models = state.models,
             selection = state.a,
-            onSelectModel = viewModel::selectModelA,
-            onSelectVoice = viewModel::selectVoiceA,
+            onChoose = { pickerSlot = CompareViewModel.Slot.A },
             playing = state.playing == CompareViewModel.Slot.A,
             operation = clipStatus(state.generation[CompareViewModel.Slot.A], state.playback[CompareViewModel.Slot.A]),
             result = state.resultA,
-            locked = state.busy,
+            locked = locked,
             onReplay = viewModel::replayA,
             onStop = viewModel::stopPlayback,
             onSave = onSaveA,
@@ -265,18 +274,37 @@ private fun AbCompareSection(
             label = "B",
             models = state.models,
             selection = state.b,
-            onSelectModel = viewModel::selectModelB,
-            onSelectVoice = viewModel::selectVoiceB,
+            onChoose = { pickerSlot = CompareViewModel.Slot.B },
             playing = state.playing == CompareViewModel.Slot.B,
             operation = clipStatus(state.generation[CompareViewModel.Slot.B], state.playback[CompareViewModel.Slot.B]),
             result = state.resultB,
-            locked = state.busy,
+            locked = locked,
             onReplay = viewModel::replayB,
             onStop = viewModel::stopPlayback,
             onSave = onSaveB,
         )
 
+        if (state.models.isNotEmpty()) {
+            TextButton(onClick = viewModel::swapComparisonVoices, enabled = !locked && state.a != state.b) { Text("Swap A and B") }
+        }
+        if (state.text.isNotBlank() && state.a.descriptor != null && state.b.descriptor != null) {
+            val listening = remember(state.text) { ListeningTimeEstimator.estimateSeconds(WordCounter.count(state.text), 1f) * 2 }
+            SupportingText("Two clips · about ${BenchmarkEta.formatClock(listening)} to hear both")
+        }
         state.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    }
+    pickerSlot?.takeUnless { locked }?.let { slot ->
+        val selection = if (slot == CompareViewModel.Slot.A) state.a else state.b
+        val revision by viewModel.benchmarkRevision.collectAsState()
+        VoicePickerSheet(
+            models = state.models,
+            selectedModelId = selection.descriptor?.modelId,
+            selectedVoiceId = selection.voiceId,
+            favoritePairs = remember { viewModel.pickerFavorites() },
+            performance = remember(state.models, revision) { viewModel.pickerPerformance(state.models) },
+            onDismiss = { pickerSlot = null },
+            onPick = { modelId, voiceId -> viewModel.selectComparisonVoice(slot, modelId, voiceId) },
+        )
     }
 }
 
@@ -286,8 +314,7 @@ private fun SlotCard(
     label: String,
     models: List<ModelDescriptor>,
     selection: CompareViewModel.Selection,
-    onSelectModel: (ModelDescriptor) -> Unit,
-    onSelectVoice: (String) -> Unit,
+    onChoose: () -> Unit,
     playing: Boolean,
     operation: String?,
     result: CompareViewModel.ResultMetrics?,
@@ -310,14 +337,10 @@ private fun SlotCard(
             selection.descriptor?.let { SupportingText(it.displayName) }
             selection.voices.firstOrNull { it.id == selection.voiceId }?.let { SupportingText(it.name) }
         } else {
-            ModelPicker(models, selection.descriptor, onSelectModel, outlined = true, label = "Model")
-            VoicePicker(
-                voices = selection.voices,
-                selectedVoiceId = selection.voiceId,
-                onSelect = onSelectVoice,
-                outlined = true,
-                label = "Voice",
-                voiceLabel = { voice -> "${voice.name} (${voice.language})" },
+            UnifiedVoicePicker(
+                selectedModel = selection.descriptor,
+                selectedVoice = selection.voices.firstOrNull { it.id == selection.voiceId },
+                onOpen = onChoose,
             )
         }
         if (result != null) {
@@ -342,6 +365,7 @@ private fun TournamentSection(
     state: CompareViewModel.UiState,
     onSaveEntry: (String) -> Unit,
     onUseVoice: ((String, String) -> Unit)?,
+    onOpenBenchmarks: (() -> Unit)?,
 ) {
     val t = state.tournament
     val controller = viewModel.tournamentController
@@ -391,19 +415,20 @@ private fun TournamentSection(
                 RosterBuilder(
                     models = state.models,
                     roster = t.roster,
+                    unavailable = state.unavailableTournamentEntries,
                     onBrowse = { showRosterPicker = true },
                     onAddAll = { controller.addAllModels(state.models) },
                     onRemove = controller::removeEntry,
                 )
                 if (t.roster.size >= 2) {
-                    SupportingText("${tournamentRoundCount(t.roster.size)} rounds · Up to ${t.roster.size - 1} comparisons")
+                    val rounds = tournamentRoundCount(t.roster.size)
+                    val comparisons = t.roster.size - 1
+                    val roundLabel = if (rounds == 1) "round" else "rounds"
+                    val comparisonLabel = if (comparisons == 1) "comparison" else "comparisons"
+                    SupportingText("$rounds $roundLabel · Up to $comparisons $comparisonLabel")
                     val estimate = remember(t.roster, state.text) { viewModel.tournamentEstimate(t.roster, state.text) }
                     estimate?.let { WorkloadEstimate(it, original = false) }
                 }
-                Button(
-                    onClick = controller::start,
-                    enabled = !state.busy && t.roster.size >= 2 && state.text.isNotBlank(),
-                ) { Text("Start blind tournament (${t.roster.size} entries)") }
             }
         }
 
@@ -416,22 +441,39 @@ private fun TournamentSection(
 
     if (showRosterPicker && !t.running && !t.complete) {
         val modelsById = remember(state.models) { state.models.associateBy { it.modelId } }
+        val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
         VoicePickerSheet(
             models = state.models,
             selectedModelId = null,
             selectedVoiceId = null,
             favoritePairs = remember { viewModel.pickerFavorites() },
-            performance = remember(state.models) { viewModel.pickerPerformance(state.models) },
+            performance = remember(state.models, benchmarkRevision) { viewModel.pickerPerformance(state.models) },
+            hasLegacyBenchmarks = remember(state.models, benchmarkRevision) { viewModel.hasOlderBenchmarks(state.models) },
+            onOpenBenchmarks = onOpenBenchmarks,
             onDismiss = { showRosterPicker = false },
             onPick = { _, _ -> },
-            onAdd = { pairs ->
-                pairs.forEach { (modelId, voiceId) -> modelsById[modelId]?.let { controller.addEntry(it, voiceId) } }
+            roster = t.roster.map { it.descriptor.modelId to it.voiceId }.toSet(),
+            onToggleRosterVoice = { modelId, voiceId -> modelsById[modelId]?.let { controller.toggleEntry(it, voiceId) } },
+            onAddMatching = { pairs ->
+                controller.addEntries(pairs.mapNotNull { (modelId, voiceId) -> modelsById[modelId]?.let { it to voiceId } })
             },
         )
     }
 
     if (showErrorLog) {
         TournamentErrorLogDialog(errors = errors, onDismiss = { showErrorLog = false })
+    }
+}
+
+@Composable
+private fun TournamentStart(state: CompareViewModel.UiState, onStart: () -> Unit) {
+    val count = state.tournament.roster.size
+    val blocked = state.tournamentStartBlock
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.tight)) {
+            blocked?.let { SupportingText(it) }
+            Button(onClick = onStart, enabled = blocked == null) { Text("Start blind tournament ($count entries)") }
+        }
     }
 }
 
@@ -480,21 +522,22 @@ private fun formatTournamentErrorLine(
 private fun RosterBuilder(
     models: List<ModelDescriptor>,
     roster: List<CompareViewModel.TournamentEntry>,
+    unavailable: Set<String>,
     onBrowse: () -> Unit,
     onAddAll: () -> Unit,
     onRemove: (String) -> Unit,
 ) {
     if (models.isEmpty()) {
         Text("No models downloaded yet.")
-        return
-    }
-
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onBrowse) { Text("Choose voices") }
-        OutlinedButton(onClick = onAddAll) { Text("Add model defaults") }
+    } else {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onBrowse) { Text("Choose voices") }
+            OutlinedButton(onClick = onAddAll) { Text("Add model defaults") }
+        }
     }
 
     if (roster.isEmpty()) return
+    val duplicateLabels = remember(roster) { roster.groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Bracket roster (${roster.size})", style = MaterialTheme.typography.titleMedium)
         roster.forEach { entry ->
@@ -509,7 +552,10 @@ private fun RosterBuilder(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(entry.label, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(if (entry.label in duplicateLabels) "${entry.label} · ${entry.descriptor.modelId}" else entry.label)
+                    if (entry.id in unavailable) SupportingText("Unavailable")
+                }
                 OutlinedButton(onClick = { onRemove(entry.id) }) { Text("Remove") }
             }
         }
@@ -615,7 +661,7 @@ private fun BlindSlot(
         }
         TextButton(onClick = { onReplay(id) }, enabled = ready) { Text("Restart $slot") }
         Button(onClick = { onPick(slot) }, enabled = t.canPick) { Text("Choose $slot") }
-        TextButton(onClick = { onFlag(slot) }, enabled = ready) { Text(if (flagged) "Undo flag" else "Flag") }
+        TextButton(onClick = { onFlag(slot) }, enabled = ready) { Text(if (flagged) "Undo flag" else "Flag model") }
     }
 }
 
@@ -692,8 +738,7 @@ private fun FlaggedReviewSection(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Flagged models (${rows.size})", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Downvoted during this tournament. Delete one to reclaim its space, or copy the list to " +
-                "share/investigate.",
+            "Flags are saved for review. Deleting a model removes its local files.",
             style = MaterialTheme.typography.bodySmall,
         )
         rows.forEach { row ->

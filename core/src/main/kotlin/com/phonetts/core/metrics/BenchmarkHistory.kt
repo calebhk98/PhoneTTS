@@ -1,6 +1,9 @@
 package com.phonetts.core.metrics
 
 import com.phonetts.core.prefs.PreferenceStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** One persisted benchmark sample (issue #39): which engine, on which device, when, and the measured RTF. */
 data class BenchmarkRecord(
@@ -13,7 +16,7 @@ data class BenchmarkRecord(
         require(engineId.isNotBlank()) { "engineId must not be blank" }
         require(device.isNotBlank()) { "device must not be blank" }
         require(timestampMillis >= 0L) { "timestampMillis must not be negative" }
-        require(realTimeFactor >= 0.0) { "realTimeFactor must not be negative" }
+        require(realTimeFactor.isFinite() && realTimeFactor >= 0.0) { "realTimeFactor must be finite and non-negative" }
     }
 }
 
@@ -24,42 +27,68 @@ data class BenchmarkRecord(
  * run can be compared against earlier ones ([ThermalRegressionDetector]) to spot "this engine is now
  * much slower than last time" - the tell-tale of thermal throttling on a no-NPU phone.
  *
- * This whole feature is opt-in / power-user (kept OFF by default in the UI): storing history is
- * pointless unless the user turned the view on, and always-on history would confuse casual users
- * with "running 2x slower" noise. Fails closed: a corrupt/absent record reads back as an empty
- * history, and malformed lines are skipped rather than crashing the parse.
+ * User-started standardized benchmarks persist outcomes whether or not the trend view is open.
+ * Malformed records are skipped while reading history.
  */
 class BenchmarkHistory(private val store: PreferenceStore) {
+    data class Outcome(val latestSuccess: BenchmarkRecord?, val latestFailureMillis: Long?) {
+        val failed: Boolean get() = latestFailureMillis?.let { it >= (latestSuccess?.timestampMillis ?: -1L) } == true
+        val current: BenchmarkRecord? get() = latestSuccess?.takeUnless { failed }
+        val currentRtf: Double? get() = current?.realTimeFactor?.takeIf { it.isFinite() && it > 0.0 }
+    }
+
+    private val changes = MutableStateFlow(0L)
+    val revision = changes.asStateFlow()
+
     /** Appends [record] to the saved history for its engine+device, trimming to the most recent [MAX_SAMPLES]. */
+    @Synchronized
     fun record(record: BenchmarkRecord) {
-        val kept = (history(record.engineId, record.device) + record).takeLast(MAX_SAMPLES)
+        val kept =
+            (history(record.engineId, record.device) + record)
+                .sortedBy { it.timestampMillis }
+                .takeLast(MAX_SAMPLES)
         val serialized = kept.joinToString(RECORD_SEPARATOR, transform = ::encode)
         store.putString(key(record.engineId, record.device), serialized)
         addToIndex(record.engineId, record.device)
+        changes.update { it + 1 }
     }
 
     /** Persist the outcome independently so a failure cannot erase a past successful sample. */
+    @Synchronized
     fun recordFailure(
         seriesKey: String,
         device: String,
         timestampMillis: Long,
     ) {
-        store.putString(failureKey(seriesKey, device), timestampMillis.toString())
+        require(timestampMillis >= 0L)
+        val previous = failureTimestamp(seriesKey, device)
+        if (previous == null || timestampMillis > previous) {
+            store.putString(failureKey(seriesKey, device), timestampMillis.toString())
+        }
+        addToIndex(seriesKey, device)
+        changes.update { it + 1 }
     }
 
     fun latestAttemptFailed(
         seriesKey: String,
         device: String,
-    ): Boolean {
-        val failure = store.getString(failureKey(seriesKey, device))?.toLongOrNull() ?: return false
-        val success = history(seriesKey, device).lastOrNull()?.timestampMillis ?: -1L
-        return failure >= success
-    }
+    ): Boolean = outcome(seriesKey, device).failed
+
+    @Synchronized
+    fun outcome(
+        seriesKey: String,
+        device: String,
+    ): Outcome = Outcome(history(seriesKey, device).lastOrNull(), failureTimestamp(seriesKey, device))
+
+    fun failureTimestamp(
+        seriesKey: String,
+        device: String,
+    ): Long? = store.getString(failureKey(seriesKey, device))?.toLongOrNull()?.takeIf { it >= 0L }
 
     fun currentMeasurement(
         seriesKey: String,
         device: String,
-    ): BenchmarkRecord? = history(seriesKey, device).lastOrNull()?.takeUnless { latestAttemptFailed(seriesKey, device) }
+    ): BenchmarkRecord? = outcome(seriesKey, device).current
 
     private fun failureKey(
         seriesKey: String,
@@ -78,8 +107,8 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     }
 
     /**
-     * Every `(engineId, device)` pair that currently has at least one saved sample, in no particular
-     * order. Backed by a small separate index (updated alongside [record]/[replaceHistory]/[clear])
+     * Every indexed (series, device) with saved samples or a failure. The index is maintained by
+     * [record], [recordFailure], [replaceHistory], and [clear]
      * so a caller that doesn't already know which engine+device pairs to ask about - e.g. a full
      * backup export (issue #149) - can enumerate every saved history without [PreferenceStore]
      * gaining Android-style key-listing.
@@ -96,9 +125,10 @@ class BenchmarkHistory(private val store: PreferenceStore) {
      * that actually match [engineId]/[device] are kept), sorted oldest-first and trimmed to the most
      * recent [MAX_SAMPLES] - the same invariant [record] maintains one append at a time. Used by
      * backup restore (issue #149), where a whole saved history is written back at once rather than
-     * incrementally measured; every other caller should keep using [record]. An empty [records]
-     * behaves like [clear].
+     * incrementally measured. An empty [records] removes successful samples and preserves any
+     * failure. [clear] removes the whole series.
      */
+    @Synchronized
     fun replaceHistory(
         engineId: String,
         device: String,
@@ -106,23 +136,35 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     ) {
         val matching = records.filter { it.engineId == engineId && it.device == device }
         if (matching.isEmpty()) {
-            clear(engineId, device)
+            store.remove(key(engineId, device))
+            if (failureTimestamp(engineId, device) == null) removeFromIndex(engineId, device)
+            changes.update { it + 1 }
             return
         }
         val kept = matching.sortedBy { it.timestampMillis }.takeLast(MAX_SAMPLES)
         val serialized = kept.joinToString(RECORD_SEPARATOR, transform = ::encode)
         store.putString(key(engineId, device), serialized)
         addToIndex(engineId, device)
+        changes.update { it + 1 }
     }
 
     /** Forgets the saved history for [engineId] on [device]. A no-op if none was recorded. */
+    @Synchronized
     fun clear(
         engineId: String,
         device: String,
     ) {
         store.remove(key(engineId, device))
-        val remaining = allKeys().filterNot { it == engineId to device }
-        store.putStringSet(INDEX_KEY, remaining.map { (e, d) -> indexEntry(e, d) }.toSet())
+        store.remove(failureKey(engineId, device))
+        removeFromIndex(engineId, device)
+        changes.update { it + 1 }
+    }
+
+    private fun removeFromIndex(
+        engineId: String,
+        device: String,
+    ) {
+        store.putStringSet(INDEX_KEY, store.getStringSet(INDEX_KEY) - indexEntry(engineId, device))
     }
 
     private fun addToIndex(
@@ -145,15 +187,7 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         if (parts.size != FIELD_COUNT) return null
         val timestamp = parts[0].toLongOrNull() ?: return null
         val rtf = parts[1].toDoubleOrNull() ?: return null
-        // `rtf < 0.0` looks like it rejects a negative value, but NaN fails EVERY relational
-        // comparison (NaN < 0.0 is false, same as NaN >= 0.0), so a stored "NaN" - which
-        // toDoubleOrNull happily parses - used to slip past this guard and reach
-        // BenchmarkRecord's `require(realTimeFactor >= 0.0)`, which throws instead of failing
-        // closed. Mirroring that exact require() condition here (rather than its negation) rejects
-        // NaN the same way the constructor would, restoring this function's own contract: a
-        // malformed/corrupt line is skipped, never a thrown exception (bug: Browse RTF sort crash -
-        // history() feeds HfBrowseViewModel.rtfEstimates, called on every Browse recompute).
-        if (timestamp < 0L || !(rtf >= 0.0)) return null
+        if (timestamp < 0L || !rtf.isFinite() || rtf < 0.0) return null
         return BenchmarkRecord(engineId, device, timestamp, rtf)
     }
 

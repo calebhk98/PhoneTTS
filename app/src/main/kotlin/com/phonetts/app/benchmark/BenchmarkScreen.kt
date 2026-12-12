@@ -35,7 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
+import com.phonetts.app.ui.pickers.VoicePickerSheet
 import com.phonetts.core.format.ByteFormat
 import com.phonetts.core.metrics.BenchmarkEta
 
@@ -50,6 +52,35 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
     val state by viewModel.state.collectAsState()
     val clipboard = LocalClipboardManager.current
     var filter by remember { mutableStateOf(ResultFilter.ALL) }
+    var showModels by remember { mutableStateOf(false) }
+    val catalogRevision by viewModel.catalogRevision.collectAsState()
+    val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
+    val models = remember(catalogRevision) { viewModel.modelsForPicker() }
+    val performance = remember(models, benchmarkRevision) { viewModel.performance(models) }
+
+    if (showModels) {
+        var selected by remember { mutableStateOf(emptySet<Pair<String, String>>()) }
+        VoicePickerSheet(
+            models = models,
+            selectedModelId = null,
+            selectedVoiceId = null,
+            favoritePairs = emptySet(),
+            onPick = { _, _ -> },
+            onDismiss = { showModels = false },
+            performance = performance,
+            roster = selected,
+            onToggleRosterVoice = { modelId, voiceId ->
+                val key = modelId to voiceId
+                selected = if (key in selected) selected - key else selected + key
+            },
+            onAddMatching = { selected = selected + it },
+            confirmSelection = {
+                showModels = false
+                viewModel.runSelected(selected.map { it.first }.toSet())
+            },
+            benchmarkModelPicker = true,
+        )
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
@@ -57,7 +88,16 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
     ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = viewModel::run, enabled = !state.running) {
-                Text(if (state.running) "Running…" else "Run benchmarks")
+                Text(if (state.running) "Running…" else "Benchmark all")
+            }
+            OutlinedButton(onClick = { showModels = true }, enabled = !state.running && models.isNotEmpty()) {
+                Text("Choose models")
+            }
+            OutlinedButton(onClick = viewModel::benchmarkMissing, enabled = !state.running && performance.values.any { it.rtf == null && !it.failed }) {
+                Text("Benchmark untested")
+            }
+            if (performance.values.any { it.failed }) {
+                OutlinedButton(onClick = viewModel::retryFailures, enabled = !state.running) { Text("Retest failed models") }
             }
             OutlinedButton(
                 onClick = { clipboard.setText(AnnotatedString(viewModel.resultsAsMarkdown())) },
@@ -75,6 +115,11 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
             Text(if (state.running) "$elapsed elapsed · ~$original originally · ~$remaining left" else "Original estimate ~$original")
         }
 
+        TextButton(onClick = viewModel::toggleHistory) {
+            Text(if (state.showHistory) "Hide speed trend" else "Speed trend")
+        }
+        if (state.showHistory) SpeedTrendSection(state.rows)
+
         if (state.rows.isNotEmpty()) {
             ResultControls(
                 sort = state.sort,
@@ -86,9 +131,6 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ResultFilter.entries.forEach { option ->
                     FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option.label) })
-                }
-                if (state.rows.any { !it.ok }) {
-                    TextButton(onClick = viewModel::retryFailures, enabled = !state.running) { Text("Retest failures") }
                 }
             }
             val duplicateNames = remember(state.rows) {
@@ -111,12 +153,7 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
             }
         }
 
-        // Power-user, OFF by default (issue #39): a hidden toggle reveals the persisted speed-trend /
-        // thermal-throttling note so casual users aren't confused by normal run-to-run variance.
-        TextButton(onClick = viewModel::toggleHistory) {
-            Text(if (state.showHistory) "Hide speed-trend (advanced)" else "Show speed-trend (advanced)")
-        }
-        if (state.showHistory) SpeedTrendSection(state.rows)
+
     }
 }
 
@@ -210,7 +247,10 @@ private fun BenchmarkResultCard(
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(row.displayName, style = MaterialTheme.typography.titleMedium)
-            if (disambiguate) Text(row.modelId, style = MaterialTheme.typography.bodySmall)
+            Text(
+                listOfNotNull(row.engineId.takeIf { it.isNotBlank() }, row.modelId.takeIf { disambiguate }).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Paragraph),
+            )
             if (row.ok) {
                 val throughput = row.realTimeFactor.takeIf { it > 0.0 && it.isFinite() }?.let { " · %.2f× real-time throughput".format(1.0 / it) }
                 Text("RTF ${fmt(row.realTimeFactor)}${throughput.orEmpty()}")

@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -131,9 +132,16 @@ private fun ListeningSection(state: StatsViewModel.UiState) {
                 if (state.topPlayedModels.isNotEmpty()) {
                     HorizontalDivider()
                     ListItem(headlineContent = { Text("Most played", fontWeight = FontWeight.Bold) })
+                    val totalPlays = state.usage.playCountByModelId.values.sum().coerceAtLeast(1L)
                     state.topPlayedModels.forEach { row ->
                         ListItem(
                             headlineContent = { Text(row.displayName) },
+                            supportingContent = {
+                                LinearProgressIndicator(
+                                    progress = { (row.playCount.toDouble() / totalPlays).toFloat().coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            },
                             trailingContent = { Text("${formatCount(row.playCount)} plays") },
                             modifier = MergedListItem,
                         )
