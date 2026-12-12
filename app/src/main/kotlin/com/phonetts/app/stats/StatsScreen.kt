@@ -167,8 +167,7 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
         SectionHeader("Benchmarks")
         if (state.benchmarkTrends.isEmpty()) {
             EmptyStateCard(
-                "No benchmark history on this device yet. Run the Benchmarks screen (with history " +
-                    "turned on) to start tracking speed trends per engine.",
+                "Run Benchmarks to record model performance on this device.",
             )
             return@Column
         }
@@ -178,7 +177,10 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
                     if (index > 0) HorizontalDivider()
                     ListItem(
                         headlineContent = { Text(row.displayName) },
-                        supportingContent = { Text("${row.sampleCount} sample(s) · ${trendLabel(row)}") },
+                        supportingContent = {
+                            val lastAttempt = if (row.latestAttemptFailed) " · Latest attempt failed" else ""
+                            Text("${row.sampleCount} samples · ${trendLabel(row)}$lastAttempt")
+                        },
                         trailingContent = { Text("${fmt2(row.latestRealTimeFactor)}×") },
                         modifier = MergedListItem,
                     )

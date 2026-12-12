@@ -114,6 +114,7 @@ class TournamentController(
     private val generationLock = Mutex()
     private var prefetchJob: Job? = null
     private var replayJob: Job? = null
+    private val auditionLock = Mutex()
     private var prefetchOrder: List<String> = emptyList()
 
     // Spare ("banked") seconds available for prefetching: credited as the user listens/replays,
@@ -290,17 +291,18 @@ class TournamentController(
      */
     fun replayEntry(entryId: String) {
         if (entryId !in entryAudio) return
+        val state = currentState()
+        if (!state.complete && activeSlot(entryId) == null) return
         bankedSeconds += entryAudioSeconds[entryId] ?: 0.0
         schedulePrefetch()
         stopAudition()
-        replayJob = runScope?.launch {
-            playSlot(activeSlot(entryId), entryId)
-        }
+        replayJob = runScope?.launch { auditionLock.withLock { playSlot(activeSlot(entryId), entryId) } }
     }
 
     fun stopAudition() {
         replayJob?.cancel()
         replayJob = null
+        update { it.copy(playbackId = null, playingSlot = null, playback = it.playback.cancelActive()) }
     }
 
     private fun activeSlot(entryId: String): Int? =
@@ -359,8 +361,8 @@ class TournamentController(
         finish(bracket)
     }
 
-    // Generate + play each side through the shared [generate]/[play] functions (each side may already
-    // be cached by the prefetch pump, in which case generation returns instantly), then wait for
+    // Prepare both clips independently of audition. Cache hits from the prefetch pump are immediate.
+    // Wait for
     // [pickWinner] - UNLESS one (or both) sides failed to generate, in which case the working side is
     // auto-advanced without a pick (issue: "auto-fail a failing voice") so one bad voice never blocks
     // the whole bracket. Only anonymized slot numbers/ids/flags ever reach [update], never a label.
@@ -387,12 +389,7 @@ class TournamentController(
         presentedEntries += s1.id
         presentedEntries += s2.id
         val aReady = ensureGenerated(s1.payload)
-        val bReady = auditionWhile({ audible ->
-            if (aReady) playSlot(1, s1.id, audible)
-        }) {
-            ensureGenerated(s2.payload).also { schedulePrefetch() }
-        }
-        if (bReady) playSlot(2, s2.id)
+        val bReady = ensureGenerated(s2.payload)
 
         if (aReady && bReady) {
             onBothReady(s1.id, s2.id, round)
@@ -449,14 +446,12 @@ class TournamentController(
     private suspend fun playSlot(
         slot: Int?,
         entryId: String,
-        onAudible: () -> Unit = {},
     ) {
         trace("cache hit tournament contender=$entryId")
         val id = UUID.randomUUID().toString()
         val runId = currentState().operationId
         update { it.copy(playbackId = id, playingSlot = null, playback = it.playback.cancelActive()) }
         val onPhase: (PlaybackPhase, Throwable?) -> Unit = { phase, failure ->
-            if (phase == PlaybackPhase.PLAYING) onAudible()
             failure?.let { errorLog.recordFailure("tournament", it, FailureContext.PLAYING, operationId = runId) }
             update {
                 if (it.operationId != runId || it.playbackId != id) it

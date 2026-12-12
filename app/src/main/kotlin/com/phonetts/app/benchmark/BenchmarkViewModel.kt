@@ -12,12 +12,14 @@ import com.phonetts.core.metrics.BenchmarkEta
 import com.phonetts.core.metrics.BenchmarkMetrics
 import com.phonetts.core.metrics.BenchmarkProgress
 import com.phonetts.core.metrics.BenchmarkRecord
+import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.core.metrics.RtfEstimator
 import com.phonetts.core.metrics.RtfResult
 import com.phonetts.core.metrics.ThermalRegressionDetector
 import com.phonetts.core.metrics.WordCounter
 import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.registry.ModelUsage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -336,6 +338,8 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         estimatedRam: Long?,
         error: Throwable,
     ): Row {
+        if (error is CancellationException) throw error
+        graph.benchmarkHistory.recordFailure(ModelBenchmark.key(descriptor), graph.deviceName, System.currentTimeMillis())
         val message = graph.durableErrorLog.persistFailure(
             "benchmark", error, FailureContext.GENERATING, "${descriptor.displayName} (${descriptor.modelId}), voice=${descriptor.defaultVoiceId}",
         )
@@ -348,8 +352,9 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         rtf: Double,
     ): String? {
         val device = graph.deviceName
-        graph.benchmarkHistory.record(BenchmarkRecord(descriptor.engineId, device, System.currentTimeMillis(), rtf))
-        val history = graph.benchmarkHistory.history(descriptor.engineId, device)
+        val key = ModelBenchmark.key(descriptor)
+        graph.benchmarkHistory.record(BenchmarkRecord(key, device, System.currentTimeMillis(), rtf))
+        val history = graph.benchmarkHistory.history(key, device)
         val regression = ThermalRegressionDetector.detect(history) ?: return null
         return "~%.1fx slower than your last benchmark - likely thermal throttling".format(regression.slowdownRatio)
     }

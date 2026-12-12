@@ -38,6 +38,22 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         addToIndex(record.engineId, record.device)
     }
 
+    /** Persist the outcome independently so a failure cannot erase a past successful sample. */
+    fun recordFailure(seriesKey: String, device: String, timestampMillis: Long) {
+        store.putString(failureKey(seriesKey, device), timestampMillis.toString())
+    }
+
+    fun latestAttemptFailed(seriesKey: String, device: String): Boolean {
+        val failure = store.getString(failureKey(seriesKey, device))?.toLongOrNull() ?: return false
+        val success = history(seriesKey, device).lastOrNull()?.timestampMillis ?: -1L
+        return failure >= success
+    }
+
+    fun currentMeasurement(seriesKey: String, device: String): BenchmarkRecord? =
+        history(seriesKey, device).lastOrNull()?.takeUnless { latestAttemptFailed(seriesKey, device) }
+
+    private fun failureKey(seriesKey: String, device: String) = "benchmark_failure.$seriesKey|$device"
+
     /** The saved samples for [engineId] on [device], oldest first; empty when nothing valid is stored. */
     fun history(
         engineId: String,

@@ -7,6 +7,7 @@ import com.phonetts.core.download.hf.DiagnosticsKind
 import com.phonetts.core.download.hf.DownloadDiagnosticsLog
 import com.phonetts.core.metrics.BenchmarkHistory
 import com.phonetts.core.metrics.BenchmarkRecord
+import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.core.prefs.ResourceUsageStore
 import com.phonetts.core.registry.ModelManager
 import com.phonetts.core.store.FavoritesStore
@@ -50,6 +51,7 @@ data class BenchmarkTrendRow(
     val sampleCount: Int,
     val firstRealTimeFactor: Double,
     val latestRealTimeFactor: Double,
+    val latestAttemptFailed: Boolean = false,
 )
 
 /** A compact summary of the persisted download-diagnostics log (issue: "download health") - counts
@@ -144,11 +146,15 @@ class StatsViewModel(
                 )
             }
 
-        val engineDisplayNames = modelUsage.associate { it.descriptor.engineId to it.descriptor.displayName }
-        val trends =
-            modelUsage.map { it.descriptor.engineId }.distinct().mapNotNull { engineId ->
-                trendRowFor(engineId, engineDisplayNames[engineId] ?: engineId)
-            }
+        val attributed = modelUsage.mapNotNull { usage ->
+            val model = usage.descriptor
+            trendRowFor(ModelBenchmark.key(model), model.displayName)
+        }
+        val legacy = benchmarkHistory.allKeys().mapNotNull { (key, device) ->
+            if (device != deviceName || ModelBenchmark.isModelSeries(key)) return@mapNotNull null
+            trendRowFor(key, "$key · Legacy engine history")
+        }
+        val trends = attributed + legacy
 
         val diagnostics = downloadDiagnosticsLog.entries()
         val downloadHealth =
@@ -189,6 +195,7 @@ class StatsViewModel(
             sampleCount = history.size,
             firstRealTimeFactor = history.first().realTimeFactor,
             latestRealTimeFactor = history.last().realTimeFactor,
+            latestAttemptFailed = benchmarkHistory.latestAttemptFailed(engineId, deviceName),
         )
     }
 

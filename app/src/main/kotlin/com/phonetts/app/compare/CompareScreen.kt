@@ -370,6 +370,7 @@ private fun TournamentSection(
                     t = t,
                     onPick = controller::pickWinner,
                     onReplay = controller::replayEntry,
+                    onStopAudition = controller::stopAudition,
                     onFlag = controller::flagSlot,
                 )
                 OutlinedButton(onClick = controller::stop) { Text("Cancel tournament") }
@@ -522,12 +523,13 @@ private fun ActiveMatchCard(
     t: CompareViewModel.TournamentUiState,
     onPick: (Int) -> Unit,
     onReplay: (String) -> Unit,
+    onStopAudition: () -> Unit,
     onFlag: (Int) -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(PhoneTtsLayout.cardPadding), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(roundHeadline(t), style = MaterialTheme.typography.titleMedium)
-            BlindSlotsRow(t, onPick, onReplay, onFlag)
+            BlindSlotsRow(t, onPick, onReplay, onStopAudition, onFlag)
         }
     }
 }
@@ -547,6 +549,7 @@ private fun BlindSlotsRow(
     t: CompareViewModel.TournamentUiState,
     onPick: (Int) -> Unit,
     onReplay: (String) -> Unit,
+    onStopAudition: () -> Unit,
     onFlag: (Int) -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -561,6 +564,7 @@ private fun BlindSlotsRow(
             canPick = t.canPick,
             onPick = onPick,
             onReplay = onReplay,
+            onStopAudition = onStopAudition,
             onFlag = onFlag,
         )
         BlindSlot(
@@ -574,6 +578,7 @@ private fun BlindSlotsRow(
             canPick = t.canPick,
             onPick = onPick,
             onReplay = onReplay,
+            onStopAudition = onStopAudition,
             onFlag = onFlag,
         )
     }
@@ -598,13 +603,17 @@ private fun BlindSlot(
     canPick: Boolean,
     onPick: (Int) -> Unit,
     onReplay: (String) -> Unit,
+    onStopAudition: () -> Unit,
     onFlag: (Int) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val label = "Voice $slot · ${clipStatus(generation, playback) ?: "Queued"}"
         Text(label, style = MaterialTheme.typography.bodyMedium)
         Button(onClick = { onPick(slot) }, enabled = canPick) { Text("Choose $slot") }
-        OutlinedButton(onClick = { entryId?.let(onReplay) }, enabled = ready && !playing) { Text("Replay $slot") }
+        OutlinedButton(
+            onClick = { if (playing) onStopAudition() else entryId?.let(onReplay) },
+            enabled = ready,
+        ) { Text(if (playing) "Stop $slot" else "Play $slot") }
         OutlinedButton(onClick = { onFlag(slot) }, enabled = ready) {
             Text(if (flagged) "Flagged - undo" else "Flag as bad")
         }

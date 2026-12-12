@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.metrics.BenchmarkHistory
+import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.core.model.InstalledModelFacts
 import com.phonetts.core.model.ManageModelFacts
 import com.phonetts.core.model.Origin
@@ -280,15 +281,15 @@ class ModelManagementViewModel(
             descriptor = usage.descriptor,
             sizeBytes = usage.sizeBytes,
             observedPeakRamBytes = resourceUsage.observedPeakRam(usage.descriptor.modelId),
-            measuredRealTimeFactors = measuredRealTimeFactors(usage.descriptor.engineId),
+            measuredRealTimeFactors = measuredRealTimeFactors(ModelBenchmark.key(usage.descriptor)),
         )
 
     // Empty (never a fabricated sample) when history isn't wired in yet (see the class kdoc NOTE)
     // or this device has no recorded runs for this engine.
-    private fun measuredRealTimeFactors(engineId: String): List<Double> {
+    private fun measuredRealTimeFactors(seriesKey: String): List<Double> {
         val history = benchmarkHistory ?: return emptyList()
         if (deviceName.isBlank()) return emptyList()
-        return history.history(engineId, deviceName).map { it.realTimeFactor }
+        return history.history(seriesKey, deviceName).map { it.realTimeFactor }
     }
 
     fun delete(modelId: String) {
