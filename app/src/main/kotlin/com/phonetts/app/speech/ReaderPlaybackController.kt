@@ -1,5 +1,10 @@
 package com.phonetts.app.speech
 
+import com.phonetts.core.audio.transform.TempoStretch
+import com.phonetts.core.speech.PlaybackPhase
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.isActive
 import com.phonetts.core.metrics.SynthesisOperation
 import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.diagnostics.recordFailure
@@ -34,7 +39,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * The main reader's transport + generation, rebuilt on [SpeechSession] (mission: adopt core/speech,
@@ -75,6 +79,7 @@ class ReaderPlaybackController(
         val text: String,
         val paramValues: Map<String, Float>,
         val longDocumentMode: Boolean,
+        val libraryDocumentId: String? = null,
     ) {
         val speed: Float get() = SynthesisParams(paramValues).speed
     }
@@ -95,10 +100,16 @@ class ReaderPlaybackController(
         val currentSentenceIndex: Int? = null,
         val playbackElapsedMillis: Long = 0,
         val playbackTotalMillis: Long = 0,
+        val playbackTotalExact: Boolean = false,
+        val playbackPositionKnown: Boolean = false,
+        val buffering: Boolean = false,
+        val bufferedMillis: Long = 0,
+        val playbackCompleted: Boolean = false,
         val stats: GenerationStats? = null,
         val status: String? = null,
         val playbackFailure: String? = null,
         val resumeSentenceIndex: Int? = null,
+        val resumeDocumentId: String? = null,
     )
 
     private val mutableState = MutableStateFlow(State())
@@ -117,8 +128,14 @@ class ReaderPlaybackController(
         val fromSentence: Int,
         val session: SpeechSession,
         val sampleRate: Int,
+        val engineId: String,
+        val documentId: String,
+        val libraryDocumentId: String?,
     ) {
         var lastRecordedSamples = 0L
+        var timeline: ListeningTimeline? = null
+        var readRecorded = false
+        var completionRecorded = false
 
         val chunkIndex = SentenceChunkIndex()
 
@@ -137,6 +154,19 @@ class ReaderPlaybackController(
             if (available == 0) 0 else chunkIndex.sentenceAt(available - 1, available) + 1
 
         fun sampleCountUpTo(localIndex: Int): Long = session.producer.audio.sampleCountUpTo(localIndex)
+    }
+
+    private class ListeningTimeline(
+        firstChunk: Int,
+        val tempo: TempoStretch?,
+        val originalEstimateMillis: Long,
+        val fromSegment: Int,
+        val remainingSegments: Int,
+    ) {
+        var countedChunks = firstChunk
+        var bufferedFrames = 0L
+        var playedFrames: Long? = null
+        @Volatile var finished = false
     }
 
     @Volatile
@@ -173,27 +203,34 @@ class ReaderPlaybackController(
         outputSink: AudioSink,
         onEngineLoaded: (ModelDescriptor) -> Unit,
         onModelLoaded: (String?) -> Unit,
+        tempoFactor: Float? = null,
     ) {
         val key = keyFor(selection)
-        setTotalEstimate(selection, startSentenceIndex)
-        val reusable = attempt?.takeIf { it.key == key }
+        val estimate = listeningEstimate(selection, startSentenceIndex, tempoFactor)
+        val reusable = attempt?.takeIf { it.key == key && it.documentId == documentId }
         val offset = reusable?.bufferIndexFor(startSentenceIndex)
         if (reusable != null && offset != null) {
             if (offset < reusable.session.producer.ready.value) {
                 traceSpeech("cache hit reader model=${selection.descriptor.modelId} sentence=$startSentenceIndex")
             }
-            playAttempt(reusable, outputSink, offset)
+            playAttempt(reusable, outputSink, offset, estimate)
             return
         }
-        val fresh = createAttempt(selection, startSentenceIndex)
+        val fresh = createAttempt(selection, startSentenceIndex, documentId)
         mutableState.update { it.copy(status = null, stats = null) }
-        playAttempt(fresh, outputSink, index = 0)
+        playAttempt(fresh, outputSink, index = 0, estimate)
         launchGeneration(fresh, selection, startSentenceIndex, documentId, onEngineLoaded, onModelLoaded)
     }
 
-    private fun playAttempt(target: Attempt, sink: AudioSink, index: Int) {
+    private fun playAttempt(target: Attempt, sink: AudioSink, index: Int, estimate: ListeningEstimate) {
+        val timeline = estimate.timeline(index, target.fromSentence)
+        resetListeningClock(estimate.millis)
+        target.timeline = timeline
+        target.readRecorded = false
+        target.completionRecorded = false
         mutableState.update { it.copy(playbackFailure = null) }
-        player.play(target.session, sink, index, subject = "reader ${target.key.modelId}") { _, error ->
+        player.play(target.session, sink, index, subject = "reader ${target.key.modelId}") { phase, error ->
+            if (phase == PlaybackPhase.COMPLETED) timeline.finished = true
             if (error == null) return@play
             val message = graph.durableErrorLog.recordFailure("reader", error, FailureContext.PLAYING, target.key.modelId)
             if (attempt === target) mutableState.update { it.copy(playbackFailure = message) }
@@ -208,7 +245,10 @@ class ReaderPlaybackController(
         onEngineLoaded: (ModelDescriptor) -> Unit,
         onModelLoaded: (String?) -> Unit,
     ) {
-        val fresh = createAttempt(selection, startSentenceIndex = 0)
+        val fresh = createAttempt(selection, startSentenceIndex = 0, documentId)
+        val estimate = listeningEstimate(selection, startSegment = 0, tempoFactor = null)
+        fresh.timeline = estimate.timeline(index = 0, generationStart = 0)
+        resetListeningClock(estimate.millis)
         mutableState.update { it.copy(status = null, playbackFailure = null, stats = null) }
         launchGeneration(fresh, selection, startSentenceIndex = 0, documentId, onEngineLoaded, onModelLoaded)
     }
@@ -232,8 +272,11 @@ class ReaderPlaybackController(
         rememberPosition(descriptor, voiceId, speed, documentId)
         player.stop(attempt?.session)
         notifier.clear()
+        attempt?.timeline = null
         mutableState.update {
-            it.copy(playbackElapsedMillis = 0, playbackTotalMillis = 0, currentSentenceIndex = null)
+            it.copy(playbackElapsedMillis = 0, playbackTotalMillis = 0, currentSentenceIndex = null,
+                playbackTotalExact = false, playbackPositionKnown = false, buffering = false, playbackCompleted = false,
+                bufferedMillis = 0)
         }
     }
 
@@ -260,6 +303,10 @@ class ReaderPlaybackController(
             current.session.close()
         }
         attempt = null
+        mutableState.update {
+            it.copy(playing = false, paused = false, generating = false, sentencesReady = 0,
+                playbackFailure = null, stats = null, status = null)
+        }
     }
 
     private fun keyFor(selection: Selection) =
@@ -268,11 +315,15 @@ class ReaderPlaybackController(
     private fun createAttempt(
         selection: Selection,
         startSentenceIndex: Int,
+        documentId: String,
     ): Attempt {
         val descriptor = selection.descriptor
         val audio = newGeneratedAudio(descriptor, selection.longDocumentMode)
         val session = SpeechSession(scope, Dispatchers.IO, descriptor.sampleRate, audio)
-        val fresh = Attempt(keyFor(selection), startSentenceIndex, session, descriptor.sampleRate)
+        val fresh = Attempt(
+            keyFor(selection), startSentenceIndex, session, descriptor.sampleRate, descriptor.engineId,
+            documentId, selection.libraryDocumentId,
+        )
         val previous = attempt
         if (previous != null && previous !== fresh) previous.session.close()
         attempt = fresh
@@ -384,8 +435,6 @@ class ReaderPlaybackController(
             recordFailure(attempt, descriptor, voiceId, paramValues, documentId, error)
             return false
         }
-        graph.documentMemory.forget(documentId)
-        mutableState.update { it.copy(resumeSentenceIndex = null) }
         statsRecorder.recordGeneration(effectiveText)
         return true
     }
@@ -413,6 +462,7 @@ class ReaderPlaybackController(
             it.copy(
                 status = status,
                 resumeSentenceIndex = resumeIndex.takeIf { idx -> idx > 0 },
+                resumeDocumentId = documentId,
             )
         }
     }
@@ -424,12 +474,12 @@ class ReaderPlaybackController(
         documentId: String?,
     ) {
         val a = attempt ?: return
-        if (descriptor == null || voiceId == null || documentId == null) return
+        if (descriptor == null || voiceId == null || documentId == null || a.timeline?.finished == true) return
         val snapshot = a.session.state.value
         val heard = a.documentSentence(snapshot.currentSentence, snapshot.sentencesReady)
         if (heard <= 0) return
         graph.documentMemory.record(DocumentPosition(documentId, descriptor.engineId, voiceId, speed, heard, descriptor.modelId))
-        mutableState.update { it.copy(resumeSentenceIndex = heard) }
+        mutableState.update { it.copy(resumeSentenceIndex = heard, resumeDocumentId = documentId) }
     }
 
     // One collector per Attempt, for its whole lifetime - reused across every seek within the same
@@ -439,16 +489,20 @@ class ReaderPlaybackController(
         progressJob?.cancel()
         progressJob =
             scope.launch {
+                launch {
+                    while (isActive) {
+                        updateListeningTimeline(attempt)
+                        delay(POSITION_POLL_MILLIS)
+                    }
+                }
                 var wasActive = false
                 attempt.session.state.collect { s ->
                     val active = s.isPlaying || s.isPaused
-                    val elapsedSamples = attempt.sampleCountUpTo(s.currentSentence)
                     // A run just ended (natural completion, a barge-in from another screen, or an
                     // explicit stop) - checkpoint listening time here so every ending is counted
                     // exactly once, not just an explicit Stop tap.
                     if (wasActive && !active) checkpointListening(attempt, s.currentSentence)
                     wasActive = active
-                    val elapsedMillis = if (attempt.sampleRate > 0) elapsedSamples * MILLIS_PER_SECOND / attempt.sampleRate else 0L
                     mutableState.update {
                         it.copy(
                             playing = s.isPlaying,
@@ -457,11 +511,56 @@ class ReaderPlaybackController(
                             sentencesReady = attempt.readySentenceCount(s.sentencesReady),
                             currentSentenceIndex =
                                 if (active) attempt.documentSentence(s.currentSentence, s.sentencesReady) else null,
-                            playbackElapsedMillis = if (active) elapsedMillis else it.playbackElapsedMillis,
                         )
                     }
                 }
             }
+    }
+
+    private fun updateListeningTimeline(attempt: Attempt) {
+        if (this.attempt !== attempt) return
+        val session = attempt.session.state.value
+        val timeline = attempt.timeline ?: return
+        val head = player.playbackHead(attempt.session)
+        val audio = attempt.session.producer.audio
+        val count = audio.count.value
+        while (timeline.countedChunks < count) {
+            val index = timeline.countedChunks++
+            val samples = (audio.sampleCountUpTo(index + 1) - audio.sampleCountUpTo(index)).toInt()
+            timeline.bufferedFrames += timeline.tempo?.outputSampleCount(samples, attempt.sampleRate)?.toLong() ?: samples.toLong()
+        }
+        val bufferedMillis = timeline.bufferedFrames * MILLIS_PER_SECOND / attempt.sampleRate
+        val frames = if (timeline.finished) timeline.bufferedFrames else head?.playedFrames ?: timeline.playedFrames
+        timeline.playedFrames = frames
+        val elapsed = frames?.let { it * MILLIS_PER_SECOND / attempt.sampleRate } ?: 0
+        val waiting = session.isPlaying && !session.isComplete &&
+            session.currentSentence >= session.sentencesReady && (head == null || head.playedFrames >= head.writtenFrames)
+        val readySegments = (attempt.readySentenceCount(count) - timeline.fromSegment).coerceIn(0, timeline.remainingSegments)
+        val remainingFraction = 1.0 - readySegments.toDouble() / timeline.remainingSegments
+        val estimatedTotal = bufferedMillis + (timeline.originalEstimateMillis * remainingFraction).toLong()
+        mutableState.update {
+            it.copy(
+                playbackElapsedMillis = elapsed,
+                playbackPositionKnown = frames != null,
+                playbackTotalMillis = if (session.isComplete) bufferedMillis else estimatedTotal,
+                playbackTotalExact = session.isComplete,
+                buffering = waiting,
+                bufferedMillis = (bufferedMillis - elapsed).coerceAtLeast(0L),
+                playbackCompleted = timeline.finished,
+            )
+        }
+        if (timeline.finished && !attempt.completionRecorded) {
+            attempt.completionRecorded = true
+            val key = attempt.key
+            graph.documentMemory.record(
+                DocumentPosition(attempt.documentId, attempt.engineId, key.voiceId, SynthesisParams(key.paramValues).speed, 0, key.modelId),
+            )
+            mutableState.update { it.copy(resumeSentenceIndex = null, resumeDocumentId = attempt.documentId) }
+        }
+        if (frames != null && frames > 0 && !attempt.readRecorded) {
+            attempt.readRecorded = true
+            scope.launch(Dispatchers.IO) { graph.documentLibrary.markRead(attempt.libraryDocumentId ?: attempt.documentId, System.currentTimeMillis()) }
+        }
     }
 
     private fun checkpointListening(
@@ -476,14 +575,28 @@ class ReaderPlaybackController(
         statsRecorder.recordListening(attempt.key.modelId, millis)
     }
 
-    private fun setTotalEstimate(
-        selection: Selection,
-        startSentenceIndex: Int,
-    ) {
-        val effectiveText = sentencesFrom(selection.text, startSentenceIndex)
-        val seconds = ListeningTimeEstimator.estimateSeconds(WordCounter.count(effectiveText), selection.speed)
+    private data class ListeningEstimate(val millis: Long, val start: Int, val segments: Int, val tempo: Float?) {
+        fun timeline(index: Int, generationStart: Int) =
+            ListeningTimeline(index, tempo?.let(::TempoStretch), millis, start - generationStart, segments)
+    }
+
+    private fun listeningEstimate(selection: Selection, startSegment: Int, tempoFactor: Float?): ListeningEstimate {
+        val remaining = TextChunker.intoSentences(selection.text).drop(startSegment)
+        val words = remaining.sumOf(WordCounter::count)
+        val seconds = ListeningTimeEstimator.estimateSeconds(words, selection.speed)
+        return ListeningEstimate(
+            (seconds * MILLIS_PER_SECOND / (tempoFactor ?: 1f)).toLong(),
+            startSegment, remaining.size.coerceAtLeast(1), tempoFactor,
+        )
+    }
+
+    private fun resetListeningClock(estimatedMillis: Long) {
         mutableState.update {
-            it.copy(playbackTotalMillis = (seconds * MILLIS_PER_SECOND).toLong(), playbackElapsedMillis = 0)
+            it.copy(
+                playbackTotalMillis = estimatedMillis, playbackElapsedMillis = 0,
+                playbackTotalExact = false, playbackPositionKnown = false,
+                buffering = false, playbackCompleted = false, bufferedMillis = 0,
+            )
         }
     }
 
@@ -500,6 +613,7 @@ class ReaderPlaybackController(
 
     private companion object {
         const val MILLIS_PER_SECOND = 1000L
+        const val POSITION_POLL_MILLIS = 200L
         const val BREADCRUMB_SENTENCE_INTERVAL = 8
 
         // Seconds of audio kept resident in RAM before long-document mode spills older chunks to

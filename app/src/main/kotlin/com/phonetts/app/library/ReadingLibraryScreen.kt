@@ -83,12 +83,14 @@ fun ReadingLibraryScreen(
     viewModel: ReadingLibraryViewModel,
     onOpen: (LibraryDocument, resume: Boolean) -> Unit,
     currentText: String? = null,
+    currentDocumentId: String? = null,
+    onSaveCurrent: (() -> Unit)? = null,
     onJumpToBookmark: (LibraryDocument, DocumentBookmark) -> Unit = { _, _ -> },
 ) {
     val state by viewModel.state.collectAsState()
     var pendingResumeId by remember { mutableStateOf<String?>(null) }
 
-    val currentId = remember(currentText) { currentText?.takeIf { it.isNotBlank() }?.let(DocumentId::of) }
+    val currentId = currentDocumentId ?: remember(currentText) { currentText?.takeIf { it.isNotBlank() }?.let(DocumentId::of) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -98,7 +100,7 @@ fun ReadingLibraryScreen(
         item(key = "library-controls") {
             LibrarySearchControls(state.query, viewModel::setQuery, state.sort, viewModel::setSort)
             TextButton(
-                onClick = { if (currentText == null) viewModel.saveCurrentDocument() else viewModel.saveCurrentDocument(currentText) },
+                onClick = onSaveCurrent ?: { if (currentText == null) viewModel.saveCurrentDocument() else viewModel.saveCurrentDocument(currentText) },
                 enabled = currentText?.isNotBlank() ?: viewModel.canSaveCurrent,
             ) {
                 Text("Save current document")
@@ -174,7 +176,7 @@ fun ReadingLibraryScreen(
                 onAdd = { label, sentenceIndex -> viewModel.addBookmark(documentId, label, sentenceIndex) },
                 onRename = { id, newLabel -> viewModel.renameBookmark(documentId, id, newLabel) },
                 onDelete = { id -> viewModel.deleteBookmark(documentId, id) },
-                onJump = { bookmark -> viewModel.open(documentId)?.let { onJumpToBookmark(it, bookmark) } },
+                onJump = { bookmark -> if (!bookmark.needsAdjustment) viewModel.open(documentId)?.let { onJumpToBookmark(it, bookmark) } },
                 onDismiss = viewModel::closeBookmarks,
             )
         }
@@ -228,6 +230,7 @@ private fun LibrarySortMenu(
 private fun sortLabel(sort: LibrarySort): String =
     when (sort) {
         LibrarySort.RECENT -> "Most recent"
+        LibrarySort.LAST_READ -> "Recently read"
         LibrarySort.OLDEST -> "Oldest first"
         LibrarySort.TITLE -> "Title (A-Z)"
         LibrarySort.LONGEST -> "Longest first"
@@ -261,7 +264,11 @@ private fun DocumentRow(
                 Text(meta.title, style = MaterialTheme.typography.titleSmall)
                 SupportingText(listOfNotNull(
                     "Current document".takeIf { isCurrent },
-                    "Saved ${formatSavedAt(meta.savedAtMillis)}",
+                    when {
+                        meta.lastReadAtMillis != null -> "Read ${formatSavedAt(meta.lastReadAtMillis!!)}"
+                        meta.modifiedAtMillis != null -> "Edited ${formatSavedAt(meta.modifiedAtMillis!!)}"
+                        else -> "Added ${formatSavedAt(meta.savedAtMillis)}"
+                    },
                     readingDetails?.wordCount?.takeIf { it > 0 }?.let { words ->
                         "About ${BenchmarkEta.formatClock(ListeningTimeEstimator.estimateSeconds(words, 1f))} listening"
                     } ?: lengthLabel(meta.length),
@@ -408,9 +415,12 @@ private fun BookmarkRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(bookmark.label, fontWeight = FontWeight.Bold)
             // Shown 1-based (issue #150): a reader thinks in "sentence 1, 2, 3...", never index 0.
-            Text("Sentence ${bookmark.sentenceIndex + ONE_BASED}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (bookmark.needsAdjustment) "Position needs adjustment" else "Text segment ${bookmark.sentenceIndex + ONE_BASED}",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
-        OutlinedButton(onClick = onJump) { Text("Jump") }
+        OutlinedButton(onClick = onJump, enabled = !bookmark.needsAdjustment) { Text("Jump") }
         OutlinedButton(onClick = onRename) { Text("Rename") }
         OutlinedButton(onClick = onDelete) { Text("Delete") }
     }

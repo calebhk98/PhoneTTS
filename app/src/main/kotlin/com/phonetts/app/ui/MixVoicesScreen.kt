@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,8 +30,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.phonetts.app.ui.pickers.ModelPicker
-import com.phonetts.app.ui.pickers.VoicePicker
+import androidx.compose.runtime.DisposableEffect
+import com.phonetts.app.ui.pickers.VoicePickerSheet
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
@@ -68,27 +69,51 @@ fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
             return@Column
         }
 
-        ModelPicker(
-            models = state.availableModels,
-            selected = state.selectedModel,
-            onSelect = { viewModel.selectModel(it.modelId) },
-            outlined = true,
-            label = "Model",
-            placeholder = "",
-        )
+        val pickerState = rememberSaveableStateHolder()
+        var picker by rememberSaveable { mutableStateOf<String?>(null) }
+        val audition by viewModel.pickerPreview.state.collectAsState()
+        DisposableEffect(picker) { onDispose { viewModel.pickerPreview.stop() } }
+        OutlinedButton(onClick = { picker = "Model" }, enabled = !state.busy) {
+            Text(state.selectedModel?.displayName ?: "Choose model")
+        }
+        picker?.let { target ->
+            val modelPicker = target == "Model"
+            val models = if (modelPicker) state.availableModels.map { model ->
+                model.copy(voices = model.voices.filter { it.id == model.defaultVoiceId })
+            } else listOfNotNull(state.selectedModel)
+            pickerState.SaveableStateProvider("mix-$target") { VoicePickerSheet(
+                models = models,
+                selectedModelId = state.selectedModel?.modelId,
+                selectedVoiceId = when (target) {
+                    "A" -> state.voiceAId
+                    "B" -> state.voiceBId
+                    else -> state.selectedModel?.defaultVoiceId
+                },
+                favoritePairs = viewModel.pickerFavorites(),
+                onDismiss = { picker = null },
+                onPick = { model, voice ->
+                    when (target) {
+                        "A" -> viewModel.setVoiceA(voice)
+                        "B" -> viewModel.setVoiceB(voice)
+                        else -> viewModel.selectModel(model)
+                    }
+                },
+                performance = voiceStatus?.let { status -> state.selectedModel?.let { mapOf(it.modelId to status) } }.orEmpty(),
+                benchmarkModelPicker = modelPicker,
+                previewVoice = audition.voice,
+                previewError = audition.error,
+                onPreview = viewModel::togglePickerPreview,
+            ) }
+        }
 
         Panel {
             SectionHeading("Voice pair")
-            VoicePicker(
-                state.voices, state.voiceAId, viewModel::setVoiceA,
-                outlined = true, label = "Voice A", placeholder = "", twoLine = true,
-                voiceLabel = { voiceStatus?.label(it.id) ?: it.language },
-            )
-            VoicePicker(
-                state.voices, state.voiceBId, viewModel::setVoiceB,
-                outlined = true, label = "Voice B", placeholder = "", twoLine = true,
-                voiceLabel = { voiceStatus?.label(it.id) ?: it.language },
-            )
+            OutlinedButton(onClick = { picker = "A" }, enabled = !state.busy) {
+                Text("Voice A · ${state.voices.firstOrNull { it.id == state.voiceAId }?.name.orEmpty()}")
+            }
+            OutlinedButton(onClick = { picker = "B" }, enabled = !state.busy) {
+                Text("Voice B · ${state.voices.firstOrNull { it.id == state.voiceBId }?.name.orEmpty()}")
+            }
             val percent = NumberFormat.getPercentInstance().apply { maximumFractionDigits = 1 }
             val blend = "A ${percent.format(1.0 - state.weight)} · B ${percent.format(state.weight.toDouble())}"
             Text(blend, style = MaterialTheme.typography.titleSmall)

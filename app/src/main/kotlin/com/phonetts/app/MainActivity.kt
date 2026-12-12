@@ -82,7 +82,6 @@ import com.phonetts.app.ui.nav.voicesTabFor
 import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.model.ModelParameter
 import com.phonetts.core.prefs.AppTheme
-import com.phonetts.core.text.DocumentId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -436,23 +435,22 @@ private fun LibraryDestination(
     val ttsState by ttsViewModel.state.collectAsState()
     val libraryViewModel: ReadingLibraryViewModel =
         viewModel(factory = viewModelFactory { initializer { ReadingLibraryViewModel(graph, ttsState.text) } })
+    LaunchedEffect(libraryViewModel, ttsState.libraryDocumentId, ttsState.documentModified) { libraryViewModel.refresh() }
     SimpleScaffold(title = "Library") {
         ReadingLibraryScreen(
             viewModel = libraryViewModel,
             currentText = ttsState.text,
+            currentDocumentId = ttsState.libraryDocumentId,
+            onSaveCurrent = { ttsViewModel.saveToLibrary() },
             onOpen = { document, resume ->
-                // Loads the saved text into the SAME main-screen TtsViewModel the reader already
-                // uses; setText() itself looks up any saved DocumentMemory position for this
-                // content-derived id, so "resume" just reuses resumeFromSaved() - no second resume
-                // mechanism.
-                ttsViewModel.setText(document.text, restorePosition = resume)
-                restorePerDocumentVoice(graph, ttsViewModel, document.text)
+                ttsViewModel.openDocument(document, restorePosition = resume)
+                restorePerDocumentVoice(graph, ttsViewModel, document.id)
                 if (resume) ttsViewModel.resumeFromSaved()
                 onNavigateHome()
             },
             onJumpToBookmark = { document, bookmark ->
-                ttsViewModel.setText(document.text)
-                restorePerDocumentVoice(graph, ttsViewModel, document.text)
+                ttsViewModel.openDocument(document)
+                restorePerDocumentVoice(graph, ttsViewModel, document.id)
                 ttsViewModel.seekToSentence(bookmark.sentenceIndex)
                 onNavigateHome()
             },
@@ -472,10 +470,10 @@ private fun LibraryDestination(
 private fun restorePerDocumentVoice(
     graph: AppGraph,
     ttsViewModel: TtsViewModel,
-    text: String,
+    documentId: String,
 ) {
     val preferred =
-        graph.documentMemory.preferredSelection(DocumentId.of(text), ttsViewModel.state.value.models) ?: return
+        graph.documentMemory.preferredSelection(documentId, ttsViewModel.state.value.models) ?: return
     ttsViewModel.selectFavoriteVoice(preferred.descriptor.modelId, preferred.voiceId)
     ttsViewModel.setParam(ModelParameter.SPEED_ID, preferred.speed)
 }

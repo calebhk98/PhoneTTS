@@ -1,5 +1,6 @@
 package com.phonetts.app.ui
 
+import java.util.UUID
 import com.phonetts.core.metrics.BenchmarkProfile
 import com.phonetts.core.metrics.SynthesisOperation
 import android.net.Uri
@@ -94,6 +95,9 @@ class TtsViewModel(
         // ModelParameter.id). Dynamic: whatever parameters a model advertises get an entry here, so a
         // model that adds e.g. an emotion knob needs no new field. The generation path reads [params].
         val paramValues: Map<String, Float> = emptyMap(),
+        val libraryDocumentId: String? = null,
+        val libraryDocumentTitle: String? = null,
+        val documentModified: Boolean = false,
         val text: String = "",
         val busy: Boolean = false,
         // Derived from ReaderPlaybackController.state - see this class's kdoc. Never written by hand.
@@ -109,6 +113,12 @@ class TtsViewModel(
         // millis, both 0 outside a play session. Surfaced to the media session via playbackController.
         val playbackElapsedMillis: Long = 0,
         val playbackTotalMillis: Long = 0,
+        val playbackTotalExact: Boolean = false,
+        val playbackPositionKnown: Boolean = false,
+        val buffering: Boolean = false,
+        val bufferedMillis: Long = 0,
+        val playbackCompleted: Boolean = false,
+        val playbackFailure: String? = null,
         // Non-destructive post-processing toggles (applied to export; raw audio is never altered).
         val previewVoice: Pair<String, String>? = null,
         val previewError: String? = null,
@@ -264,6 +274,10 @@ class TtsViewModel(
             override fun skipBackParagraph() = this@TtsViewModel.skipBackParagraph()
         }
 
+    private var openDocumentRevision = 0L
+    private var startFromBeginning = false
+    private var savedDocumentText: String? = null
+
     private val mutableState = MutableStateFlow(UiState(exportFormat = exportFormats.first()))
     val state: StateFlow<UiState> = mutableState.asStateFlow()
 
@@ -310,7 +324,12 @@ class TtsViewModel(
         // The one collector for every transport-derived field (mission: never write playing/paused/
         // currentSentenceIndex by hand - see ReaderPlaybackController's kdoc).
         viewModelScope.launch {
+            var previousResume: Pair<String?, Int?>? = null
             readerController.state.collect { r ->
+                val resume = r.resumeDocumentId to r.resumeSentenceIndex
+                val resumeChanged = previousResume != resume && r.resumeDocumentId != null &&
+                    r.resumeDocumentId == documentIdFor(state.value.text)
+                previousResume = resume
                 mutableState.update {
                     it.copy(
                         // UI/service "playing" means an attached run, including a paused one.
@@ -321,9 +340,15 @@ class TtsViewModel(
                         currentSentenceIndex = r.currentSentenceIndex,
                         playbackElapsedMillis = r.playbackElapsedMillis,
                         playbackTotalMillis = r.playbackTotalMillis,
+                        playbackTotalExact = r.playbackTotalExact,
+                        playbackPositionKnown = r.playbackPositionKnown,
+                        buffering = r.buffering,
+                        bufferedMillis = r.bufferedMillis,
+                        playbackCompleted = r.playbackCompleted,
+                        playbackFailure = r.playbackFailure,
                         stats = r.stats,
                         status = r.playbackFailure ?: r.status,
-                        resumeSentenceIndex = r.resumeSentenceIndex,
+                        resumeSentenceIndex = if (resumeChanged) r.resumeSentenceIndex else it.resumeSentenceIndex,
                     )
                 }
             }
@@ -577,24 +602,49 @@ class TtsViewModel(
         return false
     }
 
+    fun openDocument(document: com.phonetts.core.prefs.LibraryDocument, restorePosition: Boolean = true) {
+        openDocumentRevision++
+        startFromBeginning = !restorePosition
+        savedDocumentText = document.text
+        replaceText(document.text, document.id, document.title, modified = false, restorePosition = restorePosition)
+    }
+
+    fun editText(text: String) {
+        val state = mutableState.value
+        replaceText(text, state.libraryDocumentId, state.libraryDocumentTitle,
+            modified = state.libraryDocumentId != null && text != savedDocumentText, restorePosition = false)
+    }
+
     fun setText(text: String) = setText(text, restorePosition = true)
 
     fun setText(text: String, restorePosition: Boolean) {
+        val saved = text.takeIf { it.isNotBlank() }?.let { graph.documentLibrary.get(DocumentId.of(it)) }
+            ?.takeIf { it.text == text }
+        openDocumentRevision++
+        startFromBeginning = !restorePosition
+        savedDocumentText = saved?.text
+        replaceText(text, saved?.id, saved?.title, modified = false, restorePosition = restorePosition)
+    }
+
+    private fun replaceText(text: String, libraryId: String?, title: String?, modified: Boolean, restorePosition: Boolean) {
         val prior = mutableState.value
-        val changedDocument = prior.text != text
-        if (changedDocument && (prior.playing || prior.generating)) {
-            onUserStopRequested?.invoke()
+        val changedDocument = prior.text != text || prior.libraryDocumentId != libraryId
+        if (changedDocument) {
+            if (prior.playing || prior.generating || prior.paused) onUserStopRequested?.invoke()
             abandonPlayback()
         }
-        val resume = if (restorePosition) resumeIndexFor(text) else null
+        val resume = if (restorePosition) resumeIndexFor(text, libraryId) else null
         mutableState.update {
             it.copy(
                 text = text,
+                libraryDocumentId = libraryId,
+                libraryDocumentTitle = title,
+                documentModified = modified,
                 resumeSentenceIndex = resume,
                 currentSentenceIndex = if (changedDocument || !restorePosition) null else it.currentSentenceIndex,
             )
         }
-        scheduleTextPersist(text)
+        scheduleTextPersist(text, libraryId)
     }
 
     // Persist the reader's text so a relaunch restores it. Debounced rather than written on every
@@ -606,12 +656,12 @@ class TtsViewModel(
     // once the text itself stopped surviving a restart, every saved resume point became unreachable.
     private var textPersistJob: Job? = null
 
-    private fun scheduleTextPersist(text: String) {
+    private fun scheduleTextPersist(text: String, libraryId: String?) {
         textPersistJob?.cancel()
         textPersistJob =
             viewModelScope.launch {
                 delay(TEXT_PERSIST_DEBOUNCE_MS)
-                withContext(Dispatchers.IO) { graph.sessionState.updateReader { it.copy(text = text) } }
+                withContext(Dispatchers.IO) { graph.sessionState.updateReader { it.copy(text = text, libraryDocumentId = libraryId) } }
             }
     }
 
@@ -619,21 +669,22 @@ class TtsViewModel(
     private fun flushTextPersist() {
         textPersistJob?.cancel()
         textPersistJob = null
-        runCatching { graph.sessionState.updateReader { it.copy(text = mutableState.value.text) } }
+        runCatching { graph.sessionState.updateReader { it.copy(text = state.value.text, libraryDocumentId = state.value.libraryDocumentId) } }
     }
 
     // The saved resume point for this text, if any (issue #28) - surfaced only when it's past the
     // start (index 0 would just be "press Play"). Reads the per-document memory keyed by text content.
-    private fun resumeIndexFor(text: String): Int? {
+    private fun resumeIndexFor(text: String, libraryId: String?): Int? {
         if (text.isBlank()) return null
-        return graph.documentMemory.resume(documentIdFor(text))?.sentenceIndex?.takeIf { it > 0 }
+        return graph.documentMemory.resume(libraryId ?: DocumentId.of(text))?.sentenceIndex?.takeIf { it > 0 }
     }
 
-    // A stable id for the current text so DocumentMemory can key its resume position to this document
-    // (issues #24/#28). Content-derived: editing the text starts a fresh document, as expected. The
-    // SAME id (com.phonetts.core.text.DocumentId) is what ReadingLibraryViewModel saves a document
-    // under (issue #19-5), so opening a saved document here lines up with any resume point for free.
-    private fun documentIdFor(text: String): String = DocumentId.of(text)
+    // Draft playback gets a separate position until the text is committed under the Library ID.
+    private fun documentIdFor(text: String): String {
+        val current = state.value
+        val id = current.libraryDocumentId?.takeIf { current.text == text } ?: return DocumentId.of(text)
+        return if (current.documentModified) "draft-$id-${DocumentId.of(text)}" else id
+    }
 
     /** A+ : one step larger reading font (issue #29), persisted immediately. */
     fun increaseTextScale() = mutableState.update { it.copy(readingScale = preferencesController.increaseTextScale()) }
@@ -648,7 +699,17 @@ class TtsViewModel(
         val saved = graph.sessionState.reader()
         applyToggles(preferencesController.currentToggles())
         if (saved.text.isBlank()) return
-        mutableState.update { it.copy(text = saved.text, resumeSentenceIndex = resumeIndexFor(saved.text)) }
+        val document = saved.libraryDocumentId?.let(graph.documentLibrary::get)
+            ?: graph.documentLibrary.get(DocumentId.of(saved.text))?.takeIf { it.text == saved.text }
+        savedDocumentText = document?.text
+        val modified = document != null && document.text != saved.text
+        mutableState.update {
+            it.copy(
+                text = saved.text, libraryDocumentId = document?.id, libraryDocumentTitle = document?.title,
+                documentModified = modified,
+                resumeSentenceIndex = resumeIndexFor(saved.text, document?.id?.takeUnless { modified }),
+            )
+        }
     }
 
     // Every toggle setter below routes through ReaderPreferencesController (which persists it) and
@@ -675,9 +736,6 @@ class TtsViewModel(
     fun setCrossfadeJoins(on: Boolean) = applyToggles(preferencesController.setCrossfadeJoins(on))
 
     fun resetAudioProcessing() = applyToggles(preferencesController.resetAudioProcessing())
-
-    internal fun savedDocumentTitle(text: String): String? =
-        text.takeIf { it.isNotBlank() }?.let { graph.documentLibrary.metaFor(documentIdFor(it))?.title }
 
     fun setBassCut(on: Boolean) = applyToggles(preferencesController.setBassCut(on))
 
@@ -739,7 +797,9 @@ class TtsViewModel(
         val documentId = documentIdFor(s.text)
         readerController.stop(descriptor, voiceId, s.params.speed, documentId)
         mutableState.update { it.copy(busy = true) }
-        val selection = ReaderPlaybackController.Selection(descriptor, voiceId, s.text, s.paramValues, s.longDocumentMode)
+        val selection = ReaderPlaybackController.Selection(
+            descriptor, voiceId, s.text, s.paramValues, s.longDocumentMode, s.libraryDocumentId,
+        )
         readerController.generateOnly(
             selection = selection,
             documentId = documentId,
@@ -756,7 +816,7 @@ class TtsViewModel(
      * where playback actually stopped, and only falls back to the top when there is no resume point
      * or the saved one is no longer valid for the current voice/engine/speed.
      */
-    fun play() = startPlaybackFrom(validatedResumeIndex() ?: 0)
+    fun play() = startPlaybackFrom(if (startFromBeginning) 0 else validatedResumeIndex() ?: 0)
 
     private fun validatedResumeIndex(): Int? {
         val s = mutableState.value
@@ -787,14 +847,18 @@ class TtsViewModel(
         val s = mutableState.value
         val descriptor = s.selected ?: return
         if (!requireNonBlankText(s.text)) return
+        startFromBeginning = false
         val voiceId = s.voiceId ?: descriptor.defaultVoiceId
         val documentId = documentIdFor(s.text)
-        val selection = ReaderPlaybackController.Selection(descriptor, voiceId, s.text, s.paramValues, s.longDocumentMode)
+        val selection = ReaderPlaybackController.Selection(
+            descriptor, voiceId, s.text, s.paramValues, s.longDocumentMode, s.libraryDocumentId,
+        )
         readerController.playFrom(
             selection = selection,
             startSentenceIndex = startSentenceIndex,
             documentId = documentId,
             outputSink = playbackSink(s),
+            tempoFactor = s.tempoFactor.takeIf { s.tempoBoost },
             onEngineLoaded = ::refreshBlendedVoices,
             onModelLoaded = { loaded -> loaded?.let { id -> mutableState.update { it.copy(loadedModelId = id) } } },
         )
@@ -1085,11 +1149,53 @@ class TtsViewModel(
      * Save the current text into the reading library (issue #19-5), reachable right from the main
      * screen. A no-op on blank text.
      */
-    fun saveToLibrary() {
-        val text = mutableState.value.text
-        if (text.isBlank()) return
-        sideloadController.saveToLibrary(text, documentIdFor(text))
-        mutableState.update { it.copy(status = "Saved to library") }
+    private var saveDocumentJob: Job? = null
+
+    fun saveToLibrary(asNew: Boolean = false) {
+        val draft = state.value
+        if (draft.text.isBlank() || saveDocumentJob?.isActive == true) return
+        val openRevision = openDocumentRevision
+        saveDocumentJob = viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { saveDraft(draft, asNew) }
+            }
+            result.onSuccess { saved ->
+                val current = state.value
+                if (openDocumentRevision == openRevision && (!asNew || current.text == draft.text)) {
+                    savedDocumentText = saved.text
+                    mutableState.update {
+                        it.copy(libraryDocumentId = saved.id, libraryDocumentTitle = saved.title, documentModified = it.text != saved.text,
+                            status = if (asNew) "Saved as new document" else "Saved to library")
+                    }
+                    scheduleTextPersist(current.text, saved.id)
+                }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                mutableState.update { current -> current.copy(status = "Could not save document") }
+            }
+        }
+    }
+
+    private fun saveDraft(draft: UiState, asNew: Boolean): com.phonetts.core.prefs.LibraryDocument {
+        val library = graph.documentLibrary
+        val textId = DocumentId.of(draft.text)
+        val now = System.currentTimeMillis()
+        val source = if (asNew) null else draft.libraryDocumentId?.let(library::get)
+        if (source == null) {
+            val id = if (asNew) UUID.randomUUID().toString() else textId
+            val existing = library.get(id)
+            if (existing?.text == draft.text) return existing
+            return library.add(if (existing == null) id else UUID.randomUUID().toString(), draft.text, now)
+        }
+        if (source.text == draft.text) return source
+        val mapping = com.phonetts.core.prefs.DocumentEditPositions(source.text, draft.text)
+        val oldResume = graph.documentMemory.resume(source.id)
+        val draftResume = graph.documentMemory.resume("draft-${source.id}-$textId")
+        val resume = draftResume ?: oldResume?.copy(sentenceIndex = mapping[oldResume.sentenceIndex] ?: 0)
+        val saved = library.add(source.id, draft.text, source.savedAtMillis, source.title, now, source.lastReadAtMillis)
+        graph.documentBookmarks.remap(source.id, mapping::get)
+        resume?.let { graph.documentMemory.record(it.copy(documentId = source.id)) }
+        return saved
     }
 
     override fun onCleared() {

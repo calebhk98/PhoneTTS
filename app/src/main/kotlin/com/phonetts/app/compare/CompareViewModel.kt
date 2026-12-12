@@ -1,5 +1,9 @@
 package com.phonetts.app.compare
 
+import com.phonetts.app.speech.VoicePickerPreview
+import com.phonetts.core.audio.AudioSink
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.phonetts.core.metrics.SynthesisOperation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -182,6 +186,9 @@ class CompareViewModel(
         val playing: Slot? = null,
         val resultA: ResultMetrics? = null,
         val resultB: ResultMetrics? = null,
+        val clipPositions: Map<Slot, Double> = emptyMap(),
+        val pausedClip: Slot? = null,
+        val sampleLanguage: String? = null,
         val generation: Map<Slot, InferencePhase> = emptyMap(),
         val playback: Map<Slot, PlaybackPhase> = emptyMap(),
         val tournament: TournamentUiState = TournamentUiState(),
@@ -216,6 +223,8 @@ class CompareViewModel(
     private var playbackVisible = true
     private var audition: Job? = null
     private var auditionSession: SpeechSession? = null
+
+    internal val pickerPreview = VoicePickerPreview(graph, player, viewModelScope)
 
     private var bufferA: GeneratedAudio? = null
     private var bufferB: GeneratedAudio? = null
@@ -282,7 +291,10 @@ class CompareViewModel(
 
     internal fun startTournament() {
         refreshModels()
-        if (state.value.tournamentStartBlock == null) tournamentController.start()
+        if (state.value.tournamentStartBlock == null) {
+            pickerPreview.stop()
+            tournamentController.start()
+        }
     }
 
     private fun modelDisplayName(modelId: String): String =
@@ -360,8 +372,37 @@ class CompareViewModel(
         return Selection(current, selection.voiceId?.takeIf { id -> current.voices.any { it.id == id } } ?: current.defaultVoiceId)
     }
 
-    fun setText(text: String) = mutableState.update {
-        if (it.busy || it.tournament.running) it else it.copy(text = text)
+    fun setText(text: String) {
+        val current = state.value
+        if (current.busy || current.tournament.running || current.text == text) return
+        stopPlayback()
+        releaseBuffers()
+        mutableState.update { it.copy(text = text, generation = emptyMap()) }
+    }
+
+    internal fun selectSampleLanguage(language: String?) {
+        if (!state.value.tournament.running) mutableState.update { it.copy(sampleLanguage = language) }
+    }
+
+    internal fun comparisonWorkload(state: UiState): Double? {
+        val clipSeconds = ListeningTimeEstimator.estimateSeconds(WordCounter.count(state.text), 1f)
+        val pending = listOf(state.a to state.resultA, state.b to state.resultB)
+            .filter { it.second == null }.map { it.first }.distinct()
+        val estimates = pending.map { selection ->
+            val model = selection.descriptor ?: return null
+            if (selection.voiceId != model.defaultVoiceId) return null
+            val measured = graph.benchmarkHistory.currentMeasurement(ModelBenchmark.key(model), graph.deviceName) ?: return null
+            val rtf = measured.realTimeFactor.takeIf { it > 0.0 && it.isFinite() } ?: return null
+            clipSeconds * rtf + (measured.test?.modelLoadSeconds ?: 0.0)
+        }
+        return estimates.sum()
+    }
+
+    internal fun togglePickerPreview(modelId: String, voiceId: String) {
+        if (state.value.tournament.running || state.value.busy) return
+        val model = graph.catalog.get(modelId) ?: return
+        stopPlayback()
+        pickerPreview.toggle(model, voiceId)
     }
 
     internal fun selectComparisonVoice(slot: Slot, modelId: String, voiceId: String) {
@@ -371,8 +412,8 @@ class CompareViewModel(
         mutableState.update {
             val selection = Selection(model, voiceId)
             when (slot) {
-                Slot.A -> it.copy(a = selection, resultA = null, generation = it.generation - slot, playback = it.playback - slot)
-                Slot.B -> it.copy(b = selection, resultB = null, generation = it.generation - slot, playback = it.playback - slot)
+                Slot.A -> it.copy(a = selection, resultA = null, generation = it.generation - slot, playback = it.playback - slot, clipPositions = it.clipPositions - slot)
+                Slot.B -> it.copy(b = selection, resultB = null, generation = it.generation - slot, playback = it.playback - slot, clipPositions = it.clipPositions - slot)
             }
         }
     }
@@ -395,6 +436,8 @@ class CompareViewModel(
                 resultB = it.resultA,
                 generation = it.generation.mapKeys { (slot, _) -> if (slot == Slot.A) Slot.B else Slot.A },
                 playback = emptyMap(),
+                clipPositions = it.clipPositions.mapKeys { (slot, _) -> if (slot == Slot.A) Slot.B else Slot.A },
+                pausedClip = null,
             )
         }
     }
@@ -408,21 +451,21 @@ class CompareViewModel(
         val voiceA = s.a.voiceId ?: descriptorA.defaultVoiceId
         val voiceB = s.b.voiceId ?: descriptorB.defaultVoiceId
 
+        pickerPreview.stop()
         stop()
         val id = comparisonId
-        val previous = runJob
-        releaseBuffers(previous)
-        mutableState.update { it.copy(busy = true, status = null, generation = emptyMap(), playback = emptyMap()) }
+        discardInvalidBuffers(s)
+        mutableState.update { it.copy(busy = true, status = null, playback = emptyMap()) }
         runJob = viewModelScope.launch {
-            val readyA = renderSlot(id, Slot.A, descriptorA, voiceA, s.text)
-            if (readyA && descriptorA == descriptorB && voiceA == voiceB) {
+            val readyA = s.resultA != null && bufferA != null || renderSlot(id, Slot.A, descriptorA, voiceA, s.text)
+            if (readyA && bufferB == null && descriptorA == descriptorB && voiceA == voiceB) {
                 traceSpeech("cache hit comparison slot=B")
                 bufferB = bufferA
                 sampleRateB = sampleRateA
                 updateComparison(id) {
                     it.copy(resultB = it.resultA, generation = it.generation + (Slot.B to InferencePhase.READY))
                 }
-            } else {
+            } else if (s.resultB == null || bufferB == null) {
                 renderSlot(id, Slot.B, descriptorB, voiceB, s.text)
             }
             updateComparison(id) {
@@ -534,15 +577,31 @@ class CompareViewModel(
         val id = UUID.randomUUID()
         playbackId = id
         mutableState.update { it.copy(playing = null, playback = it.playback.cancelActive()) }
-        playAudio(audio, rate, "comparison $slot") { phase, error ->
+        val total = audio.sampleCountUpTo(audio.count.value)
+        if (total <= 0L) return
+        val duration = total.toDouble() / rate
+        val seek = (state.value.clipPositions.getOrDefault(slot, 0.0) * rate).toLong().coerceIn(0L, total - 1)
+        val index = audio.chunkIndexAt(seek)
+        val trim = (seek - audio.sampleCountUpTo(index)).toInt()
+        playClip(audio, rate, "comparison $slot", index, trim, null, { frames ->
+            updateClipPosition(id, slot, (seek + frames).toDouble() / rate)
+        }) { phase, error ->
             val status = error?.let { graph.durableErrorLog.recordFailure("compare", it, FailureContext.PLAYING) }
             mutableState.update {
                 if (playbackId != id) it else it.copy(
                     playing = slot.takeIf { phase == PlaybackPhase.PLAYING },
+                    pausedClip = null,
+                    clipPositions = if (phase == PlaybackPhase.COMPLETED) it.clipPositions + (slot to duration) else it.clipPositions,
                     playback = it.playback + (slot to phase),
                     status = status ?: it.status,
                 )
             }
+        }
+    }
+
+    private fun updateClipPosition(id: UUID, slot: Slot, position: Double) {
+        mutableState.update {
+            if (playbackId != id) it else it.copy(clipPositions = it.clipPositions + (slot to position))
         }
     }
 
@@ -553,6 +612,12 @@ class CompareViewModel(
         fromIndex: Int = 0,
         onPosition: ((Int) -> Unit)? = null,
         onPhase: (PlaybackPhase, Throwable?) -> Unit = { _, _ -> },
+    ) = playClip(audio, rate, subject, fromIndex, 0, onPosition, null, onPhase)
+
+    private suspend fun playClip(
+        audio: GeneratedAudio, rate: Int, subject: String, fromIndex: Int, trimFirst: Int,
+        onPosition: ((Int) -> Unit)?, onFrames: ((Long) -> Unit)?,
+        onPhase: (PlaybackPhase, Throwable?) -> Unit,
     ) = coroutineScope {
         if (!playbackVisible) {
             onPhase(PlaybackPhase.CANCELLED, null)
@@ -564,11 +629,21 @@ class CompareViewModel(
             val progress = onPosition?.let { observer ->
                 launch { session.state.collect { observer(it.currentSentence) } }
             }
+            val clock = onFrames?.let { observer ->
+                launch {
+                    while (isActive) {
+                        player.playbackHead(session)?.let { observer(it.playedFrames) }
+                        delay(150)
+                    }
+                }
+            }
+            val sink = if (trimFirst == 0) player.sink else FirstChunkOffset(player.sink, trimFirst)
             try {
-                player.play(session, fromIndex = fromIndex, subject = subject, onPlayback = onPhase)
+                player.play(session, sink, fromIndex = fromIndex, subject = subject, onPlayback = onPhase)
                 session.awaitPlaybackCompletion()
             } finally {
                 progress?.cancel()
+                clock?.cancel()
                 if (auditionSession === session) auditionSession = null
                 player.stop(session)
                 session.close()
@@ -588,9 +663,39 @@ class CompareViewModel(
     /** Replay B's already-generated buffer, without regenerating. No-op before a comparison has run. */
     fun replayB() = replay(Slot.B)
 
-    private fun replay(slot: Slot) {
+    internal fun toggleClip(slot: Slot) {
+        val state = state.value
+        val session = auditionSession
+        if (state.playing == slot && session != null) {
+            if (state.pausedClip == slot) player.resume(session) else player.pause(session)
+            mutableState.update { it.copy(pausedClip = slot.takeUnless { state.pausedClip == slot }) }
+        } else playFromPosition(slot)
+    }
+
+    internal fun seekClip(slot: Slot, seconds: Double) {
         if (bufferFor(slot) == null) return
+        val active = state.value.playing == slot
+        val paused = state.value.pausedClip == slot
+        if (active) stopPlayback()
+        mutableState.update { it.copy(clipPositions = it.clipPositions + (slot to seconds)) }
+        if (active && !paused) playFromPosition(slot)
+    }
+
+    internal fun replay(slot: Slot) {
         stopPlayback()
+        mutableState.update { it.copy(clipPositions = it.clipPositions + (slot to 0.0)) }
+        playFromPosition(slot)
+    }
+
+    private fun playFromPosition(slot: Slot) {
+        if (bufferFor(slot) == null || state.value.tournament.running) return
+        pickerPreview.stop()
+        stopPlayback()
+        mutableState.update {
+            val duration = (if (slot == Slot.A) it.resultA else it.resultB)?.audioSeconds ?: 0.0
+            if (it.clipPositions.getOrDefault(slot, 0.0) < duration) it
+            else it.copy(clipPositions = it.clipPositions + (slot to 0.0))
+        }
         traceSpeech("cache hit comparison slot=$slot")
         playJob = viewModelScope.launch { playBuffer(slot) }
     }
@@ -667,6 +772,7 @@ class CompareViewModel(
     fun setPlaybackVisible(visible: Boolean) {
         playbackVisible = visible
         if (!visible) {
+            pickerPreview.stop()
             stop()
             tournamentController.stopAudition()
         }
@@ -678,8 +784,18 @@ class CompareViewModel(
         playJob = null
         audition?.cancel()
         mutableState.update {
-            it.copy(playing = null, playback = it.playback.cancelActive(), tournament = it.tournament.copy(playingSlot = null))
+            it.copy(playing = null, pausedClip = null, playback = it.playback.cancelActive(), tournament = it.tournament.copy(playingSlot = null))
         }
+    }
+
+    private fun discardInvalidBuffers(state: UiState) {
+        val discard = buildSet {
+            if (state.resultA == null) bufferA?.let(::add)
+            if (state.resultB == null) bufferB?.let(::add)
+        }
+        if (state.resultA == null) bufferA = null
+        if (state.resultB == null) bufferB = null
+        discard.filter { it !== bufferA && it !== bufferB }.forEach(GeneratedAudio::close)
     }
 
     // Release both sides' buffers before starting a fresh run (keeps memory bounded - a repeated A/B
@@ -690,10 +806,11 @@ class CompareViewModel(
         else previous.invokeOnCompletion { audio.forEach(GeneratedAudio::close) }
         bufferA = null
         bufferB = null
-        mutableState.update { it.copy(resultA = null, resultB = null) }
+        mutableState.update { it.copy(resultA = null, resultB = null, clipPositions = emptyMap()) }
     }
 
     override fun onCleared() {
+        pickerPreview.stop()
         stopPlayback()
         releaseBuffers(runJob)
         tournamentController.stop()
@@ -707,4 +824,24 @@ internal fun <K> Map<K, PlaybackPhase>.cancelActive(): Map<K, PlaybackPhase> = m
         PlaybackPhase.QUEUED, PlaybackPhase.PLAYING -> PlaybackPhase.CANCELLED
         else -> phase
     }
+}
+
+
+private class FirstChunkOffset(private val sink: AudioSink, private val firstOffset: Int) : AudioSink by sink {
+    private var first = true
+    override fun onChunk(samples: FloatArray) {
+        val from = if (first) firstOffset else 0
+        first = false
+        sink.onChunk(if (from == 0) samples else samples.copyOfRange(from, samples.size))
+    }
+}
+
+private fun GeneratedAudio.chunkIndexAt(sample: Long): Int {
+    var low = 0
+    var high = count.value - 1
+    while (low < high) {
+        val middle = (low + high) / 2
+        if (sampleCountUpTo(middle + 1) <= sample) low = middle + 1 else high = middle
+    }
+    return low
 }

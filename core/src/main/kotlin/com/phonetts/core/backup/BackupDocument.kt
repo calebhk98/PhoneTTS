@@ -19,6 +19,8 @@ data class BackupLibraryDocument(
     val title: String,
     val text: String,
     val savedAtMillis: Long,
+    val modifiedAtMillis: Long? = null,
+    val lastReadAtMillis: Long? = null,
 )
 
 /** Mirrors [com.phonetts.core.prefs.DocumentPosition] - see [BackupLibraryDocument] for why this is a

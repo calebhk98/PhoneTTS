@@ -23,6 +23,7 @@ data class BenchmarkTestContext(
     val failure: SynthesisFailure? = null,
     val parameters: Map<String, String> = emptyMap(),
     val sampleRate: Int? = null,
+    val modelLoadSeconds: Double? = null,
 )
 
 /** One persisted benchmark sample (issue #39): which engine, on which device, when, and the measured RTF. */

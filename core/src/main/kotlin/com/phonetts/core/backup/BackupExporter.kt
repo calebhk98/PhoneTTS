@@ -51,7 +51,9 @@ object BackupExporter {
     }
 
     private fun toBackupDocument(doc: LibraryDocument) =
-        BackupLibraryDocument(doc.id, doc.title, doc.text, doc.savedAtMillis)
+        BackupLibraryDocument(
+            doc.id, doc.title, doc.text, doc.savedAtMillis, doc.modifiedAtMillis, doc.lastReadAtMillis,
+        )
 
     private fun toBackupPosition(position: DocumentPosition) =
         BackupResumePosition(

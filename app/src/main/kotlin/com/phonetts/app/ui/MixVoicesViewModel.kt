@@ -1,5 +1,6 @@
 package com.phonetts.app.ui
 
+import com.phonetts.app.speech.VoicePickerPreview
 import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.core.metrics.SynthesisContext
 import com.phonetts.core.metrics.SynthesisOperation
@@ -75,6 +76,14 @@ class MixVoicesViewModel(
     val state: StateFlow<UiState> = mutableState.asStateFlow()
     internal val benchmarkRevision = graph.benchmarkHistory.revision
     internal val catalogRevision = graph.catalog.revision
+    internal val pickerPreview = VoicePickerPreview(graph, player, viewModelScope)
+
+    internal fun pickerFavorites() = graph.favoritesStore.favoriteVoices().map { it.modelId to it.voiceId }.toSet()
+    internal fun togglePickerPreview(modelId: String, voiceId: String) {
+        val model = graph.catalog.get(modelId)?.takeIf { it.supportsVoiceBlend } ?: return
+        stop()
+        pickerPreview.toggle(model, voiceId)
+    }
 
     internal fun voiceStatus(model: ModelDescriptor?) = model?.let {
         val current = graph.catalog.get(model.modelId) ?: return@let null
@@ -153,6 +162,7 @@ class MixVoicesViewModel(
     fun preview(text: String, sourceVoiceId: String? = null) {
         val model = mutableState.value.selectedModel ?: return
         val spec = if (sourceVoiceId == null) buildSpec(model) ?: return else null
+        pickerPreview.stop()
         stop()
         mutableState.update { it.copy(busy = true, status = "Rendering preview…") }
         val phrase = text.ifBlank { PREVIEW_PHRASE }
@@ -185,6 +195,7 @@ class MixVoicesViewModel(
     }
 
     override fun onCleared() {
+        pickerPreview.stop()
         stop()
         super.onCleared()
     }

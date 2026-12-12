@@ -365,7 +365,10 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
                     elapsed to measured
                 }
             }
-            successRow(tested, loadSeconds, result, testContext(tested, profile, context), observedProcessBytes, availableBytes)
+            successRow(
+                tested, loadSeconds, result, testContext(tested, profile, context).copy(modelLoadSeconds = loadSeconds),
+                observedProcessBytes, availableBytes,
+            )
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             currentCoroutineContext().ensureActive()

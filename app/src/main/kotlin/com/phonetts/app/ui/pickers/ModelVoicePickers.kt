@@ -417,6 +417,7 @@ internal fun VoicePickerSheet(
     onOpenBenchmarks: (() -> Unit)? = null,
     confirmSelection: (() -> Unit)? = null,
     benchmarkModelPicker: Boolean = false,
+    preferredLanguage: String? = null,
     previewVoice: Pair<String, String>? = null,
     previewError: String? = null,
     onPreview: ((String, String) -> Unit)? = null,
@@ -426,21 +427,30 @@ internal fun VoicePickerSheet(
     var fastOnly by rememberSaveable { mutableStateOf(false) }
     var statusFilter by rememberSaveable { mutableStateOf(VoiceTestFilter.ALL) }
     var showStatusFilters by remember { mutableStateOf(false) }
-    val matches = remember(models, favoritePairs, performance, query, favoritesOnly, fastOnly, statusFilter) {
+    var engine by rememberSaveable { mutableStateOf<String?>(null) }
+    var showEngines by remember { mutableStateOf(false) }
+    var matchingLanguage by rememberSaveable(preferredLanguage) { mutableStateOf(false) }
+    val engines = remember(models) { models.map { it.engineId }.distinct().sorted() }
+    val activeEngine = engine?.takeIf { it in engines && engines.size > 1 }
+    val matches = remember(models, favoritePairs, performance, query, favoritesOnly, fastOnly, statusFilter, engine, matchingLanguage, preferredLanguage) {
         models.asSequence()
+            .filter { activeEngine == null || it.engineId == activeEngine }
             .filter { !fastOnly || performance[it.modelId]?.fasterThanRealtime == true }
             .flatMap { model -> model.voices.asSequence().map { model to it } }
+            .filter { (model, voice) ->
+                !matchingLanguage || preferredLanguage == null || voiceLanguage(model, voice.id) in listOf(null, preferredLanguage)
+            }
             .filter { (model, voice) -> statusFilter.matches(performance[model.modelId], voice.id) }
             .filter { (model, voice) -> !favoritesOnly || (model.modelId to voice.id) in favoritePairs }
             .filter { (model, voice) ->
                 val needle = query.trim()
-                listOf(voice.name, voice.language, model.displayName, model.engineId, model.source?.repoId.orEmpty())
+                listOfNotNull(voice.name, voice.language, model.displayName, model.engineId, model.modelId, model.source?.repoId, model.source?.variant)
                     .any { it.contains(needle, ignoreCase = true) }
             }
             .sortedWith(
                 compareByDescending<Pair<ModelDescriptor, Voice>> { (model, voice) ->
                     (model.modelId to voice.id) in favoritePairs
-                }.thenBy { it.first.displayName.lowercase() }.thenBy { it.second.name.lowercase() },
+                }.thenBy { it.first.engineId }.thenBy { it.first.displayName.lowercase() }.thenBy { it.second.name.lowercase() },
             )
             .toList()
     }
@@ -463,6 +473,19 @@ internal fun VoicePickerSheet(
                     IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Close voice picker") }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (engines.size > 1) Box {
+                        FilterChip(selected = activeEngine != null, onClick = { showEngines = true }, label = { Text(activeEngine ?: "Engine") })
+                        DropdownMenu(expanded = showEngines, onDismissRequest = { showEngines = false }) {
+                            DropdownMenuItem(text = { Text("All engines") }, onClick = { engine = null; showEngines = false })
+                            engines.forEach { id ->
+                                DropdownMenuItem(text = { Text(id) }, onClick = { engine = id; showEngines = false })
+                            }
+                        }
+                    }
+                    if (preferredLanguage != null) {
+                        FilterChip(selected = matchingLanguage, onClick = { matchingLanguage = !matchingLanguage },
+                            label = { Text("Match $preferredLanguage or unknown") })
+                    }
                     if (!benchmarkModelPicker) {
                         FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly }, label = { Text("Favorites") })
                     }
@@ -510,11 +533,13 @@ internal fun VoicePickerSheet(
                         else -> "No measured models below RTF 1"
                     }
                     Text(reason, Modifier.padding(vertical = 12.dp))
-                    if (query.isNotBlank() || favoritesOnly || fastOnly || statusFilter != VoiceTestFilter.ALL) {
+                    if (query.isNotBlank() || favoritesOnly || fastOnly || engine != null || matchingLanguage || statusFilter != VoiceTestFilter.ALL) {
                         TextButton(onClick = {
                             query = ""
                             favoritesOnly = false
                             fastOnly = false
+                            engine = null
+                            matchingLanguage = false
                             statusFilter = VoiceTestFilter.ALL
                         }) { Text("Clear filters") }
                     }
@@ -536,7 +561,8 @@ internal fun VoicePickerSheet(
                         ListItem(
                             headlineContent = { Text(if (benchmarkModelPicker) model.pickerName(duplicateNames) else voice.name) },
                             supportingContent = {
-                                val identity = if (benchmarkModelPicker) model.engineId else model.pickerName(duplicateNames)
+                                val identity = if (benchmarkModelPicker) model.engineId else
+                                    listOfNotNull(model.engineId, model.pickerName(duplicateNames), model.source?.variant).joinToString(" · ")
                                 Text(listOfNotNull(identity, voice.language, performance[model.modelId]?.label(voice.id)).joinToString(" · "))
                             },
                             trailingContent = {
@@ -599,3 +625,10 @@ private fun repeatedModelNames(models: List<ModelDescriptor>): Set<String> =
 
 private fun ModelDescriptor.pickerName(repeatedNames: Set<String>): String =
     if (displayName in repeatedNames) "$displayName · $modelId" else displayName
+
+
+internal fun voiceLanguage(model: ModelDescriptor, voiceId: String): String? {
+    val params = com.phonetts.core.engine.SynthesisParams(model.parameters.associate { it.id to it.default })
+    val profile = com.phonetts.core.metrics.BenchmarkProfile.forVoice(model, voiceId, params)
+    return profile.selectedLanguage?.let(com.phonetts.core.metrics.BenchmarkProfile::languageCode)
+}

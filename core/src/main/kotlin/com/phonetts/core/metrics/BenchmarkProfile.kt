@@ -102,7 +102,7 @@ data class BenchmarkProfile(
             "vie" to "vi", "cat" to "ca", "fas" to "fa", "per" to "fa", "heb" to "he", "iw" to "he", "tha" to "th",
         )
 
-        private fun languageCode(locale: String): String {
+        fun languageCode(locale: String): String {
             val base = locale.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
             return languageAliases[base] ?: base
         }
