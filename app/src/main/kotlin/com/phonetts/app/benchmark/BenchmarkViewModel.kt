@@ -21,6 +21,7 @@ import com.phonetts.core.model.ModelDescriptor
 import com.phonetts.core.registry.ModelUsage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,6 +83,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
          * "unknown" rather than a guess) lives in [BenchmarkMetrics] - this only carries the result.
          */
         val metrics: BenchmarkMetrics? = null,
+        val modelId: String = "",
     )
 
     /** How the results table is ordered (issue #115). Each key maps to a comparable Row field. */
@@ -180,9 +182,15 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
      * real synthesis of [BENCH_PHRASE], and records the measured RTF. Best-effort: a model that fails
      * to load/generate becomes a failed row, not a fatal error.
      */
-    fun run() {
+    fun run() = startRun(null)
+
+    fun retest(modelId: String) = startRun(setOf(modelId))
+
+    fun retryFailures() = startRun(mutableState.value.rows.filterNot { it.ok }.map { it.modelId }.toSet())
+
+    private fun startRun(modelIds: Set<String>?) {
         if (mutableState.value.running) return
-        val models = graph.modelManager.usage()
+        val models = graph.modelManager.usage().filter { modelIds == null || it.descriptor.modelId in modelIds }
         if (models.isEmpty()) {
             mutableState.update { it.copy(status = "No models to benchmark - download one first.") }
             return
@@ -196,7 +204,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         mutableState.update {
             it.copy(
                 running = true,
-                rows = emptyList(),
+                rows = if (modelIds == null) emptyList() else it.rows,
                 status = "Benchmarking…",
                 progress = BenchmarkEta.progress(startMillis, startMillis, perModelSeconds, completedModels = 0),
             )
@@ -208,29 +216,37 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         models: List<ModelUsage>,
         perModelSeconds: List<Double>,
         startMillis: Long,
-    ) {
-        // A 1s ticker advances the "elapsed / … left" readout between model completions so the time
-        // keeps moving even while one long model is mid-synthesis. Cancelled the moment the run ends.
-        val ticker =
-            viewModelScope.launch {
-                while (isActive) {
-                    publishProgress(perModelSeconds, startMillis)
-                    delay(PROGRESS_TICK_MILLIS)
-                }
+    ) = coroutineScope {
+        val completed = mutableListOf<Row>()
+        val ticker = launch {
+            while (isActive) {
+                publishProgress(perModelSeconds, startMillis, completed.size)
+                delay(PROGRESS_TICK_MILLIS)
             }
-        val rows = mutableListOf<Row>()
-        models.forEachIndexed { index, model ->
-            val descriptor = model.descriptor
-            mutableState.update {
-                it.copy(status = "Benchmarking ${index + 1}/${models.size}: ${descriptor.displayName}…")
-            }
-            rows += benchmarkOne(descriptor)
-            mutableState.update { it.copy(rows = rows.toList()) }
-            publishProgress(perModelSeconds, startMillis)
         }
-        ticker.cancel()
-        val succeeded = rows.count { it.ok }
-        mutableState.update { it.copy(running = false, status = "Done - $succeeded/${models.size} succeeded") }
+        try {
+            models.forEachIndexed { index, model ->
+                val descriptor = model.descriptor
+                mutableState.update {
+                    it.copy(status = "Benchmarking ${index + 1}/${models.size} · ${descriptor.displayName}")
+                }
+                val result = benchmarkOne(descriptor).copy(modelId = descriptor.modelId)
+                completed += result
+                mutableState.update { state ->
+                    val retained = state.rows.filterNot { it.modelId == result.modelId }
+                    state.copy(rows = retained + result)
+                }
+                publishProgress(perModelSeconds, startMillis, completed.size)
+            }
+            val succeeded = completed.count { it.ok }
+            val elapsed = mutableState.value.progress?.elapsedSeconds ?: 0.0
+            mutableState.update {
+                it.copy(status = "$succeeded passed · ${completed.size - succeeded} failed · ${BenchmarkEta.formatClock(elapsed)}")
+            }
+        } finally {
+            ticker.cancel()
+            mutableState.update { it.copy(running = false) }
+        }
     }
 
     // Up-front estimate for one model: its estimated real-time multiple (from the existing
@@ -250,8 +266,8 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
     private fun publishProgress(
         perModelSeconds: List<Double>,
         startMillis: Long,
+        completed: Int,
     ) {
-        val completed = mutableState.value.rows.size
         val progress = BenchmarkEta.progress(startMillis, System.currentTimeMillis(), perModelSeconds, completed)
         mutableState.update { it.copy(progress = progress) }
     }

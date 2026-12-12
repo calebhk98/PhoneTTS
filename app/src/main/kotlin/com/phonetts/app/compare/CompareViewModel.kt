@@ -132,6 +132,8 @@ class CompareViewModel(
         /** Progress within the current round (issue #113b): X = this comparison, N = comparisons in
          * the round. Both null before a round is under way. Anonymous, so it is blind-safe. */
         val comparisonInRound: Int? = null,
+        val completedComparisons: Int = 0,
+        val totalRounds: Int = 0,
         val comparisonsInRound: Int? = null,
         val status: String? = null,
         val complete: Boolean = false,
@@ -301,7 +303,7 @@ class CompareViewModel(
     fun selectVoiceB(voiceId: String) =
         mutableState.update { it.copy(b = it.b.copy(voiceId = voiceId), resultB = null) }
 
-    /** Render A, audition it while rendering B, then audition B. */
+    /** Prepare two clips for manual, interruptible listening. */
     fun runComparison() {
         val s = mutableState.value
         val descriptorA = s.a.descriptor ?: return
@@ -317,22 +319,16 @@ class CompareViewModel(
         mutableState.update { it.copy(busy = true, status = null, generation = emptyMap(), playback = emptyMap()) }
         runJob = viewModelScope.launch {
             val readyA = renderSlot(id, Slot.A, descriptorA, voiceA, s.text)
-            val readyB = auditionWhile({ audible ->
-                if (readyA) playBuffer(Slot.A, audible)
-            }) {
-                if (readyA && descriptorA == descriptorB && voiceA == voiceB) {
-                    traceSpeech("cache hit comparison slot=B")
-                    bufferB = bufferA
-                    sampleRateB = sampleRateA
-                    updateComparison(id) {
-                        it.copy(resultB = it.resultA, generation = it.generation + (Slot.B to InferencePhase.READY))
-                    }
-                    true
-                } else {
-                    renderSlot(id, Slot.B, descriptorB, voiceB, s.text)
+            if (readyA && descriptorA == descriptorB && voiceA == voiceB) {
+                traceSpeech("cache hit comparison slot=B")
+                bufferB = bufferA
+                sampleRateB = sampleRateA
+                updateComparison(id) {
+                    it.copy(resultB = it.resultA, generation = it.generation + (Slot.B to InferencePhase.READY))
                 }
+            } else {
+                renderSlot(id, Slot.B, descriptorB, voiceB, s.text)
             }
-            if (readyB) playBuffer(Slot.B)
             updateComparison(id) {
                 it.copy(busy = false, status = it.status ?: "Comparison complete")
             }
@@ -569,7 +565,7 @@ class CompareViewModel(
         }
     }
 
-    private fun stopPlayback() {
+    fun stopPlayback() {
         playbackId = UUID.randomUUID()
         playJob?.cancel()
         playJob = null

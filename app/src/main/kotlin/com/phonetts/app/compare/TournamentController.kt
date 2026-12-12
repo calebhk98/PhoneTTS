@@ -18,7 +18,6 @@ import java.io.OutputStream
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -26,7 +25,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -222,6 +220,7 @@ class TournamentController(
         update {
             it.copy(
                 running = true,
+                totalRounds = tournamentRoundCount(shuffled.size),
                 complete = false,
                 revealedRanking = emptyList(),
                 favoriteModelIds = favorites.favoriteModels().toSet(),
@@ -242,7 +241,7 @@ class TournamentController(
         bracket.recordWinner(winner.id)
         stopAudition()
         job?.cancel()
-        update { it.copy(busy = true, playingSlot = null) }
+        update { it.copy(busy = true, playingSlot = null, completedComparisons = it.completedComparisons + 1) }
         job = runScope?.launch { advance() }
     }
 
@@ -613,21 +612,6 @@ class TournamentController(
 }
 
 
-/** Start the next render after the player has opened the current clip or returned early. */
-internal suspend fun <T> auditionWhile(
-    audition: suspend (onAudible: () -> Unit) -> Unit,
-    render: suspend () -> T,
-): T = coroutineScope {
-    val audible = CompletableDeferred<Unit>()
-    val listening = launch(start = CoroutineStart.UNDISPATCHED) {
-        try {
-            audition { audible.complete(Unit) }
-        } finally {
-            audible.complete(Unit)
-        }
-    }
-    audible.await()
-    val rendered = render()
-    listening.join()
-    rendered
-}
+/** Single-elimination rounds with automatic byes. */
+internal fun tournamentRoundCount(entries: Int): Int =
+    if (entries < 2) 0 else Int.SIZE_BITS - (entries - 1).countLeadingZeroBits()

@@ -250,6 +250,7 @@ private fun AbCompareSection(
             result = state.resultA,
             locked = state.busy,
             onReplay = viewModel::replayA,
+            onStop = viewModel::stopPlayback,
             onSave = onSaveA,
         )
         SlotCard(
@@ -263,6 +264,7 @@ private fun AbCompareSection(
             result = state.resultB,
             locked = state.busy,
             onReplay = viewModel::replayB,
+            onStop = viewModel::stopPlayback,
             onSave = onSaveB,
         )
 
@@ -283,6 +285,7 @@ private fun SlotCard(
     result: CompareViewModel.ResultMetrics?,
     locked: Boolean,
     onReplay: () -> Unit,
+    onStop: () -> Unit,
     onSave: () -> Unit,
 ) {
     Panel {
@@ -316,8 +319,8 @@ private fun SlotCard(
                     (speed?.let { " · %.2f× real time".format(it) } ?: ""),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
-                TextButton(onClick = onReplay, enabled = !locked && !playing) { Text("Replay $label") }
-                TextButton(onClick = onSave, enabled = !locked) { Text("Export $label") }
+                TextButton(onClick = if (playing) onStop else onReplay) { Text(if (playing) "Stop $label" else "Play $label") }
+                TextButton(onClick = onSave) { Text("Export $label") }
             }
         }
     }
@@ -341,12 +344,6 @@ private fun TournamentSection(
     var showErrorLog by remember(t.operationId) { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
-        Text(
-            "Add several model+voice picks below, then judge them two at a time. You'll only see " +
-                "\"Voice 1\" / \"Voice 2\" while judging - identities are revealed once the bracket finishes.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-
         when {
             t.complete -> {
                 if (t.revealedRanking.isNotEmpty()) {
@@ -375,6 +372,7 @@ private fun TournamentSection(
                     onStopAudition = controller::stopAudition,
                     onFlag = controller::flagSlot,
                 )
+                TournamentProgress(t)
                 OutlinedButton(onClick = controller::stop) { Text("Cancel tournament") }
             }
             else -> {
@@ -385,6 +383,9 @@ private fun TournamentSection(
                     onAddAll = { controller.addAllModels(state.models) },
                     onRemove = controller::removeEntry,
                 )
+                if (t.roster.size >= 2) {
+                    SupportingText("${tournamentRoundCount(t.roster.size)} rounds · Up to ${t.roster.size - 1} comparisons")
+                }
                 Button(
                     onClick = controller::start,
                     enabled = t.roster.size >= 2 && state.text.isNotBlank(),
@@ -396,13 +397,6 @@ private fun TournamentSection(
             TextButton(onClick = { showErrorLog = true }) { Text("Errors (${errors.size})") }
         }
 
-        if (t.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        if (t.running) {
-            val labels = mapOf(t.slot1Id to "Voice 1", t.slot2Id to "Voice 2")
-            if (t.generation.any { (id, phase) -> id !in labels && phase == InferencePhase.GENERATING }) {
-                SupportingText("Generating an upcoming voice")
-            }
-        }
         t.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 
@@ -531,7 +525,18 @@ private fun roundHeadline(t: CompareViewModel.TournamentUiState): String {
     val current = t.comparisonInRound
     val total = t.comparisonsInRound
     if (current == null || total == null) return "Round $round - blind pick"
-    return "Round $round - comparison ($current/$total)"
+    return "Round $round of ${t.totalRounds} · Match $current of $total"
+}
+
+@Composable
+private fun TournamentProgress(t: CompareViewModel.TournamentUiState) {
+    val ready = t.generation.values.count { it == InferencePhase.READY }
+    val failed = t.generation.values.count { it == InferencePhase.FAILED }
+    val generating = t.generation.values.count { it == InferencePhase.LOADING || it == InferencePhase.GENERATING }
+    val queued = (t.roster.size - ready - failed - generating).coerceAtLeast(0)
+    SupportingText("${t.completedComparisons} of up to ${t.roster.size - 1} comparisons judged")
+    SupportingText("$ready of ${t.roster.size} samples ready · $generating preparing · $queued queued · $failed failed")
+    LinearProgressIndicator(progress = { ready.toFloat() / t.roster.size.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
