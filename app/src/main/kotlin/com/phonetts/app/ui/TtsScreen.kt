@@ -72,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -119,7 +120,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private enum class ReaderPanel { VOICE, PLAYBACK, OUTPUT }
+private enum class ReaderPanel { AUDIO, PLAYBACK, OUTPUT }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,7 +164,7 @@ fun TtsScreen(
                 state,
                 onBrowse = { onNavigate(Screen.BROWSE) },
                 onChooseVoice = { showVoicePicker = true },
-                onAdjust = { panel = ReaderPanel.VOICE },
+                onAdjust = { panel = ReaderPanel.AUDIO },
             )
         }
         val header: @Composable () -> Unit = { ScreenHeader("PhoneTTS") }
@@ -198,7 +199,7 @@ fun TtsScreen(
             if (!keyboardVisible) {
                 BottomTransportBar(
                     state, viewModel, readerSentences.size,
-                    onVoice = { panel = ReaderPanel.VOICE },
+                    onVoice = { panel = ReaderPanel.AUDIO },
                     onPlayback = { panel = ReaderPanel.PLAYBACK },
                     onOutput = { panel = ReaderPanel.OUTPUT },
                     inlineSeek = wideAndShort,
@@ -224,12 +225,22 @@ fun TtsScreen(
                 verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
             ) {
                 when (openPanel) {
-                    ReaderPanel.VOICE -> {
-                        SectionHeading("Voice adjustments")
+                    ReaderPanel.AUDIO -> {
+                        DisposableEffect(viewModel) { onDispose { viewModel.stopVoicePreview() } }
+                        SectionHeading("Audio settings")
                         state.selected?.let {
-                            SupportingText(it.displayName)
-                            ParameterControls(it, state.paramValues, viewModel::setParam)
+                            if (it.parameters.isNotEmpty()) {
+                                SupportingText("Voice synthesis · ${it.displayName}")
+                                ParameterControls(it, state.paramValues, viewModel::setParam)
+                            }
+                            val voiceId = state.voiceId ?: it.defaultVoiceId
+                            TextButton(
+                                onClick = { viewModel.toggleVoicePreview(it.modelId, voiceId) },
+                                enabled = !state.busy && !state.playing && !state.generating,
+                            ) { Text(if (state.previewVoice != null) "Stop preview" else "Preview audio") }
+                            state.previewError?.let { error -> SupportingText(error) }
                         }
+                        AudioProcessingSettings(state, viewModel)
                     }
                     ReaderPanel.PLAYBACK -> PlaybackCard(state, viewModel, sleepTimer)
                     ReaderPanel.OUTPUT -> OutputCard(
@@ -272,8 +283,7 @@ private fun ReaderVoiceRow(
                 val speed = formatSpeed(state.params.speed)
                 TextButton(
                     onClick = onAdjust,
-                    enabled = state.selected?.parameters?.isNotEmpty() == true,
-                    modifier = Modifier.semantics { contentDescription = "Voice adjustments, model speed $speed" },
+                    modifier = Modifier.semantics { contentDescription = "Audio settings, model speed $speed" },
                 ) { Text(speed) }
             }
         }
@@ -295,12 +305,17 @@ private fun ReaderVoicePicker(
             }
         }
     }
+    DisposableEffect(viewModel) { onDispose { viewModel.stopVoicePreview() } }
     VoicePickerSheet(
         models = voiceModels,
         selectedModelId = state.selected?.modelId,
         selectedVoiceId = state.voiceId,
         favoritePairs = state.favoriteVoiceOptions.map { it.modelId to it.voiceId }.toSet(),
         onPick = viewModel::selectFavoriteVoice,
+        previewVoice = state.previewVoice,
+        previewError = state.previewError,
+        onPreview = if (state.busy || state.playing || state.generating) null else viewModel::toggleVoicePreview,
+        performance = remember(voiceModels) { viewModel.pickerPerformance(voiceModels) },
         onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
         onDismiss = onDismiss,
     )
@@ -326,6 +341,7 @@ private fun ReaderDocument(
     var more by remember { mutableStateOf(false) }
     var follow by rememberSaveable { mutableStateOf(true) }
     val current = state.currentSentenceIndex ?: state.resumeSentenceIndex
+    val savedTitle = remember(state.text, state.status) { viewModel.savedDocumentTitle(state.text) }
     val baseStyle = MaterialTheme.typography.bodyLarge
     val readingStyle = baseStyle.copy(fontSize = baseStyle.fontSize * state.readingScale, lineHeight = baseStyle.lineHeight * state.readingScale)
     Column(modifier.fillMaxWidth()) {
@@ -333,7 +349,13 @@ private fun ReaderDocument(
             Modifier.fillMaxWidth().padding(start = PhoneTtsLayout.margin, end = PhoneTtsLayout.tight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SectionHeading(if (editing) "Edit text" else "Document", Modifier.weight(1f))
+            Text(
+                savedTitle ?: if (editing) "Edit text" else "Document",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             IconButton(onClick = onImport) { Icon(Icons.Filled.FileOpen, "Import from file") }
             if (!editing && current != null && !follow) {
                 IconButton(onClick = { follow = true }) { Icon(Icons.Filled.MyLocation, "Follow playback") }
@@ -673,8 +695,10 @@ private fun playbackSummary(state: TtsViewModel.UiState): String =
         state.playing && state.paused -> "Paused"
         state.playing && !state.generating && state.playbackTotalMillis > 0 ->
             "${formatRemaining((state.playbackTotalMillis - state.playbackElapsedMillis).coerceAtLeast(0))} left"
+        state.playing && state.generating && state.sentencesReady == 0 -> "Preparing audio"
+        state.playing && state.generating -> "Playing · generating ahead"
         state.playing -> "Playing"
-        state.busy -> "Generating"
+        state.busy -> state.status ?: "Generating"
         state.generating -> "${state.sentencesReady} ready"
         else -> formatSpeed(state.params.speed)
     }
@@ -711,8 +735,7 @@ private fun PlaybackOverflowMenu(
             }
             DropdownMenuItem(text = { Text("Playback options & sleep timer") }, onClick = { expanded = false; onPlayback() })
             DropdownMenuItem(
-                text = { Text("Voice speed • ${formatSpeed(state.params.speed)}") },
-                enabled = selected?.parameters?.isNotEmpty() == true,
+                text = { Text("Audio settings") },
                 onClick = { expanded = false; onVoice() },
             )
             DropdownMenuItem(text = { Text("Audio export") }, onClick = { expanded = false; onOutput() })

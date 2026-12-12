@@ -19,6 +19,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -86,7 +89,10 @@ fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
                 onValueChange = viewModel::setWeight,
                 modifier = Modifier.semantics { contentDescription = "Voice blend"; stateDescription = blend },
             )
-            SupportingText("Lower values favor A. Higher values favor B.")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Voice A", style = MaterialTheme.typography.labelMedium)
+                Text("Voice B", style = MaterialTheme.typography.labelMedium)
+            }
         }
 
         OutlinedTextField(
@@ -97,8 +103,19 @@ fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
             modifier = Modifier.fillMaxWidth(),
         )
 
+        var previewText by rememberSaveable { mutableStateOf("") }
+        OutlinedTextField(
+            value = previewText,
+            onValueChange = { previewText = it },
+            label = { Text("Preview text") },
+            placeholder = { Text("Use the default sample") },
+            modifier = Modifier.fillMaxWidth(),
+        )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
-            TextButton(onClick = { viewModel.preview("") }, enabled = !state.busy) { Text("Preview") }
+            state.voiceAId?.let { id -> TextButton(onClick = { viewModel.preview(previewText, id) }, enabled = !state.busy) { Text("Preview A") } }
+            state.voiceBId?.let { id -> TextButton(onClick = { viewModel.preview(previewText, id) }, enabled = !state.busy) { Text("Preview B") } }
+            TextButton(onClick = { viewModel.preview(previewText) }, enabled = !state.busy) { Text("Preview mix") }
+            if (state.busy) TextButton(onClick = viewModel::stop) { Text("Stop preview") }
             Button(onClick = viewModel::save, enabled = !state.busy) { Text("Save voice") }
         }
 

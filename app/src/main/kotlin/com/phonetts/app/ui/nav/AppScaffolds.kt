@@ -140,10 +140,9 @@ fun ScreenHeader(title: String, navigation: (@Composable () -> Unit)? = null) {
                     .padding(start = if (navigation == null && openNavigation == null) PhoneTtsLayout.margin else PhoneTtsLayout.tight, end = PhoneTtsLayout.margin),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (openNavigation != null) NavigationMenuButton(openNavigation)
                 navigation?.invoke()
-                if (navigation == null && openNavigation != null) NavigationMenuButton(openNavigation)
                 Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                if (navigation != null && openNavigation != null) NavigationMenuButton(openNavigation)
             }
         }
     }

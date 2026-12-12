@@ -410,6 +410,8 @@ private fun AppNavContent(
                 graph = graph,
                 onBack = onBackToSettings,
                 onReplayTutorial = { onNavigate(Screen.ONBOARDING) },
+                onBrowse = { onNavigate(Screen.BROWSE) },
+                onManage = { onNavigate(Screen.MANAGE) },
             )
         // Reachable only through the Voices hub: [onNavigate] above always redirects a request for
         // one of these four to Screen.VOICES plus the matching tab, so `screen` itself is never
@@ -541,6 +543,8 @@ private fun HelpDestination(
     graph: AppGraph,
     onBack: () -> Unit,
     onReplayTutorial: () -> Unit,
+    onBrowse: () -> Unit,
+    onManage: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     SimpleScaffold(title = "Help", onBack = onBack) {
@@ -558,6 +562,8 @@ private fun HelpDestination(
                 }
             },
             onReplayTutorial = onReplayTutorial,
+            onBrowse = onBrowse,
+            onManage = onManage,
         )
     }
 }

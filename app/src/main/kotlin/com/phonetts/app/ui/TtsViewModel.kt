@@ -3,6 +3,7 @@ package com.phonetts.app.ui
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.app.playback.GenerationNotifier
@@ -16,6 +17,8 @@ import com.phonetts.app.speech.SideloadController
 import com.phonetts.app.speech.SpeechPlayer
 import com.phonetts.core.audio.AudioSink
 import com.phonetts.core.audio.TransformingSink
+import com.phonetts.core.audio.buffer.GeneratedAudio
+import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.audio.export.AudioEncoder
 import com.phonetts.core.audio.transform.BassCut
 import com.phonetts.core.audio.transform.Crossfade
@@ -41,12 +44,15 @@ import com.phonetts.core.text.DocumentId
 import com.phonetts.core.text.TextChunker
 import com.phonetts.core.update.ApkDownloadState
 import com.phonetts.core.update.UpdateStatus
+import com.phonetts.core.speech.SpeechSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,6 +107,8 @@ class TtsViewModel(
         val playbackElapsedMillis: Long = 0,
         val playbackTotalMillis: Long = 0,
         // Non-destructive post-processing toggles (applied to export; raw audio is never altered).
+        val previewVoice: Pair<String, String>? = null,
+        val previewError: String? = null,
         val trimSilence: Boolean = false,
         val normalizeVolume: Boolean = false,
         val crossfadeJoins: Boolean = false,
@@ -272,6 +280,8 @@ class TtsViewModel(
         ReaderPlaybackController(graph = graph, player = player, scope = viewModelScope, notifier = generationNotifier)
     private val exportController = ExportController(graph, player)
     private val sideloadController = SideloadController(graph)
+    internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
+
     private val favoritesController = FavoritesController(graph)
     private val updateController: AppUpdateController? = createAppUpdateController(graph, viewModelScope)
     private val preferencesController = ReaderPreferencesController(graph)
@@ -656,6 +666,11 @@ class TtsViewModel(
 
     fun setCrossfadeJoins(on: Boolean) = applyToggles(preferencesController.setCrossfadeJoins(on))
 
+    fun resetAudioProcessing() = applyToggles(preferencesController.resetAudioProcessing())
+
+    internal fun savedDocumentTitle(text: String): String? =
+        text.takeIf { it.isNotBlank() }?.let { graph.documentLibrary.metaFor(documentIdFor(it))?.title }
+
     fun setBassCut(on: Boolean) = applyToggles(preferencesController.setBassCut(on))
 
     fun setPresenceBoost(on: Boolean) = applyToggles(preferencesController.setPresenceBoost(on))
@@ -878,6 +893,49 @@ class TtsViewModel(
         readerController.abandon(s.selected, s.voiceId, s.params.speed, s.text.takeIf { it.isNotBlank() }?.let(::documentIdFor))
     }
 
+    private var voicePreviewJob: Job? = null
+
+    fun stopVoicePreview() {
+        voicePreviewJob?.cancel()
+        voicePreviewJob = null
+        mutableState.update { it.copy(previewVoice = null, previewError = null) }
+    }
+
+    fun toggleVoicePreview(modelId: String, voiceId: String) {
+        val state = mutableState.value
+        if (state.busy || state.playing || state.generating) return
+        stopVoicePreview()
+        val key = modelId to voiceId
+        if (state.previewVoice == key) return
+        val model = state.models.firstOrNull { it.modelId == modelId && it.voices.any { voice -> voice.id == voiceId } } ?: return
+        val params = if (state.selected?.modelId == modelId) state.params else SynthesisParams(model.parameters.associate { it.id to it.default })
+        mutableState.update { it.copy(previewVoice = key) }
+        voicePreviewJob = viewModelScope.launch {
+            try {
+                val audio = GeneratedAudio()
+                val session = SpeechSession(this, Dispatchers.IO, model.sampleRate, audio)
+                try {
+                    withContext(Dispatchers.IO) {
+                        val pcm = graph.engineManager.synthesize(model, voiceId, ExportController.VOICE_SAMPLE_PHRASE, params)
+                            .requireSpeechPcm().toList()
+                        buildTransforms(state).apply(pcm, model.sampleRate).forEach(audio::append)
+                        audio.markComplete()
+                    }
+                    player.playToCompletion(session, playbackSink(state), subject = "voice preview")
+                } finally {
+                    player.stop(session)
+                    session.close()
+                }
+                mutableState.update { it.copy(previewVoice = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val message = graph.durableErrorLog.persistFailure("voice preview", failure, FailureContext.GENERATING, model.displayName)
+                mutableState.update { it.copy(previewVoice = null, previewError = message) }
+            }
+        }
+    }
+
     /**
      * Measure this engine+voice's real render speed on a short phrase (never a guessed RTF) and
      * report it. Uses the same `synthesize()` path - no second generation path (spec §6.1).
@@ -1026,6 +1084,7 @@ class TtsViewModel(
     }
 
     override fun onCleared() {
+        stopVoicePreview()
         abandonPlayback() // also clears the generation notification and fully cancels generation
         flushTextPersist() // never lose the last edits to an unwritten debounce window
     }

@@ -6,14 +6,21 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +42,13 @@ import kotlin.math.roundToInt
 @Composable
 fun StatsScreen(viewModel: StatsViewModel) {
     val state by viewModel.state.collectAsState()
+    var showModels by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortBySize by rememberSaveable { mutableStateOf(false) }
+    val visibleModels = remember(state.modelStorageRows, query, sortBySize) {
+        val matches = state.modelStorageRows.filter { it.displayName.contains(query.trim(), true) || it.modelId.contains(query.trim(), true) }
+        if (sortBySize) matches.sortedByDescending { it.sizeBytes } else matches.sortedBy { it.displayName.lowercase() }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -42,7 +56,30 @@ fun StatsScreen(viewModel: StatsViewModel) {
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item { ListeningSection(state) }
-        item { ModelsAndStorageSection(state) }
+        item {
+            ModelsAndStorageSection(state)
+            if (state.modelStorageRows.isNotEmpty()) {
+                TextButton(onClick = { showModels = !showModels }) { Text(if (showModels) "Hide model statistics" else "Browse model statistics") }
+            }
+        }
+        if (showModels) {
+            item {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it }, label = { Text("Find a model") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(onClick = { sortBySize = !sortBySize }) { Text(if (sortBySize) "Sort by name" else "Sort by disk size") }
+            }
+            if (visibleModels.isEmpty()) item { Text("No model statistics match this search") }
+            items(visibleModels, key = { it.modelId }) { row ->
+                ListItem(
+                    headlineContent = { Text(row.displayName) },
+                    supportingContent = { Text(peakRamLabel(row.observedPeakRamBytes)) },
+                    trailingContent = { Text(ByteFormat.format(row.sizeBytes)) },
+                    modifier = MergedListItem,
+                )
+            }
+        }
         item { BenchmarksSection(state) }
         item { DownloadsSection(state) }
     }
@@ -68,7 +105,7 @@ private fun ListeningSection(state: StatsViewModel.UiState) {
         if (!state.hasAnyListeningData) {
             EmptyStateCard(
                 "No listening data recorded yet. Generate or play back some text to start tracking " +
-                    "total listening time, words spoken, and generation count.",
+                    "listening time, synthesized words, and completed generations.",
             )
             return@Column
         }
@@ -81,13 +118,13 @@ private fun ListeningSection(state: StatsViewModel.UiState) {
                 )
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text("Words spoken") },
+                    headlineContent = { Text("Words synthesized") },
                     supportingContent = { Text(formatCount(state.usage.totalWordsSpoken)) },
                     modifier = MergedListItem,
                 )
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text("Generations run") },
+                    headlineContent = { Text("Completed generations") },
                     supportingContent = { Text(formatCount(state.usage.generationCount)) },
                     modifier = MergedListItem,
                 )
@@ -97,7 +134,7 @@ private fun ListeningSection(state: StatsViewModel.UiState) {
                     state.topPlayedModels.forEach { row ->
                         ListItem(
                             headlineContent = { Text(row.displayName) },
-                            trailingContent = { Text("${row.playCount}×") },
+                            trailingContent = { Text("${formatCount(row.playCount)} plays") },
                             modifier = MergedListItem,
                         )
                     }
@@ -142,22 +179,14 @@ private fun ModelsAndStorageSection(state: StatsViewModel.UiState) {
                     },
                     modifier = MergedListItem,
                 )
-                state.modelStorageRows.forEach { row ->
-                    HorizontalDivider()
-                    ListItem(
-                        headlineContent = { Text(row.displayName) },
-                        supportingContent = { Text(peakRamLabel(row.observedPeakRamBytes)) },
-                        trailingContent = { Text(ByteFormat.format(row.sizeBytes)) },
-                        modifier = MergedListItem,
-                    )
-                }
+
             }
         }
     }
 }
 
 private fun peakRamLabel(observedPeakRamBytes: Long?): String =
-    observedPeakRamBytes?.let { "Observed peak RAM: ${ByteFormat.format(it)}" } ?: "Peak RAM not yet measured"
+    observedPeakRamBytes?.let { "Observed process RAM ${ByteFormat.format(it)}" } ?: "Process RAM unmeasured"
 
 // --- Benchmarks ------------------------------------------------------------------------------------
 
@@ -167,19 +196,23 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
         SectionHeader("Benchmarks")
         if (state.benchmarkTrends.isEmpty()) {
             EmptyStateCard(
-                "No benchmark history on this device yet. Run the Benchmarks screen (with history " +
-                    "turned on) to start tracking speed trends per engine.",
+                "Run Benchmarks to record model performance on this device.",
             )
             return@Column
         }
+        val format = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
         Card {
             Column {
                 state.benchmarkTrends.forEachIndexed { index, row ->
                     if (index > 0) HorizontalDivider()
                     ListItem(
                         headlineContent = { Text(row.displayName) },
-                        supportingContent = { Text("${row.sampleCount} sample(s) · ${trendLabel(row)}") },
-                        trailingContent = { Text("${fmt2(row.latestRealTimeFactor)}×") },
+                        supportingContent = {
+                            val lastAttempt = if (row.latestAttemptFailed) " · Latest attempt failed" else ""
+                            val date = row.latestSuccessMillis.takeIf { it > 0L }?.let { " · ${format.format(Date(it))}" }.orEmpty()
+                            Text("${row.sampleCount} samples · ${trendLabel(row)}$date$lastAttempt")
+                        },
+                        trailingContent = { Text("RTF ${fmt2(row.latestRealTimeFactor)}") },
                         modifier = MergedListItem,
                     )
                 }
@@ -192,14 +225,15 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
 // a decrease is an improvement (or normal warm-cache variance) and an increase reads as "slower".
 // A single sample has nothing to compare against, so it just states the one measurement.
 private fun trendLabel(row: BenchmarkTrendRow): String {
-    if (row.sampleCount <= 1) return "first measured at ${fmt2(row.firstRealTimeFactor)}×"
-    if (row.firstRealTimeFactor <= 0.0) return "latest ${fmt2(row.latestRealTimeFactor)}×"
-    val percentChange = ((row.latestRealTimeFactor - row.firstRealTimeFactor) / row.firstRealTimeFactor) * 100.0
-    val rounded = kotlin.math.abs(percentChange.roundToInt())
+    val latest = row.latestRealTimeFactor
+    if (latest <= 0.0 || !latest.isFinite()) return "Throughput unavailable"
+    val throughput = "${fmt2(1.0 / latest)}× real-time throughput"
+    if (row.sampleCount <= 1 || row.firstRealTimeFactor <= 0.0 || !row.firstRealTimeFactor.isFinite()) return throughput
+    val change = ((row.firstRealTimeFactor / latest - 1.0) * 100.0).roundToInt()
     return when {
-        percentChange <= -1.0 -> "$rounded% faster than first recorded"
-        percentChange >= 1.0 -> "$rounded% slower than first recorded"
-        else -> "steady since first recorded"
+        change > 0 -> "$throughput · $change% above first"
+        change < 0 -> "$throughput · ${-change}% below first"
+        else -> "$throughput · steady since first"
     }
 }
 

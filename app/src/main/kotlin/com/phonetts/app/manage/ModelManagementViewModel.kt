@@ -3,9 +3,12 @@ package com.phonetts.app.manage
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.phonetts.app.ui.pickers.ModelPerformance
+import com.phonetts.app.ui.pickers.modelPerformance
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.metrics.BenchmarkHistory
+import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.core.model.InstalledModelFacts
 import com.phonetts.core.model.ManageModelFacts
 import com.phonetts.core.model.Origin
@@ -110,6 +113,7 @@ class ModelManagementViewModel(
         val peakRamByModelId: Map<String, Long?> = emptyMap(),
         /** modelId → derived link/RAM/RTF/param-count facts (issue: Manage screen model info). */
         val factsByModelId: Map<String, ManageModelFacts> = emptyMap(),
+        val benchmarkStatusByModelId: Map<String, ModelPerformance> = emptyMap(),
         /** Device free RAM right now - informational only, no longer what the fit warning checks. */
         val availableRamBytes: Long = 0L,
         /** This device's TOTAL RAM - the only figure [com.phonetts.core.model.DeviceRamFit] checks. */
@@ -262,6 +266,7 @@ class ModelManagementViewModel(
                 totalBytes = modelManager.totalBytes(),
                 peakRamByModelId = estimates,
                 factsByModelId = facts,
+                benchmarkStatusByModelId = benchmarkHistory?.modelPerformance(usage.map { it.descriptor }, deviceName).orEmpty(),
                 availableRamBytes = availableRamBytes(),
                 totalRamBytes = totalRamBytes(),
                 error = null,
@@ -280,15 +285,15 @@ class ModelManagementViewModel(
             descriptor = usage.descriptor,
             sizeBytes = usage.sizeBytes,
             observedPeakRamBytes = resourceUsage.observedPeakRam(usage.descriptor.modelId),
-            measuredRealTimeFactors = measuredRealTimeFactors(usage.descriptor.engineId),
+            measuredRealTimeFactors = measuredRealTimeFactors(ModelBenchmark.key(usage.descriptor)),
         )
 
     // Empty (never a fabricated sample) when history isn't wired in yet (see the class kdoc NOTE)
     // or this device has no recorded runs for this engine.
-    private fun measuredRealTimeFactors(engineId: String): List<Double> {
+    private fun measuredRealTimeFactors(seriesKey: String): List<Double> {
         val history = benchmarkHistory ?: return emptyList()
         if (deviceName.isBlank()) return emptyList()
-        return history.history(engineId, deviceName).map { it.realTimeFactor }
+        return history.history(seriesKey, deviceName).map { it.realTimeFactor }
     }
 
     fun delete(modelId: String) {

@@ -235,5 +235,5 @@ private fun CompareTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
         compareViewModel.setPlaybackVisible(true)
         onDispose { compareViewModel.setPlaybackVisible(false) }
     }
-    CompareScreen(compareViewModel)
+    CompareScreen(compareViewModel, onUseVoice = ttsViewModel::selectFavoriteVoice)
 }

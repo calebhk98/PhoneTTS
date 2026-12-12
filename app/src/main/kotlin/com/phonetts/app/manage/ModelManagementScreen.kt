@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,8 +53,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.phonetts.app.ui.pickers.ModelPerformance
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
+import com.phonetts.app.ui.theme.OptionsSheet
+import com.phonetts.app.ui.theme.SectionHeading
 import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.download.hf.HfEndpoints
 import com.phonetts.core.format.ByteFormat
@@ -105,14 +109,15 @@ fun ModelManagementScreen(
     LaunchedEffect(Unit) { viewModel.refresh() }
 
     val clipboard = LocalClipboardManager.current
+    var statusFilter by rememberSaveable { mutableStateOf(InventoryFilter.ALL) }
     var storageExpanded by rememberSaveable { mutableStateOf(false) }
     var showStorageError by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var confirmBulk by rememberSaveable { mutableStateOf(false) }
     val hasModels = state.usage.isNotEmpty() || state.unresolved.isNotEmpty()
     val visibleEntries = remember(state.usage, state.unresolved, state.sort, state.query,
-        state.originFilter, state.engineFilter, state.minSizeBytes, state.maxSizeBytes) {
-        ModelManagementViewModel.visibleEntries(state)
+        state.originFilter, state.engineFilter, state.minSizeBytes, state.maxSizeBytes, statusFilter, state.benchmarkStatusByModelId) {
+        ModelManagementViewModel.visibleEntries(state).filter { statusFilter.matches(it, state.benchmarkStatusByModelId) }
     }
     val duplicateNames = remember(visibleEntries) {
         visibleEntries.filterIsInstance<ManagedModelEntry.Resolved>()
@@ -137,6 +142,13 @@ fun ModelManagementScreen(
             dismissButton = { TextButton(onClick = { confirmBulk = false }) { Text("Cancel") } },
         )
     }
+    if (storageExpanded) OptionsSheet("Model storage and files", onDismiss = { storageExpanded = false }) {
+        SupportingText("${ByteFormat.format(state.totalBytes)} on disk")
+        SupportingText("${ByteFormat.format(state.availableRamBytes)} available RAM · ${ByteFormat.format(state.totalRamBytes)} total RAM")
+        StorageLocationControls(state.storageDescription, state.storageBusy, viewModel::chooseStorage)
+        ModelBackupControls(state.storageBusy, hasModels, viewModel::backupModels)
+        TextButton(onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) }, enabled = hasModels) { Text("Copy model list") }
+    }
     val listState = rememberLazyListState()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -148,11 +160,10 @@ fun ModelManagementScreen(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap), verticalArrangement = Arrangement.Center) {
                 AddModelMenu(onBrowseHuggingFace, onImportFolder, onImportFiles, enabled = !state.storageBusy)
                 TextButton(onClick = { storageExpanded = !storageExpanded }) {
-                    Text(if (storageExpanded) "Hide storage" else "Manage storage")
+                    Text("Manage storage")
                 }
             }
-            SupportingText("${ByteFormat.format(state.totalBytes)} used · " +
-                "${ByteFormat.format(state.availableRamBytes)} RAM free of ${ByteFormat.format(state.totalRamBytes)}")
+            SupportingText("${ByteFormat.format(state.totalBytes)} on disk")
             state.storageMessage?.let { SupportingText(it) }
             state.error?.let {
                 TextButton(onClick = { showStorageError = !showStorageError }) {
@@ -160,17 +171,15 @@ fun ModelManagementScreen(
                 }
                 if (showStorageError) SelectionContainer { SupportingText(it) }
             }
-            if (storageExpanded) {
-                StorageLocationControls(state.storageDescription, state.storageBusy, viewModel::chooseStorage)
-                ModelBackupControls(state.storageBusy, hasModels, viewModel::backupModels)
-                TextButton(
-                    onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) },
-                    enabled = hasModels,
-                ) { Text("Copy list") }
-            }
+
         }
         if (hasModels) {
             item(key = "model-filters") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InventoryFilter.entries.forEach { option ->
+                        FilterChip(selected = statusFilter == option, onClick = { statusFilter = option }, label = { Text(option.label) })
+                    }
+                }
                 ManageControls(
                     sort = state.sort,
                     query = state.query,
@@ -201,7 +210,7 @@ fun ModelManagementScreen(
                 FlowRow {
                     if (visibleUnresolved.isNotEmpty()) {
                         TextButton(onClick = { selectedIds = (activeSelection + visibleUnresolved).toList() }) {
-                            Text("Select visible unresolved")
+                            Text("Select downloads needing an engine")
                         }
                     }
                     if (activeSelection.isNotEmpty()) {
@@ -224,6 +233,7 @@ fun ModelManagementScreen(
                         peakRamBytes = state.peakRamByModelId[entry.usage.descriptor.modelId],
                         totalRamBytes = state.totalRamBytes,
                         facts = state.factsByModelId[entry.usage.descriptor.modelId],
+                        performance = state.benchmarkStatusByModelId[entry.usage.descriptor.modelId],
                         disambiguate = entry.usage.descriptor.displayName in duplicateNames,
                         isDeleting = entry.usage.descriptor.modelId in state.deletingIds,
                         onDelete = { viewModel.delete(entry.usage.descriptor.modelId) },
@@ -352,9 +362,17 @@ private fun ManageControls(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
             ManageSortKeyMenu(sort.key, onSortKey)
             TextButton(onClick = onToggleDirection) { Text(if (sort.ascending) "Ascending" else "Descending") }
-            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide filters" else "Filters") }
+            TextButton(onClick = { expanded = true }) {
+                val count = listOf(
+                    filterState.origin != null, filterState.engine != ManagedEngineFilter.All,
+                    filterState.minSizeBytes != null || filterState.maxSizeBytes != null,
+                ).count { it }
+                Text(if (count == 0) "Filters" else "Filters ($count)")
+            }
         }
-        if (expanded) ManageMoreFilters(filterState, filterCallbacks)
+        if (expanded) OptionsSheet("Downloaded model filters", onDismiss = { expanded = false }) {
+            ManageMoreFilters(filterState, filterCallbacks)
+        }
     }
 }
 
@@ -532,12 +550,29 @@ private fun ManageSortKeyMenu(
  * section, and Delete (the one destructive action) lives in that menu in the error color behind a
  * confirmation dialog rather than as a same-colored button that is the easiest thing to hit.
  */
+private enum class InventoryFilter(val label: String) {
+    ALL("All downloads"), TESTED("Working"), FAILED("Failed"), UNTESTED("Untested"), UNRESOLVED("Unresolved");
+
+    fun matches(entry: ManagedModelEntry, performance: Map<String, ModelPerformance>): Boolean {
+        if (this == ALL) return true
+        if (entry is ManagedModelEntry.Unresolved) return this == UNRESOLVED
+        val result = performance[(entry as ManagedModelEntry.Resolved).usage.descriptor.modelId]
+        return when (this) {
+            TESTED -> result?.rtf != null && !result.failed
+            FAILED -> result?.failed == true
+            UNTESTED -> result?.rtf == null && result?.failed != true
+            else -> false
+        }
+    }
+}
+
 @Composable
 private fun ModelUsageRow(
     usage: ModelUsage,
     peakRamBytes: Long?,
     totalRamBytes: Long,
     facts: ManageModelFacts?,
+    performance: ModelPerformance?,
     disambiguate: Boolean,
     isDeleting: Boolean,
     onDelete: () -> Unit,
@@ -562,7 +597,8 @@ private fun ModelUsageRow(
                     usage.descriptor.assetPaths.values.map { it.substringAfterLast('.', missingDelimiterValue = "").uppercase() }
                         .filter { it in MODEL_EXTENSIONS }.distinct().map { if (it == "LITERTLM") "LiteRT-LM" else it }
                 }
-                SupportingText(listOf("Engine: ${usage.descriptor.engineId}").plus(fileFormats).joinToString(" · "))
+                SupportingText(listOf("Engine ${usage.descriptor.engineId}").plus(fileFormats).joinToString(" · "))
+                SupportingText(performance?.label() ?: "Untested")
                 // Only shown for a name that collides with another row: the unique folder id tells them apart.
                 facts?.hfRepoId?.let { SupportingText(it) }
                 if (disambiguate) {

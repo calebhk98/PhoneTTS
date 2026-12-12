@@ -2,6 +2,9 @@ package com.phonetts.app.ui.pickers
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,9 +19,14 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -44,27 +52,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.phonetts.core.engine.Voice
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.metrics.BenchmarkHistory
+import com.phonetts.core.metrics.ModelBenchmark
 
-/**
- * The model + voice dropdown pickers - previously written out three separate times (the Voice card
- * on the main screen, Mix-voices, and A/B Compare), each drifting from the others (CLAUDE.md rule 1:
- * a duplicated concept is a bug). This is the one shared body; every caller renders from the SAME
- * dropdown scaffolding and opts into only the extras it needs:
- *
- * - The main Voice card wants the richest form: two-line rows (name + a summary line), a supporting
- *   line under the field for the current selection, and a per-voice favorite star. Pass [summary] /
- *   [twoLine] + [favoriteVoiceIds]/[onToggleFavorite] for that.
- * - Mix-voices and Compare want a bare single-line dropdown - they simply don't pass those params
- *   and get exactly the plain list they always had. Compare additionally wants each voice row to show
- *   its language, via [voiceLabel].
- *
- * Nothing here changes behavior for any existing caller - it is the same three bodies unified, not a
- * redesign (no bottom sheets, no restyling).
- */
+/** Searchable model control for workflows with a separate speaker selection. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPicker(
@@ -86,11 +80,17 @@ fun ModelPicker(
     summary: ((ModelDescriptor) -> String)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }, modifier = modifier) {
+    var query by remember { mutableStateOf("") }
+    val duplicateNames = remember(models) { repeatedModelNames(models) }
+    fun modelLabel(model: ModelDescriptor): String = model.pickerName(duplicateNames)
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = {
+        expanded = it
+        if (it) query = ""
+    }, modifier = modifier) {
         val fieldModifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
         if (outlined) {
             OutlinedTextField(
-                value = selected?.displayName ?: placeholder,
+                value = selected?.let(::modelLabel) ?: placeholder,
                 onValueChange = {},
                 readOnly = true,
                 singleLine = true,
@@ -101,7 +101,7 @@ fun ModelPicker(
             )
         } else {
             TextField(
-                value = selected?.displayName ?: placeholder,
+                value = selected?.let(::modelLabel) ?: placeholder,
                 onValueChange = {},
                 readOnly = true,
                 singleLine = true,
@@ -110,15 +110,18 @@ fun ModelPicker(
                 modifier = fieldModifier,
             )
         }
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            models.forEach { model ->
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownSearch(query, { query = it }, "Search models")
+            models.filter { model ->
+                listOf(model.displayName, model.engineId, model.source?.repoId.orEmpty()).any { it.contains(query.trim(), ignoreCase = true) }
+            }.forEach { model ->
                 val isSelected = model.modelId == selected?.modelId
                 DropdownMenuItem(
                     text = {
                         if (summary != null) {
-                            TwoLineItem(model.displayName, summary(model), isSelected)
+                            TwoLineItem(modelLabel(model), summary(model), isSelected)
                         } else {
-                            Text(model.displayName)
+                            Text(modelLabel(model))
                         }
                     },
                     trailingIcon = if (summary != null) { { SelectedCheck(isSelected) } } else null,
@@ -161,10 +164,14 @@ fun VoicePicker(
     onToggleFavorite: ((Voice) -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     val selected = voices.firstOrNull { it.id == selectedVoiceId }
     val selectedName = selected?.name ?: placeholder
     val ordered = if (favoriteVoiceIds != null) voices.sortedByDescending { it.id in favoriteVoiceIds } else voices
-    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }, modifier = modifier) {
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = {
+        expanded = it
+        if (it) query = ""
+    }, modifier = modifier) {
         val fieldModifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
         if (outlined) {
             OutlinedTextField(
@@ -188,8 +195,11 @@ fun VoicePicker(
                 modifier = fieldModifier,
             )
         }
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            ordered.forEach { voice ->
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownSearch(query, { query = it }, "Search voices")
+            ordered.filter { voice ->
+                voice.name.contains(query.trim(), ignoreCase = true) || voice.language.contains(query.trim(), ignoreCase = true)
+            }.forEach { voice ->
                 val isSelected = voice.id == selectedVoiceId
                 DropdownMenuItem(
                     text = {
@@ -234,6 +244,17 @@ private fun voiceTrailingIcon(
     }
     if (twoLine) return { SelectedCheck(isSelected) }
     return null
+}
+
+@Composable
+private fun DropdownSearch(query: String, onQuery: (String) -> Unit, label: String) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQuery,
+        label = { Text(label) },
+        singleLine = true,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+    )
 }
 
 /** A dropdown row rendered as a bold primary line over a muted supporting line. */
@@ -282,7 +303,7 @@ private fun FavoriteStar(
     }
 }
 
-private val FAVORITE_STAR_SIZE = 32.dp
+private val FAVORITE_STAR_SIZE = 48.dp
 private val FAVORITE_ICON_SPACING = 12.dp
 
 /** The Home voice summary. Its caller owns the sheet at the screen level. */
@@ -310,7 +331,23 @@ fun UnifiedVoicePicker(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+data class ModelPerformance(val rtf: Double?, val failed: Boolean) {
+    val fasterThanRealtime: Boolean get() = !failed && rtf != null && rtf.isFinite() && rtf > 0.0 && rtf < 1.0
+
+    fun label(): String = when {
+        failed -> "Latest benchmark failed"
+        rtf != null -> "Working · default voice RTF %.2f".format(rtf)
+        else -> "Untested"
+    }
+}
+
+internal fun BenchmarkHistory.modelPerformance(models: List<ModelDescriptor>, device: String): Map<String, ModelPerformance> =
+    models.associate { model ->
+        val key = ModelBenchmark.key(model)
+        model.modelId to ModelPerformance(currentMeasurement(key, device)?.realTimeFactor, latestAttemptFailed(key, device))
+    }
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun VoicePickerSheet(
     models: List<ModelDescriptor>,
@@ -319,155 +356,128 @@ internal fun VoicePickerSheet(
     favoritePairs: Set<Pair<String, String>>,
     onDismiss: () -> Unit,
     onPick: (String, String) -> Unit,
-    onToggleFavorite: (String, Voice) -> Unit,
+    onToggleFavorite: ((String, Voice) -> Unit)? = null,
+    performance: Map<String, ModelPerformance> = emptyMap(),
+    onAdd: ((List<Pair<String, String>>) -> Unit)? = null,
+    previewVoice: Pair<String, String>? = null,
+    previewError: String? = null,
+    onPreview: ((String, String) -> Unit)? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var fastOnly by rememberSaveable { mutableStateOf(false) }
+    var chosen by remember { mutableStateOf(emptySet<Pair<String, String>>()) }
+    val matches = remember(models, favoritePairs, performance, query, favoritesOnly, fastOnly) {
+        models.asSequence()
+            .filter { !fastOnly || performance[it.modelId]?.fasterThanRealtime == true }
+            .flatMap { model -> model.voices.asSequence().map { model to it } }
+            .filter { (model, voice) -> !favoritesOnly || (model.modelId to voice.id) in favoritePairs }
+            .filter { (model, voice) ->
+                val needle = query.trim()
+                listOf(voice.name, voice.language, model.displayName, model.engineId, model.source?.repoId.orEmpty())
+                    .any { it.contains(needle, ignoreCase = true) }
+            }
+            .sortedWith(
+                compareByDescending<Pair<ModelDescriptor, Voice>> { (model, voice) ->
+                    (model.modelId to voice.id) in favoritePairs
+                }.thenBy { it.first.displayName.lowercase() }.thenBy { it.second.name.lowercase() },
+            )
+            .toList()
+    }
+    val duplicateNames = remember(models) { repeatedModelNames(models) }
+    val matchingKeys = remember(matches) { matches.map { (model, voice) -> model.modelId to voice.id }.toSet() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        VoicePickerContent(
-            models = models,
-            selectedModelId = selectedModelId,
-            selectedVoiceId = selectedVoiceId,
-            favoritePairs = favoritePairs,
-            query = query,
-            onQuery = { query = it },
-            onDismiss = onDismiss,
-            onPick = { modelId, voiceId ->
-                onDismiss()
-                onPick(modelId, voiceId)
-            },
-            onToggleFavorite = onToggleFavorite,
-        )
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Column(Modifier.heightIn(max = maxHeight)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Search voices") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Close voice picker") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly }, label = { Text("Favorites") })
+                    if (performance.isNotEmpty()) {
+                        FilterChip(selected = fastOnly, onClick = { fastOnly = !fastOnly }, label = { Text("RTF < 1") })
+                    }
+                }
+                if (onAdd != null) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = { chosen = chosen + matchingKeys },
+                            enabled = matchingKeys.any { it !in chosen },
+                        ) { Text("Select matching voices") }
+                        TextButton(
+                            onClick = {
+                                onAdd(chosen.toList())
+                                onDismiss()
+                            },
+                            enabled = chosen.isNotEmpty(),
+                        ) { Text("Add selected (${chosen.size})") }
+                    }
+                }
+                previewError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    if (matches.isEmpty()) item { Text("No matching voices", Modifier.padding(vertical = 12.dp)) }
+                    items(matches, key = { (model, voice) -> "${model.modelId.length}:${model.modelId}${voice.id}" }) { (model, voice) ->
+                        val key = model.modelId to voice.id
+                        val isSelected = if (onAdd == null) {
+                            model.modelId == selectedModelId && voice.id == selectedVoiceId
+                        } else {
+                            key in chosen
+                        }
+                        ListItem(
+                            headlineContent = { Text(voice.name) },
+                            supportingContent = {
+                                Text(listOfNotNull(model.pickerName(duplicateNames), voice.language, performance[model.modelId]?.label()).joinToString(" · "))
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SelectedCheck(isSelected)
+                                    if (onPreview != null) {
+                                        val previewing = previewVoice == key
+                                        IconButton(onClick = { onPreview(model.modelId, voice.id) }) {
+                                            Icon(
+                                                if (previewing) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                                if (previewing) "Stop preview" else "Preview ${voice.name}",
+                                            )
+                                        }
+                                    }
+                                    onToggleFavorite?.let { toggle ->
+                                        FavoriteStar(key in favoritePairs) { toggle(model.modelId, voice) }
+                                    }
+                                }
+                            },
+                            colors = if (isSelected) {
+                                ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                            } else {
+                                ListItemDefaults.colors()
+                            },
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                if (onAdd == null) {
+                                    onDismiss()
+                                    onPick(model.modelId, voice.id)
+                                } else {
+                                    chosen = if (key in chosen) chosen - key else chosen + key
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
-@Composable
-private fun VoicePickerContent(
-    models: List<ModelDescriptor>,
-    selectedModelId: String?,
-    selectedVoiceId: String?,
-    favoritePairs: Set<Pair<String, String>>,
-    query: String,
-    onQuery: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onPick: (String, String) -> Unit,
-    onToggleFavorite: (String, Voice) -> Unit,
-) {
-    Column(Modifier.padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQuery,
-                label = { Text("Search voices") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Close voice picker") }
-        }
-        val q = query.trim()
-        val favorites =
-            models
-                .flatMap { model ->
-                    model.voices.filter { (model.modelId to it.id) in favoritePairs }.map { model to it }
-                }
-                .filter { (model, voice) -> matchesVoiceQuery(model, voice, q) }
-        val matches = models.map { model -> model to model.voices.filter { matchesVoiceQuery(model, it, q) } }
-        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = SHEET_LIST_MAX_HEIGHT)) {
-            if (matches.none { it.second.isNotEmpty() }) {
-                item { Text("No matching voices", modifier = Modifier.padding(vertical = 12.dp)) }
-            }
-            if (favorites.isNotEmpty()) {
-                item(key = "favorites-header") { PickerSectionLabel("Favorites") }
-                items(favorites, key = { (model, voice) -> "fav:${model.modelId}:${voice.id}" }) { (model, voice) ->
-                    VoicePickerRow(
-                        model = model,
-                        voice = voice,
-                        isSelected = model.modelId == selectedModelId && voice.id == selectedVoiceId,
-                        isFavorite = true,
-                        onPick = onPick,
-                        onToggleFavorite = onToggleFavorite,
-                    )
-                }
-            }
-            matches.forEach { (model, voices) ->
-                if (voices.isEmpty()) return@forEach
-                item(key = "header:${model.modelId}") { PickerSectionLabel(model.displayName) }
-                items(voices, key = { voice -> "${model.modelId}:${voice.id}" }) { voice ->
-                    VoicePickerRow(
-                        model = model,
-                        voice = voice,
-                        isSelected = model.modelId == selectedModelId && voice.id == selectedVoiceId,
-                        isFavorite = (model.modelId to voice.id) in favoritePairs,
-                        onPick = onPick,
-                        onToggleFavorite = onToggleFavorite,
-                    )
-                }
-            }
-        }
-    }
-}
+private fun repeatedModelNames(models: List<ModelDescriptor>): Set<String> =
+    models.groupingBy { it.displayName }.eachCount().filterValues { it > 1 }.keys
 
-@Composable
-private fun VoicePickerRow(
-    model: ModelDescriptor,
-    voice: Voice,
-    isSelected: Boolean,
-    isFavorite: Boolean,
-    onPick: (String, String) -> Unit,
-    onToggleFavorite: (String, Voice) -> Unit,
-) {
-    ListItem(
-        headlineContent = {
-            Text(voice.name, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal)
-        },
-        supportingContent = { Text("${model.displayName} · ${voice.language}") },
-        trailingContent = {
-            IconButton(onClick = { onToggleFavorite(model.modelId, voice) }) {
-                val tint =
-                    if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                Icon(
-                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                    contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
-                    tint = tint,
-                )
-            }
-        },
-        colors =
-            if (isSelected) {
-                ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-            } else {
-                ListItemDefaults.colors()
-            },
-        modifier = Modifier.fillMaxWidth().clickable { onPick(model.modelId, voice.id) },
-    )
-}
-
-/** A small caps-style sub-label marking a group of rows in the voice picker sheet. */
-@Composable
-private fun PickerSectionLabel(text: String) {
-    Text(
-        text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-    )
-}
-
-// A voice matches a blank query trivially; otherwise it matches when the voice name, its language,
-// or the owning model's display name contains the query text (case-insensitive) - so searching
-// "kokoro" finds every Kokoro voice and searching "en" finds every English one, regardless of model.
-private fun matchesVoiceQuery(
-    model: ModelDescriptor,
-    voice: Voice,
-    query: String,
-): Boolean {
-    if (query.isBlank()) return true
-    val needle = query.lowercase()
-    return voice.name.lowercase().contains(needle) ||
-        voice.language.lowercase().contains(needle) ||
-        model.displayName.lowercase().contains(needle)
-}
-
-private val SHEET_LIST_MAX_HEIGHT: Dp = 420.dp
+private fun ModelDescriptor.pickerName(repeatedNames: Set<String>): String =
+    if (displayName in repeatedNames) "$displayName · $modelId" else displayName

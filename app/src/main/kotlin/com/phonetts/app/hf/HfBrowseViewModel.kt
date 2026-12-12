@@ -41,6 +41,7 @@ import com.phonetts.core.download.hf.QuantizationFilter
 import com.phonetts.core.download.hf.QuantizationVariant
 import com.phonetts.core.download.hf.needsEagerSizeFetch
 import com.phonetts.core.metrics.BenchmarkHistory
+import com.phonetts.core.metrics.ModelBenchmark
 import com.phonetts.core.registry.ModelCatalog
 import com.phonetts.core.store.ErrorLogEntry
 import kotlinx.coroutines.CancellationException
@@ -299,10 +300,11 @@ class HfBrowseViewModel(
      */
     private fun rtfEstimates(results: List<HfModelSummary>): Map<String, Double> {
         val history = benchmarkHistory ?: return emptyMap()
-        val descriptorsByBundleId = modelCatalog.list().associateBy { it.modelId }
+        val descriptorsByRepo = modelCatalog.list().groupBy { it.source?.repoId }
         return results.mapNotNull { model ->
-            val descriptor = descriptorsByBundleId[ModelStorage.sanitize(model.id)] ?: return@mapNotNull null
-            val latest = history.history(descriptor.engineId, deviceName).lastOrNull() ?: return@mapNotNull null
+            val descriptor = descriptorsByRepo[model.id]?.singleOrNull() ?: return@mapNotNull null
+            if (descriptor.source?.variant != null) return@mapNotNull null
+            val latest = history.currentMeasurement(ModelBenchmark.key(descriptor), deviceName) ?: return@mapNotNull null
             model.id to latest.realTimeFactor
         }.toMap()
     }
@@ -321,6 +323,21 @@ class HfBrowseViewModel(
      * [displayedResults]. */
     fun availableLanguages(state: HfBrowseUiState): List<String> =
         runCatching { HfLanguages.availableLanguages(state.results) }.getOrDefault(emptyList())
+
+    fun clearFilters() {
+        mutableState.update {
+            it.copy(
+                tagFilter = null,
+                languageFilter = null,
+                sizeFilter = HfSizeParamFilter(),
+                installedFilter = HfInstalledFilter.ALL,
+                supportedFilter = HfSupportedFilter.ALL,
+                formatFilter = null,
+                minRealtimeMultiple = null,
+                engineFilter = null,
+            )
+        }
+    }
 
     fun onLanguageFilterChange(code: String?) = mutableState.update { it.copy(languageFilter = code) }
 

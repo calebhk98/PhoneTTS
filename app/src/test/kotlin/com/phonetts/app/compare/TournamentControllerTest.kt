@@ -7,7 +7,6 @@ import com.phonetts.core.store.DurableErrorLog
 import com.phonetts.core.store.FavoritesStore
 import com.phonetts.core.store.InMemoryDurableStore
 import com.phonetts.core.testing.testDescriptor
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -93,7 +92,10 @@ class TournamentControllerTest {
         assertTrue(run.state.complete)
         assertEquals(listOf(2, 1, 0, 0), run.state.revealedRanking.map { it.winsRecorded })
         val firstRun = run.state.operationId
+        run.controller.replayEntry(run.state.revealedRanking.first().entryId)
+        runCurrent()
         val oldAudio = run.played.toList()
+        assertTrue(oldAudio.isNotEmpty())
 
         run.controller.stop()
         runCurrent()
@@ -138,14 +140,14 @@ class TournamentControllerTest {
     }
 
     @Test
-    fun secondVoiceAndPrefetchCompleteWhileFirstVoiceIsPlayingAndReplaysUseCache() = runTest {
-        val finishFirstPlayback = CompletableDeferred<Unit>()
+    fun switchingReadyClipsCancelsPlaybackAndVotingDoesNotWaitForCompletion() = runTest {
         val generated = mutableListOf<String>()
-        var firstStarted = false
+        var cancelled = 0
         val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 4, audition = {
-            if (!firstStarted) {
-                firstStarted = true
-                finishFirstPlayback.await()
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled++
             }
         }) {
             generated += it
@@ -153,22 +155,63 @@ class TournamentControllerTest {
         }
         run.controller.start()
         runCurrent()
-
-        assertTrue(firstStarted)
-        assertEquals(1, run.state.playingSlot)
-        assertTrue(run.state.slot2Ready)
-        assertEquals(4, generated.size)
-        assertEquals(1, run.played.size)
-        finishFirstPlayback.complete(Unit)
-        runCurrent()
         assertTrue(run.state.canPick)
+        assertTrue(run.played.isEmpty())
 
         run.controller.replayEntry(requireNotNull(run.state.slot1Id))
         runCurrent()
-        run.controller.pickWinner(1)
+        assertEquals(1, run.state.playingSlot)
+        run.controller.replayEntry(requireNotNull(run.state.slot2Id))
         runCurrent()
+        assertEquals(2, run.state.playingSlot)
+        assertEquals(1, cancelled)
+
+        run.controller.pickWinner(2)
+        runCurrent()
+        assertEquals(2, cancelled)
+        assertEquals(null, run.state.playingSlot)
         assertEquals(4, generated.distinct().size)
         assertEquals(4, generated.size)
+    }
+
+    @Test
+    fun readyClipCanPauseResumeAndSeekWithoutRegeneration() = runTest {
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 2, audition = { awaitCancellation() }) {
+            flowOf(FloatArray(24_000) { 0.25f })
+        }
+        run.controller.start()
+        runCurrent()
+        val first = requireNotNull(run.state.slot1Id)
+        val second = requireNotNull(run.state.slot2Id)
+
+        run.controller.toggleAudition(first)
+        runCurrent()
+        run.controller.toggleAudition(first)
+        assertTrue(run.state.auditionPaused)
+        run.controller.toggleAudition(first)
+        assertFalse(run.state.auditionPaused)
+        assertEquals(listOf(true, false), run.pauses)
+
+        run.controller.seekAudition(second, 1)
+        run.controller.toggleAudition(second)
+        runCurrent()
+        assertEquals(2, run.state.playingSlot)
+        assertEquals(1, run.playbackStarts.last())
+        assertEquals(1, run.state.clipPositions[second])
+        assertTrue(run.state.clipElapsedSeconds.getValue(second) > 0.0)
+
+        run.controller.replayEntry(second)
+        runCurrent()
+        assertEquals(0, run.playbackStarts.last())
+        assertEquals(2, run.state.generation.values.count { it == InferencePhase.READY })
+        run.controller.stop()
+    }
+
+    @Test
+    fun setupUsesCeilingOfLogTwoForSingleElimination() {
+        assertEquals(3, tournamentRoundCount(8))
+        assertEquals(5, tournamentRoundCount(32))
+        assertEquals(6, tournamentRoundCount(57))
     }
 
     @Test
@@ -180,6 +223,8 @@ class TournamentControllerTest {
             awaitCancellation()
         }) { validAudio() }
         run.controller.start()
+        runCurrent()
+        run.controller.replayEntry(requireNotNull(run.state.slot1Id))
         runCurrent()
         val stale = observers.single()
         run.controller.stop()
@@ -201,6 +246,8 @@ class TournamentControllerTest {
     ) {
         val store = InMemoryDurableStore()
         val played = mutableListOf<GeneratedAudio>()
+        val playbackStarts = mutableListOf<Int>()
+        val pauses = mutableListOf<Boolean>()
         var state = CompareViewModel.TournamentUiState()
             private set
         val controller = TournamentController(
@@ -211,7 +258,8 @@ class TournamentControllerTest {
                     audio(descriptor.modelId).collect { emit(it) }
                 }
             },
-            play = { generated, _, _, observer ->
+            play = { generated, _, _, from, _, observer ->
+                playbackStarts += from
                 if (trackedPlay == null) {
                     played += generated
                     observer(PlaybackPhase.PLAYING, null)
@@ -230,6 +278,7 @@ class TournamentControllerTest {
             modelLabel = { it },
             deleteModel = { error("unexpected delete") },
             random = Random(0),
+            setPlaybackPaused = { pauses += it },
             ioDispatcher = ioDispatcher,
         )
 
