@@ -50,6 +50,20 @@ class ReaderPreferencesController(private val graph: AppGraph) {
         return persist { it.copy(tempoFactor = clamped) }
     }
 
+    fun resetAudioProcessing(): Toggles = persist {
+        val defaults = ReaderSession()
+        it.copy(
+            trimSilence = defaults.trimSilence,
+            normalizeVolume = defaults.normalizeVolume,
+            crossfadeJoins = defaults.crossfadeJoins,
+            bassCut = defaults.bassCut,
+            presenceBoost = defaults.presenceBoost,
+            deEss = defaults.deEss,
+            tempoBoost = defaults.tempoBoost,
+            tempoFactor = defaults.tempoFactor,
+        )
+    }
+
     // Every toggle writes through to the durable session document, then re-reads it back - one
     // helper so no toggle added later can quietly forget to persist (issue: all eight used to be
     // UI-state-only and silently reverted to defaults on every launch).

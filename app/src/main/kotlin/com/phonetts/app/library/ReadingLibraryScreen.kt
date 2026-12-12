@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SupportingText
+import com.phonetts.core.text.DocumentId
 import com.phonetts.core.prefs.DocumentBookmark
 import com.phonetts.core.prefs.DocumentMeta
 import com.phonetts.core.prefs.LibraryDocument
@@ -83,6 +84,7 @@ fun ReadingLibraryScreen(
     val state by viewModel.state.collectAsState()
     var pendingResumeId by remember { mutableStateOf<String?>(null) }
 
+    val currentId = remember(currentText) { currentText?.takeIf { it.isNotBlank() }?.let(DocumentId::of) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -107,6 +109,8 @@ fun ReadingLibraryScreen(
         items(state.rows, key = { it.meta.id }) { row ->
             DocumentRow(
                 row = row,
+                isCurrent = row.meta.id == currentId,
+                onResume = { viewModel.open(row.meta.id)?.let { onOpen(it, true) } },
                 onOpen = {
                     if (row.hasResumePoint) {
                         pendingResumeId = row.meta.id
@@ -224,6 +228,8 @@ private fun sortLabel(sort: LibrarySort): String =
 @Composable
 private fun DocumentRow(
     row: ReadingLibraryViewModel.Row,
+    isCurrent: Boolean,
+    onResume: () -> Unit,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -244,11 +250,14 @@ private fun DocumentRow(
             ) {
                 Text(meta.title, style = MaterialTheme.typography.titleSmall)
                 SupportingText(listOfNotNull(
+                    "Current document".takeIf { isCurrent },
                     formatSavedAt(meta.savedAtMillis),
                     lengthLabel(meta.length),
                     row.bookmarkCount.takeIf { it > 0 }?.let(::bookmarkCountLabel),
                 ).joinToString(" · "))
-                row.resumeSentenceIndex?.let { SupportingText("Resume at sentence ${it + 1}") }
+                row.resumeSentenceIndex?.let { sentence ->
+                    TextButton(onClick = onResume) { Text("Resume at sentence ${sentence + 1}") }
+                }
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "Actions for ${meta.title}") }

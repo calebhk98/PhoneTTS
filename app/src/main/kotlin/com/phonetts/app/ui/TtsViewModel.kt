@@ -659,6 +659,11 @@ class TtsViewModel(
 
     fun setCrossfadeJoins(on: Boolean) = applyToggles(preferencesController.setCrossfadeJoins(on))
 
+    fun resetAudioProcessing() = applyToggles(preferencesController.resetAudioProcessing())
+
+    internal fun savedDocumentTitle(text: String): String? =
+        text.takeIf { it.isNotBlank() }?.let { graph.documentLibrary.metaFor(documentIdFor(it))?.title }
+
     fun setBassCut(on: Boolean) = applyToggles(preferencesController.setBassCut(on))
 
     fun setPresenceBoost(on: Boolean) = applyToggles(preferencesController.setPresenceBoost(on))

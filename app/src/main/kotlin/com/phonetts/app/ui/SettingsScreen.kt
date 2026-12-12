@@ -101,63 +101,7 @@ fun SettingsScreen(
             ThemeSetting(currentTheme, onThemeSelected)
         }
 
-        SettingsSection("Audio cleanup") {
-            SettingToggle(
-                "Trim silence",
-                "Remove leading and trailing silence from each clip.",
-                state.trimSilence,
-                viewModel::setTrimSilence,
-            )
-            SettingToggle(
-                "Normalize volume",
-                "Even out loudness so clips play at a consistent level.",
-                state.normalizeVolume,
-                viewModel::setNormalizeVolume,
-            )
-            SettingToggle(
-                "Crossfade joins",
-                "Blend sentence joins so they don't click or jump.",
-                state.crossfadeJoins,
-                viewModel::setCrossfadeJoins,
-            )
-        }
-
-        SettingsSection("Tone and equalization") {
-            SettingToggle(
-                BassCut().displayName,
-                "Cut low rumble for a clearer voice.",
-                state.bassCut,
-                viewModel::setBassCut,
-            )
-            SettingToggle(
-                PresenceBoost().displayName,
-                "Lift the presence range so speech sits forward.",
-                state.presenceBoost,
-                viewModel::setPresenceBoost,
-            )
-            SettingToggle(DeEsser().displayName, "Tame harsh \"s\" sounds.", state.deEss, viewModel::setDeEss)
-        }
-
-        SettingsSection("Playback tempo") {
-            SettingToggle(
-                "Playback speed (post-processed)",
-                "A pitch-preserving speed-up applied on playback only - separate from the model's own Speed control.",
-                state.tempoBoost,
-                viewModel::setTempoBoost,
-            )
-            if (state.tempoBoost) {
-                Text(
-                    "Tempo ${"%.1f".format(state.tempoFactor)}x",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Slider(
-                    value = state.tempoFactor,
-                    onValueChange = viewModel::setTempoFactor,
-                    valueRange = TempoStretch.MIN_FACTOR..TempoStretch.MAX_FACTOR,
-                )
-            }
-        }
+        AudioProcessingSettings(state, viewModel)
 
         SettingsSection("Storage and memory") {
             SettingToggle(
@@ -194,6 +138,68 @@ fun SettingsScreen(
         }
         if (BuildConfig.GITHUB_DISTRIBUTION) UpdatesSection(updateInfo, updateActions)
     }
+}
+
+@Composable
+internal fun AudioProcessingSettings(state: TtsViewModel.UiState, viewModel: TtsViewModel) {
+    SettingsSection("Audio cleanup · playback and export") {
+        SettingToggle(
+            "Trim silence",
+            "Remove leading and trailing silence from each clip.",
+            state.trimSilence,
+            viewModel::setTrimSilence,
+        )
+        SettingToggle(
+            "Normalize volume",
+            "Even out loudness so clips play at a consistent level.",
+            state.normalizeVolume,
+            viewModel::setNormalizeVolume,
+        )
+        SettingToggle(
+            "Crossfade joins",
+            "Blend sentence joins so they don't click or jump.",
+            state.crossfadeJoins,
+            viewModel::setCrossfadeJoins,
+        )
+    }
+
+    SettingsSection("Equalization · playback and export") {
+        SettingToggle(
+            BassCut().displayName,
+            "Cut low rumble for a clearer voice.",
+            state.bassCut,
+            viewModel::setBassCut,
+        )
+        SettingToggle(
+            PresenceBoost().displayName,
+            "Lift the presence range so speech sits forward.",
+            state.presenceBoost,
+            viewModel::setPresenceBoost,
+        )
+        SettingToggle(DeEsser().displayName, "Tame harsh \"s\" sounds.", state.deEss, viewModel::setDeEss)
+    }
+
+    SettingsSection("Playback tempo") {
+        SettingToggle(
+            "Playback speed (post-processed)",
+            "Change listening speed while preserving pitch. Applies to playback.",
+            state.tempoBoost,
+            viewModel::setTempoBoost,
+        )
+        if (state.tempoBoost) {
+            Text(
+                "Tempo ${"%.1f".format(state.tempoFactor)}x",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Slider(
+                value = state.tempoFactor,
+                onValueChange = viewModel::setTempoFactor,
+                valueRange = TempoStretch.MIN_FACTOR..TempoStretch.MAX_FACTOR,
+            )
+        }
+    }
+    TextButton(onClick = viewModel::resetAudioProcessing) { Text("Reset processing") }
 }
 
 @Composable
