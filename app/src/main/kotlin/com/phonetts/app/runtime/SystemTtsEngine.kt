@@ -3,6 +3,7 @@ package com.phonetts.app.runtime
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import com.phonetts.core.engine.EngineMatch
+import com.phonetts.core.metrics.UnsupportedSynthesisLanguageException
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.Voice
 import com.phonetts.core.engine.VoiceEngine
@@ -111,8 +112,14 @@ internal class SystemTtsEngine(private val appContext: Context) : VoiceEngine {
         sentence: String,
         speed: Float,
     ): FloatArray {
-        session.setVoice(voice)
-        session.setSpeechRate(speed)
+        if (session.setVoice(voice) != TextToSpeech.SUCCESS) {
+            val availability = session.isLanguageAvailable(voice.locale)
+            if (availability == TextToSpeech.LANG_NOT_SUPPORTED || availability == TextToSpeech.LANG_MISSING_DATA) {
+                throw UnsupportedSynthesisLanguageException("The provider cannot use locale ${voice.locale.toLanguageTag()}")
+            }
+            error("The provider could not select voice '${voice.name}'")
+        }
+        check(session.setSpeechRate(speed) == TextToSpeech.SUCCESS) { "The provider rejected the speech rate" }
         val file = File.createTempFile("system_tts_", ".wav", appContext.cacheDir)
         return try {
             val done = SystemTtsInit.synthesizeToFile(session, sentence, file)

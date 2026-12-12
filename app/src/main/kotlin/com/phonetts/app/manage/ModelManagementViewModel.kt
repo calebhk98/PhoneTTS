@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.ui.pickers.ModelPerformance
 import com.phonetts.app.ui.pickers.modelPerformance
+import com.phonetts.core.metrics.SynthesisHistory
 import com.phonetts.core.diagnostics.FailureContext
 import com.phonetts.core.diagnostics.FailureExplainer
 import com.phonetts.core.metrics.BenchmarkHistory
@@ -105,6 +106,7 @@ class ModelManagementViewModel(
     private val sessionState: SessionStateStore? = null,
     private val transferModelBackup: (suspend (Uri, Boolean) -> String)? = null,
     catalogRevision: StateFlow<Int>? = null,
+    private val synthesisHistory: SynthesisHistory? = null,
 ) : ViewModel() {
     data class UiState(
         val usage: List<ModelUsage> = emptyList(),
@@ -171,7 +173,12 @@ class ModelManagementViewModel(
             viewModelScope.launch {
                 history.revision.collect {
                     mutableState.update { current ->
-                        current.copy(benchmarkStatusByModelId = history.modelPerformance(current.usage.map { it.descriptor }, deviceName))
+                        current.copy(
+                            benchmarkStatusByModelId = history.modelPerformance(
+                                current.usage.map { it.descriptor }, deviceName, synthesisHistory,
+                            ),
+                            factsByModelId = current.usage.associate { it.descriptor.modelId to factsFor(it) },
+                        )
                     }
                 }
             }
@@ -275,7 +282,7 @@ class ModelManagementViewModel(
                 totalBytes = modelManager.totalBytes(),
                 peakRamByModelId = estimates,
                 factsByModelId = facts,
-                benchmarkStatusByModelId = benchmarkHistory?.modelPerformance(usage.map { it.descriptor }, deviceName).orEmpty(),
+                benchmarkStatusByModelId = benchmarkHistory?.modelPerformance(usage.map { it.descriptor }, deviceName, synthesisHistory).orEmpty(),
                 availableRamBytes = availableRamBytes(),
                 totalRamBytes = totalRamBytes(),
                 error = null,
@@ -302,7 +309,7 @@ class ModelManagementViewModel(
     private fun measuredRealTimeFactors(seriesKey: String): List<Double> {
         val history = benchmarkHistory ?: return emptyList()
         if (deviceName.isBlank()) return emptyList()
-        return history.history(seriesKey, deviceName).map { it.realTimeFactor }
+        return history.currentMeasurement(seriesKey, deviceName)?.let { listOf(it.realTimeFactor) }.orEmpty()
     }
 
     fun delete(modelId: String) {

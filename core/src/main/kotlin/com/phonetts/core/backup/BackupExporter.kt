@@ -43,7 +43,9 @@ object BackupExporter {
             benchmarkFailures =
                 benchmarkKeys.mapNotNull { (key, device) ->
                     val timestamp = stores.benchmarkHistory.failureTimestamp(key, device)
-                    timestamp?.let { BackupBenchmarkFailure(key, device, it) }
+                    timestamp?.let {
+                        BackupBenchmarkFailure(key, device, it, stores.benchmarkHistory.failureTest(key, device))
+                    }
                 },
         )
     }
@@ -79,5 +81,7 @@ object BackupExporter {
         )
 
     private fun toBackupBenchmarkRecord(record: BenchmarkRecord) =
-        BackupBenchmarkRecord(record.engineId, record.device, record.timestampMillis, record.realTimeFactor)
+        BackupBenchmarkRecord(
+            record.engineId, record.device, record.timestampMillis, record.realTimeFactor, record.test,
+        )
 }

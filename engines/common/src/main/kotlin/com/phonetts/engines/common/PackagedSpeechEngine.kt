@@ -179,7 +179,11 @@ class PackagedSpeechEngine(
             val delegate = delegate(params)
             session?.takeIf { currentDelegate == delegate }?.let { return it }
             close()
-            val opened = runtime.open(requireAssetPath(descriptor, MODEL_ASSET, descriptor.displayName), delegate)
+            val opened = runtime.open(
+                requireAssetPath(descriptor, MODEL_ASSET, descriptor.displayName),
+                delegate,
+                descriptor.installedAssetFingerprint,
+            )
             return try {
                 val availableVoices = opened.voiceIds
                 val missingVoices = descriptor.voices.map { it.id }.filterNot(availableVoices::contains)

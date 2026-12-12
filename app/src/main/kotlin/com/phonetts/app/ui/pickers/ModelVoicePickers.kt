@@ -1,5 +1,7 @@
 package com.phonetts.app.ui.pickers
 
+import com.phonetts.core.metrics.SynthesisEvidence
+import com.phonetts.core.metrics.SynthesisHistory
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -332,22 +334,65 @@ fun UnifiedVoicePicker(
     )
 }
 
-data class ModelPerformance(val rtf: Double?, val failed: Boolean) {
+data class ModelPerformance(
+    val rtf: Double?,
+    val failed: Boolean,
+    val defaultVoiceId: String = "",
+    val benchmarkSuccessMillis: Long? = null,
+    val benchmarkFailureMillis: Long? = null,
+    val evidence: Map<String, SynthesisEvidence> = emptyMap(),
+) {
     val fasterThanRealtime: Boolean get() = !failed && rtf != null && rtf.isFinite() && rtf > 0.0 && rtf < 1.0
 
-    fun label(): String = when {
-        failed -> "Latest benchmark failed"
-        rtf != null -> "Working · default voice RTF %.2f".format(rtf)
-        else -> "Untested"
+    fun working(voiceId: String) = evidence[voiceId]?.working == true ||
+        (voiceId == defaultVoiceId && benchmarkSuccessMillis != null)
+
+    fun latestFailed(voiceId: String): Boolean {
+        val observed = evidence[voiceId]
+        if (observed != null && (observed.latestSuccess != null || observed.latestFailure != null)) return observed.latestFailed
+        if (voiceId != defaultVoiceId) return false
+        val failure = benchmarkFailureMillis ?: -1L
+        val success = benchmarkSuccessMillis ?: -1L
+        return failure >= 0 && failure >= success
+    }
+
+    val anyWorking: Boolean get() = (evidence.keys + defaultVoiceId).any(::working)
+    val anyLatestFailure: Boolean get() = (evidence.keys + defaultVoiceId).any(::latestFailed)
+    val benchmarked: Boolean get() = benchmarkSuccessMillis != null || benchmarkFailureMillis != null
+
+    fun label(voiceId: String? = null): String {
+        val voices = voiceId?.let(::listOf) ?: (evidence.keys + defaultVoiceId)
+        val worked = voices.any(::working)
+        val latestFailed = voices.any(::latestFailed)
+        val failure = voiceId?.let { evidence[it]?.latestFailure?.failure?.label }?.let { " ($it)" }.orEmpty()
+        val functional = when {
+            worked && latestFailed && voiceId == null -> "Working history · Recent voice failure"
+            worked && latestFailed -> "Worked before · Latest attempt failed$failure"
+            worked && voiceId == null && voices.size > 1 -> "Working voices ${voices.count(::working)}/${voices.size}"
+            worked -> "Working"
+            latestFailed -> "Latest attempt failed$failure"
+            else -> "Untested"
+        }
+        val benchmark = when {
+            failed -> "Latest benchmark failed"
+            rtf != null -> "Default voice RTF %.2f%s".format(rtf, if (fasterThanRealtime) " · Faster than real-time" else "")
+            else -> "Not benchmarked"
+        }
+        return "$functional · $benchmark"
     }
 }
 
-internal fun BenchmarkHistory.modelPerformance(models: List<ModelDescriptor>, device: String): Map<String, ModelPerformance> =
-    models.associate { model ->
-        val key = ModelBenchmark.key(model)
-        val outcome = outcome(key, device)
-        model.modelId to ModelPerformance(outcome.currentRtf, outcome.failed)
-    }
+internal fun BenchmarkHistory.modelPerformance(
+    models: List<ModelDescriptor>,
+    device: String,
+    synthesis: SynthesisHistory? = null,
+): Map<String, ModelPerformance> = models.associate { model ->
+    val outcome = outcome(ModelBenchmark.key(model), device)
+    model.modelId to ModelPerformance(
+        outcome.currentRtf, outcome.failed, model.defaultVoiceId, outcome.latestSuccess?.timestampMillis,
+        outcome.latestFailureMillis, model.voices.associate { it.id to (synthesis?.evidence(model, it.id) ?: SynthesisEvidence()) },
+    )
+}
 
 internal fun BenchmarkHistory.hasOlderHistory(models: List<ModelDescriptor>, device: String): Boolean {
     val currentKeys = models.map(ModelBenchmark::key).toSet()
@@ -384,8 +429,8 @@ internal fun VoicePickerSheet(
     val matches = remember(models, favoritePairs, performance, query, favoritesOnly, fastOnly, statusFilter) {
         models.asSequence()
             .filter { !fastOnly || performance[it.modelId]?.fasterThanRealtime == true }
-            .filter { statusFilter.matches(performance[it.modelId]) }
             .flatMap { model -> model.voices.asSequence().map { model to it } }
+            .filter { (model, voice) -> statusFilter.matches(performance[model.modelId], voice.id) }
             .filter { (model, voice) -> !favoritesOnly || (model.modelId to voice.id) in favoritePairs }
             .filter { (model, voice) ->
                 val needle = query.trim()
@@ -492,7 +537,7 @@ internal fun VoicePickerSheet(
                             headlineContent = { Text(if (benchmarkModelPicker) model.pickerName(duplicateNames) else voice.name) },
                             supportingContent = {
                                 val identity = if (benchmarkModelPicker) model.engineId else model.pickerName(duplicateNames)
-                                Text(listOfNotNull(identity, voice.language, performance[model.modelId]?.label()).joinToString(" · "))
+                                Text(listOfNotNull(identity, voice.language, performance[model.modelId]?.label(voice.id)).joinToString(" · "))
                             },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -533,13 +578,19 @@ internal fun VoicePickerSheet(
 }
 
 internal enum class VoiceTestFilter(val label: String) {
-    ALL("All test states"), WORKING("Working"), UNTESTED("Untested"), FAILED("Latest test failed");
+    ALL("All test states"), WORKING("Working"), UNTESTED("Untested"), FAILED("Latest attempt failed"),
+    NOT_BENCHMARKED("Not benchmarked");
 
-    fun matches(result: ModelPerformance?): Boolean = when (this) {
-        ALL -> true
-        WORKING -> result?.rtf != null
-        UNTESTED -> result?.rtf == null && result?.failed != true
-        FAILED -> result?.failed == true
+    fun matches(result: ModelPerformance?, voiceId: String? = null): Boolean {
+        val working = if (voiceId == null) result?.anyWorking == true else result?.working(voiceId) == true
+        val failed = if (voiceId == null) result?.anyLatestFailure == true else result?.latestFailed(voiceId) == true
+        return when (this) {
+            ALL -> true
+            WORKING -> working
+            UNTESTED -> !working && !failed
+            FAILED -> failed
+            NOT_BENCHMARKED -> result?.benchmarked != true
+        }
     }
 }
 

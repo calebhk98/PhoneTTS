@@ -1,5 +1,7 @@
 package com.phonetts.app.ui
 
+import com.phonetts.core.metrics.BenchmarkProfile
+import com.phonetts.core.metrics.SynthesisOperation
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -286,7 +288,7 @@ class TtsViewModel(
     internal fun hasOlderBenchmarks(models: List<ModelDescriptor>) =
         graph.benchmarkHistory.hasOlderHistory(models, graph.deviceName)
 
-    internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
+    internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName, graph.synthesisHistory)
 
     private val favoritesController = FavoritesController(graph)
     private val updateController: AppUpdateController? = createAppUpdateController(graph, viewModelScope)
@@ -922,7 +924,8 @@ class TtsViewModel(
                 val session = SpeechSession(this, Dispatchers.IO, model.sampleRate, audio)
                 try {
                     withContext(Dispatchers.IO) {
-                        val pcm = graph.engineManager.synthesize(model, voiceId, ExportController.VOICE_SAMPLE_PHRASE, params)
+                        val sample = BenchmarkProfile.forVoice(model, voiceId, params).text
+                        val pcm = graph.engineManager.synthesize(model, voiceId, sample, params, operation = SynthesisOperation.PREVIEW)
                             .requireSpeechPcm().toList()
                         buildTransforms(state).apply(pcm, model.sampleRate).forEach(audio::append)
                         audio.markComplete()

@@ -7,7 +7,7 @@ import com.phonetts.core.model.ModelResolutionException
 import com.phonetts.core.registry.ModelCatalog
 import com.phonetts.core.resolver.Resolver
 import java.io.File
-import java.security.MessageDigest
+import java.io.FileNotFoundException
 
 /**
  * The auto-load entry point (spec §4 Phase 3, §6.2). Reads a user-picked location into a bundle,
@@ -30,10 +30,12 @@ class ModelImporter(
     private val reader: BundleReader,
     private val resolver: Resolver,
     private val catalog: ModelCatalog,
+    private val content: InstalledContent = InstalledContent(),
     private val unavailableRuntime: (ModelDescriptor) -> String? = { null },
 ) {
-    fun import(location: String): ModelDescriptor {
+    fun import(location: String, verify: Boolean = true): ModelDescriptor {
         val bundle = reader.read(location)
+        val previous = catalog.get(bundle.id)?.takeIf { verify && it.installationRoot == bundle.rootPath }
         return runCatching {
             if (bundle.hasPendingDownload) {
                 throw ModelResolutionException(
@@ -41,7 +43,7 @@ class ModelImporter(
                     "Resume the download from Browse to verify and finish it.",
                 )
             }
-            validate(resolver.resolve(bundle).withInstallation(bundle))
+            validate(resolver.resolve(bundle)).withInstallation(bundle, verify)
         }
             .onSuccess { catalog.add(it) }
             .onFailure { error ->
@@ -51,6 +53,7 @@ class ModelImporter(
                     failure?.explanation ?: error.message ?: "Could not identify this model",
                     failure?.problem ?: ModelProblem.UNRESOLVED,
                     bundle.source,
+                    replacing = previous,
                 )
             }
             .getOrThrow()
@@ -71,7 +74,8 @@ class ModelImporter(
         engineId: String,
     ): ModelDescriptor {
         val bundle = reader.read(location)
-        val descriptor = validate(resolver.resolveWithChosenEngine(bundle, engineId).withInstallation(bundle))
+        val descriptor = validate(resolver.resolveWithChosenEngine(bundle, engineId))
+            .withInstallation(bundle, verify = true)
         catalog.add(descriptor)
         return descriptor
     }
@@ -81,17 +85,25 @@ class ModelImporter(
         throw ModelResolutionException(ModelProblem.RUNTIME_UNAVAILABLE, reason)
     }
 
-    private fun ModelDescriptor.withInstallation(bundle: ModelBundle): ModelDescriptor {
-        val root = bundle.rootPath?.let(::File)
-        val fingerprint =
-            root?.let { directory ->
-                val digest = MessageDigest.getInstance("SHA-256")
-                bundle.fileNames.sorted().forEach { name ->
-                    val file = directory.resolve(name)
-                    digest.update("${name.length}:$name:${file.length()}:${file.lastModified()}\n".encodeToByteArray())
-                }
-                digest.digest().joinToString("") { "%02x".format(it) }
-            }
-        return copy(source = source ?: bundle.source, installedAssetFingerprint = fingerprint)
+    fun verify(descriptor: ModelDescriptor, checkActive: () -> Unit): ModelDescriptor {
+        val root = descriptor.installationRoot ?: return descriptor
+        if (!File(root).isDirectory || descriptor.assetPaths.values.any { !File(it).exists() }) {
+            throw FileNotFoundException("The model installation or a required asset is missing")
+        }
+        val bundle = reader.read(root)
+        if (bundle.hasPendingDownload) {
+            throw ModelResolutionException(ModelProblem.DOWNLOAD_INCOMPLETE, "The model download is incomplete")
+        }
+        val fingerprint = content.fingerprint(bundle, verify = true, checkActive)
+        val updated = descriptor.copy(installedAssetFingerprint = fingerprint)
+        catalog.replaceIfCurrent(descriptor, updated)
+        return updated
     }
+
+    private fun ModelDescriptor.withInstallation(bundle: ModelBundle, verify: Boolean): ModelDescriptor =
+        copy(
+            source = source ?: bundle.source,
+            installationRoot = bundle.rootPath,
+            installedAssetFingerprint = content.fingerprint(bundle, verify),
+        )
 }

@@ -197,6 +197,7 @@ private fun DownloadedTabContent(
                     benchmarkHistory = graph.benchmarkHistory,
                     deviceName = graph.deviceName,
                     catalogRevision = graph.catalog.revision,
+                    synthesisHistory = graph.synthesisHistory,
                     transferModelBackup = { uri, restore ->
                         if (restore) graph.modelBackup.restore(uri) else graph.modelBackup.export(uri)
                     },

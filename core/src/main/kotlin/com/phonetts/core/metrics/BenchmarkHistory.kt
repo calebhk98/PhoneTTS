@@ -4,6 +4,26 @@ import com.phonetts.core.prefs.PreferenceStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class BenchmarkTestContext(
+    val profile: String,
+    val sampleLanguage: String,
+    val voiceLanguage: String?,
+    val voiceId: String,
+    val modelId: String,
+    val engineId: String,
+    val repository: String? = null,
+    val revision: String? = null,
+    val variant: String? = null,
+    val installation: String? = null,
+    val failure: SynthesisFailure? = null,
+    val parameters: Map<String, String> = emptyMap(),
+    val sampleRate: Int? = null,
+)
 
 /** One persisted benchmark sample (issue #39): which engine, on which device, when, and the measured RTF. */
 data class BenchmarkRecord(
@@ -11,6 +31,7 @@ data class BenchmarkRecord(
     val device: String,
     val timestampMillis: Long,
     val realTimeFactor: Double,
+    val test: BenchmarkTestContext? = null,
 ) {
     init {
         require(engineId.isNotBlank()) { "engineId must not be blank" }
@@ -40,6 +61,8 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
 
+    fun notifyObservationsChanged() { changes.update { it + 1 } }
+
     /** Appends [record] to the saved history for its engine+device, trimming to the most recent [MAX_SAMPLES]. */
     @Synchronized
     fun record(record: BenchmarkRecord) {
@@ -59,11 +82,13 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         seriesKey: String,
         device: String,
         timestampMillis: Long,
+        test: BenchmarkTestContext? = null,
     ) {
         require(timestampMillis >= 0L)
         val previous = failureTimestamp(seriesKey, device)
-        if (previous == null || timestampMillis > previous) {
-            store.putString(failureKey(seriesKey, device), timestampMillis.toString())
+        if (previous == null || timestampMillis >= previous) {
+            val retainedTest = test ?: failureTest(seriesKey, device)?.takeIf { timestampMillis == previous }
+            store.putString(failureKey(seriesKey, device), encodeAttempt(timestampMillis.toString(), retainedTest))
         }
         addToIndex(seriesKey, device)
         changes.update { it + 1 }
@@ -83,7 +108,14 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     fun failureTimestamp(
         seriesKey: String,
         device: String,
-    ): Long? = store.getString(failureKey(seriesKey, device))?.toLongOrNull()?.takeIf { it >= 0L }
+    ): Long? =
+        store.getString(failureKey(seriesKey, device))?.substringBefore(BENCHMARK_FIELD_SEPARATOR)
+            ?.toLongOrNull()?.takeIf { it >= 0L }
+
+    fun failureTest(seriesKey: String, device: String): BenchmarkTestContext? =
+        store.getString(failureKey(seriesKey, device))?.let {
+            decodeTest(it.substringAfter(BENCHMARK_FIELD_SEPARATOR, ""))
+        }
 
     fun currentMeasurement(
         seriesKey: String,
@@ -115,7 +147,7 @@ class BenchmarkHistory(private val store: PreferenceStore) {
      */
     fun allKeys(): List<Pair<String, String>> =
         store.getStringSet(INDEX_KEY).mapNotNull { entry ->
-            val parts = entry.split(FIELD_SEPARATOR)
+            val parts = entry.split(BENCHMARK_FIELD_SEPARATOR)
             if (parts.size != FIELD_COUNT) return@mapNotNull null
             parts[0] to parts[1]
         }
@@ -176,35 +208,35 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     }
 
     private fun encode(record: BenchmarkRecord): String =
-        "${record.timestampMillis}$FIELD_SEPARATOR${record.realTimeFactor}"
+        encodeAttempt("${record.timestampMillis}$BENCHMARK_FIELD_SEPARATOR${record.realTimeFactor}", record.test)
 
     private fun decode(
         engineId: String,
         device: String,
         line: String,
     ): BenchmarkRecord? {
-        val parts = line.split(FIELD_SEPARATOR)
-        if (parts.size != FIELD_COUNT) return null
+        val parts = line.split(BENCHMARK_FIELD_SEPARATOR, limit = 3)
+        if (parts.size < FIELD_COUNT) return null
         val timestamp = parts[0].toLongOrNull() ?: return null
         val rtf = parts[1].toDoubleOrNull() ?: return null
         if (timestamp < 0L || !rtf.isFinite() || rtf < 0.0) return null
-        return BenchmarkRecord(engineId, device, timestamp, rtf)
+        val test = parts.getOrNull(2)?.let { decodeTest(it) ?: return null }
+        return BenchmarkRecord(engineId, device, timestamp, rtf, test)
     }
 
     private fun key(
         engineId: String,
         device: String,
-    ) = "$KEY_PREFIX$engineId$FIELD_SEPARATOR$device"
+    ) = "$KEY_PREFIX$engineId$BENCHMARK_FIELD_SEPARATOR$device"
 
     private fun indexEntry(
         engineId: String,
         device: String,
-    ) = "$engineId$FIELD_SEPARATOR$device"
+    ) = "$engineId$BENCHMARK_FIELD_SEPARATOR$device"
 
     companion object {
         private const val KEY_PREFIX = "benchmark_history."
         private const val RECORD_SEPARATOR = "\n"
-        private const val FIELD_SEPARATOR = "|"
         private const val FIELD_COUNT = 2
         private const val MAX_SAMPLES = 50
 
@@ -213,3 +245,11 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         private const val INDEX_KEY = "benchmark_history_index"
     }
 }
+
+private const val BENCHMARK_FIELD_SEPARATOR = "|"
+
+private fun encodeAttempt(values: String, test: BenchmarkTestContext?): String =
+    if (test == null) values else values + BENCHMARK_FIELD_SEPARATOR + Json.encodeToString(test)
+
+private fun decodeTest(raw: String): BenchmarkTestContext? =
+    runCatching { Json.decodeFromString<BenchmarkTestContext>(raw) }.getOrNull()

@@ -1,5 +1,6 @@
 package com.phonetts.app.compare
 
+import com.phonetts.core.metrics.SynthesisOperation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.ui.pickers.hasOlderHistory
@@ -228,7 +229,7 @@ class CompareViewModel(
     val tournamentController: TournamentController =
         TournamentController(
             scope = viewModelScope,
-            generate = ::speechFor,
+            generate = { model, voice, text, phase -> speechFor(model, voice, text, SynthesisOperation.TOURNAMENT, phase) },
             play = ::playAudio,
             setPlaybackPaused = { paused ->
                 auditionSession?.let { if (paused) player.pause(it) else player.resume(it) }
@@ -253,7 +254,7 @@ class CompareViewModel(
     internal fun hasOlderBenchmarks(models: List<ModelDescriptor>) =
         graph.benchmarkHistory.hasOlderHistory(models, graph.deviceName)
 
-    internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
+    internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName, graph.synthesisHistory)
 
     internal fun tournamentEstimate(roster: List<TournamentEntry>, text: String): TournamentEstimate? {
         if (roster.size < 2 || text.isBlank()) return null
@@ -452,6 +453,7 @@ class CompareViewModel(
         val audio = try {
             newComparisonAudio()
         } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
             reportComparisonFailure(id, slot, descriptor, voiceId, failure)
             return false
         }
@@ -460,7 +462,7 @@ class CompareViewModel(
         var sawLoad = false
         try {
             withContext(Dispatchers.IO) {
-                speechFor(descriptor, voiceId, text) { phase ->
+                speechFor(descriptor, voiceId, text, SynthesisOperation.COMPARISON) { phase ->
                     if (phase == InferencePhase.LOADING) sawLoad = true
                     if (phase == InferencePhase.LOADING || (phase == InferencePhase.GENERATING && !sawLoad)) {
                         started = System.nanoTime()
@@ -488,6 +490,7 @@ class CompareViewModel(
             retained = true
             return true
         } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
             reportComparisonFailure(id, slot, descriptor, voiceId, failure)
             return false
         } finally {
@@ -518,10 +521,11 @@ class CompareViewModel(
         descriptor: ModelDescriptor,
         voiceId: String,
         text: String,
+        operation: SynthesisOperation,
         onPhase: (InferencePhase) -> Unit = {},
     ): Flow<FloatArray> {
         val params = SynthesisParams(descriptor.parameters.associate { it.id to it.default })
-        return graph.engineManager.synthesize(descriptor, voiceId, text, params, onPhase).flowOn(Dispatchers.IO)
+        return graph.engineManager.synthesize(descriptor, voiceId, text, params, onPhase, operation).flowOn(Dispatchers.IO)
     }
 
     private suspend fun playBuffer(slot: Slot) {

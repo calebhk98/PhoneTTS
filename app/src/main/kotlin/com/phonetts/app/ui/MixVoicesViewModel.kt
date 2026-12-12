@@ -1,5 +1,8 @@
 package com.phonetts.app.ui
 
+import com.phonetts.app.ui.pickers.modelPerformance
+import com.phonetts.core.metrics.SynthesisContext
+import com.phonetts.core.metrics.SynthesisOperation
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.diagnostics.persistFailure
@@ -70,6 +73,13 @@ class MixVoicesViewModel(
 
     private val mutableState = MutableStateFlow(initialState(initialSelection))
     val state: StateFlow<UiState> = mutableState.asStateFlow()
+    internal val benchmarkRevision = graph.benchmarkHistory.revision
+    internal val catalogRevision = graph.catalog.revision
+
+    internal fun voiceStatus(model: ModelDescriptor?) = model?.let {
+        val current = graph.catalog.get(model.modelId) ?: return@let null
+        graph.benchmarkHistory.modelPerformance(listOf(current), graph.deviceName, graph.synthesisHistory)[model.modelId]
+    }
 
     // The retained preview session, replaced wholesale on every new preview() call - a fresh
     // SpeechSession per preview, exactly as the old per-call BufferedPlayback was (see [stop]).
@@ -189,17 +199,24 @@ class MixVoicesViewModel(
         val result =
             runCatching {
                 withContext(Dispatchers.IO) {
-                    graph.engineManager.withInference(model, sourceVoiceId ?: requireNotNull(spec).name) { engine ->
+                    val params = SynthesisParams(model.parameters.associate { it.id to it.default })
+                    val context = SynthesisContext.of(model, sourceVoiceId ?: requireNotNull(spec).id, SynthesisOperation.MIX, params)
+                    val observed = if (spec == null) context else context.copy(
+                        parameters = context.parameters + mapOf("voiceA" to spec.voiceAId, "voiceB" to spec.voiceBId, "ratio" to spec.weight.toString()),
+                        language = model.voices.firstOrNull { it.id == spec.voiceAId }?.language,
+                    )
+                    graph.engineManager.withSynthesis(model, observed) { engine ->
                         val voiceId = sourceVoiceId ?: run {
                             val blend = engine as? BlendableVoices ?: error("This model cannot blend voices")
                             blend.addBlendedVoice(requireNotNull(spec))?.id ?: error("Pick two of this model's voices")
                         }
-                        engine.synthesize(phrase, voiceId, SynthesisParams(model.parameters.associate { it.id to it.default }))
+                        engine.synthesize(phrase, voiceId, params)
                             .requireSpeechPcm().collect(audio::append)
                     }
                 }
             }
                 .onFailure { e ->
+                    if (e is CancellationException) throw e
                     val status = graph.durableErrorLog.persistFailure("voice mix", e, FailureContext.GENERATING, model.displayName)
                     mutableState.update { it.copy(status = status) }
                 }

@@ -1,5 +1,6 @@
 package com.phonetts.app.automation
 
+import com.phonetts.core.metrics.SynthesisOperation
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -92,7 +93,7 @@ class TtsAutomationActivity : ComponentActivity() {
 
         stream.use { out ->
             encoder.encode(
-                graph.engineManager.synthesize(plan.descriptor, plan.voiceId, request.text, plan.params).requireSpeechPcm(),
+                graph.engineManager.synthesize(plan.descriptor, plan.voiceId, request.text, plan.params, operation = SynthesisOperation.AUTOMATION).requireSpeechPcm(),
                 plan.descriptor.sampleRate,
                 out,
             )

@@ -42,6 +42,37 @@ class ModelImporterTest {
     }
 
     @Test
+    fun explicitVerificationAndImportDetectSameSizeSameMtimeReplacement() {
+        val base = createTempDirectory().toFile()
+        try {
+            val first = base.resolve("first").apply { mkdir() }
+            val other = base.resolve("other").apply { mkdir() }
+            val weights = first.resolve("model.onnx").apply { writeText("abcd") }
+            other.resolve("model.onnx").writeText("abcd")
+            val engine = FakeEngine(id = "eng", claims = { true })
+            val resolver = Resolver(listOf(engine), InMemoryOverrideStore()) { error("unexpected engine selection") }
+            val catalog = ModelCatalog()
+            val cache = InstalledContent(com.phonetts.core.prefs.InMemoryPreferenceStore())
+            val importer = ModelImporter(DirectoryBundleReader(), resolver, catalog, cache)
+            val original = importer.import(first.path)
+            assertNotEquals(ModelBenchmark.key(original), ModelBenchmark.key(importer.import(other.path)))
+            val modified = weights.lastModified()
+            weights.writeText("wxyz")
+            assertTrue(weights.setLastModified(modified))
+            val cached = importer.import(first.path, verify = false)
+            assertEquals(ModelBenchmark.key(original), ModelBenchmark.key(cached))
+            val retested = importer.verify(cached) {}
+            assertNotEquals(ModelBenchmark.key(original), ModelBenchmark.key(retested))
+            assertEquals(retested, catalog.get(original.modelId))
+            weights.writeText("qrst")
+            assertTrue(weights.setLastModified(modified))
+            assertNotEquals(ModelBenchmark.key(retested), ModelBenchmark.key(importer.import(first.path)))
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
     fun importedDetectedModelLandsInTheCatalog() {
         val engine = FakeEngine(id = "eng", claims = { it.id == "dropped" })
         val resolver = Resolver(listOf(engine), InMemoryOverrideStore()) { error("should not be asked") }

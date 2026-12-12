@@ -19,9 +19,9 @@ private fun <T> Flow<T>.requireSpeechSamples(samples: (T) -> FloatArray): Flow<T
             hasSamples = hasSamples || pcm.isNotEmpty()
             emit(chunk)
         }
-        check(hasSamples) { "The voice generated no audio" }
+        if (!hasSamples) throw InvalidSpeechException("The voice generated no audio")
     }
 
 fun FloatArray.requireFinitePcm() {
-    check(all { it.isFinite() }) { "The voice generated invalid PCM samples" }
+    if (any { !it.isFinite() }) throw InvalidSpeechException("The voice generated invalid PCM samples")
 }

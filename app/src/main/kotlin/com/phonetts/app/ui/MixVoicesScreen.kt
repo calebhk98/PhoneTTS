@@ -1,5 +1,6 @@
 package com.phonetts.app.ui
 
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -47,6 +48,11 @@ import java.text.NumberFormat
 @OptIn(ExperimentalLayoutApi::class)
 fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
     val state by viewModel.state.collectAsState()
+    val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
+    val catalogRevision by viewModel.catalogRevision.collectAsState()
+    val voiceStatus = remember(state.selectedModel, benchmarkRevision, catalogRevision) {
+        viewModel.voiceStatus(state.selectedModel)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(PhoneTtsLayout.margin),
@@ -75,11 +81,13 @@ fun MixVoicesScreen(viewModel: MixVoicesViewModel) {
             SectionHeading("Voice pair")
             VoicePicker(
                 state.voices, state.voiceAId, viewModel::setVoiceA,
-                outlined = true, label = "Voice A", placeholder = "", voiceLabel = { it.name },
+                outlined = true, label = "Voice A", placeholder = "", twoLine = true,
+                voiceLabel = { voiceStatus?.label(it.id) ?: it.language },
             )
             VoicePicker(
                 state.voices, state.voiceBId, viewModel::setVoiceB,
-                outlined = true, label = "Voice B", placeholder = "", voiceLabel = { it.name },
+                outlined = true, label = "Voice B", placeholder = "", twoLine = true,
+                voiceLabel = { voiceStatus?.label(it.id) ?: it.language },
             )
             val percent = NumberFormat.getPercentInstance().apply { maximumFractionDigits = 1 }
             val blend = "A ${percent.format(1.0 - state.weight)} · B ${percent.format(state.weight.toDouble())}"

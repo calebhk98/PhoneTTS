@@ -1,5 +1,6 @@
 package com.phonetts.core.backup
 
+import com.phonetts.core.metrics.BenchmarkTestContext
 import com.phonetts.core.session.SessionState
 import com.phonetts.core.store.FavoriteVoiceRef
 import com.phonetts.core.store.FlaggedModel
@@ -80,10 +81,16 @@ data class BackupBenchmarkRecord(
     val device: String,
     val timestampMillis: Long,
     val realTimeFactor: Double,
+    val test: BenchmarkTestContext? = null,
 )
 
 @Serializable
-data class BackupBenchmarkFailure(val seriesKey: String, val device: String, val timestampMillis: Long)
+data class BackupBenchmarkFailure(
+    val seriesKey: String,
+    val device: String,
+    val timestampMillis: Long,
+    val test: BenchmarkTestContext? = null,
+)
 
 /**
  * The one versioned, self-describing local backup document (issue #149): the reading library

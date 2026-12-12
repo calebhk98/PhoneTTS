@@ -253,7 +253,7 @@ object BackupRestorer {
                 applyBenchmarkKey(history, engineId, device, importGroup, mode)
             }
         }
-        backup.benchmarkFailures.forEach { history.recordFailure(it.seriesKey, it.device, it.timestampMillis) }
+        backup.benchmarkFailures.forEach { history.recordFailure(it.seriesKey, it.device, it.timestampMillis, it.test) }
         return backup.benchmarkRecords.size
     }
 

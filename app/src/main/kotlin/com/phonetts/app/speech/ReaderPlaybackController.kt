@@ -1,5 +1,6 @@
 package com.phonetts.app.speech
 
+import com.phonetts.core.metrics.SynthesisOperation
 import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.diagnostics.recordFailure
 import com.phonetts.app.diagnostics.traceSpeech
@@ -330,6 +331,7 @@ class ReaderPlaybackController(
         val totalWords = WordCounter.count(effectiveText)
         val synthesis = graph.engineManager.synthesizeWithPositions(
             descriptor, voiceId, effectiveText, params,
+            operation = SynthesisOperation.READING,
             onPhase = { phase ->
                 val label = when (phase) {
                     InferencePhase.QUEUED -> "Queued for generation…"

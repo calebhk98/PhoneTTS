@@ -528,6 +528,7 @@ private fun StatsDestination(graph: AppGraph, onBack: () -> Unit) {
                             favoritesStore = graph.favoritesStore,
                             downloadDiagnosticsLog = graph.hfDownloader.diagnosticsLog,
                             deviceName = graph.deviceName,
+                            synthesisHistory = graph.synthesisHistory,
                         )
                     }
                 },
