@@ -1,5 +1,7 @@
 package com.phonetts.app.hf
 
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import com.phonetts.app.ModelStorage
 import com.phonetts.app.testing.FakeHttpClient
 import com.phonetts.core.download.builtin.BuiltInCatalog
@@ -7,6 +9,7 @@ import com.phonetts.core.download.hf.HfCatalog
 import com.phonetts.core.engine.Voice
 import com.phonetts.core.metrics.BenchmarkHistory
 import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.model.ModelSource
 import com.phonetts.core.model.Origin
 import com.phonetts.core.prefs.PreferenceStore
 import com.phonetts.core.registry.ModelCatalog
@@ -16,6 +19,9 @@ import com.phonetts.core.sideload.DirectoryBundleReader
 import com.phonetts.core.sideload.ModelImporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -26,6 +32,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Regression tests for a SECOND Browse-crashes-on-open bug class, distinct from the duplicate-key
@@ -61,6 +68,9 @@ class HfBrowseFailClosedRegressionTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    private val viewModels = ViewModelStore()
+    private var viewModel: HfBrowseViewModel? = null
+
     @Before
     fun setUp() {
         Dispatchers.setMain(Dispatchers.Unconfined)
@@ -68,7 +78,13 @@ class HfBrowseFailClosedRegressionTest {
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
+        val children = viewModel?.viewModelScope?.coroutineContext?.get(Job)?.children?.toList().orEmpty()
+        try {
+            viewModels.clear()
+            runBlocking { children.joinAll() }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     /** A [PreferenceStore] that throws on every read - simulating the real Android footgun where
@@ -76,7 +92,12 @@ class HfBrowseFailClosedRegressionTest {
      * different value type (a plausible outcome on a real device carried across many app versions,
      * since every preference in this app shares one SharedPreferences file). */
     private class ThrowingPreferenceStore : PreferenceStore {
-        override fun getString(key: String): String? = error("simulated on-device preference read failure")
+        val reads = AtomicInteger()
+
+        override fun getString(key: String): String? {
+            reads.incrementAndGet()
+            error("simulated on-device preference read failure")
+        }
 
         override fun putString(
             key: String,
@@ -108,7 +129,7 @@ class HfBrowseFailClosedRegressionTest {
             )
         val downloader = HfDownloader(tmp.newFolder("models-${System.nanoTime()}"), importer)
         val hfCatalog = HfCatalog(FakeHttpClient(searchResponseJson))
-        return HfBrowseViewModel(
+        val created = HfBrowseViewModel(
             catalog = hfCatalog,
             downloader = downloader,
             modelCatalog = modelCatalog,
@@ -116,6 +137,9 @@ class HfBrowseFailClosedRegressionTest {
             benchmarkHistory = benchmarkHistory,
             totalRamBytes = totalRamBytes,
         )
+        viewModels.put("browse", created)
+        viewModel = created
+        return created
     }
 
     private fun awaitState(
@@ -198,9 +222,11 @@ class HfBrowseFailClosedRegressionTest {
                 sampleRate = 22_050,
                 voices = listOf(Voice("v0", "Voice 0", "en")),
                 defaultVoiceId = "v0",
+                source = ModelSource(modelId, "main"),
             ),
         )
-        val throwingHistory = BenchmarkHistory(ThrowingPreferenceStore())
+        val preferences = ThrowingPreferenceStore()
+        val throwingHistory = BenchmarkHistory(preferences)
 
         val viewModel =
             newViewModel(
@@ -213,7 +239,9 @@ class HfBrowseFailClosedRegressionTest {
 
         // Must not throw - this is exactly what Compose calls, unprotected, on every recomposition
         // after real results land (i.e. the instant Browse has anything to show).
+        val before = preferences.reads.get()
         val displayed = viewModel.displayedResults(state)
+        assertTrue(preferences.reads.get() > before)
         assertEquals("a throwing history must fail closed to the raw fetched results, not crash", 1, displayed.size)
 
         // The other Compose-facing menu derivations must be equally unbreakable.
@@ -238,9 +266,11 @@ class HfBrowseFailClosedRegressionTest {
                 sampleRate = 22_050,
                 voices = listOf(Voice("v0", "Voice 0", "en")),
                 defaultVoiceId = "v0",
+                source = ModelSource(modelId, "main"),
             ),
         )
-        val throwingHistory = BenchmarkHistory(ThrowingPreferenceStore())
+        val preferences = ThrowingPreferenceStore()
+        val throwingHistory = BenchmarkHistory(preferences)
 
         // A full first page (PAGE_SIZE = HfCatalog.DEFAULT_LIMIT) so canLoadMore is true and
         // loadMore() actually runs its fetch-and-merge loop (which calls the same sort/filter
@@ -261,10 +291,12 @@ class HfBrowseFailClosedRegressionTest {
         // Must not crash the coroutine/app - loadMore()'s body previously had NO error handling at
         // all (unlike every sibling network method in this class), so any exception surfaced here
         // used to propagate uncaught.
+        val before = preferences.reads.get()
         viewModel.loadMore()
         val afterLoadMore = awaitState(viewModel) { !it.loadingMore }
         // Whatever the outcome (results merged, or an error logged), the view model must still be
         // alive and responsive - reading state again must not throw either.
         assertTrue(afterLoadMore.results.isNotEmpty())
+        assertTrue(preferences.reads.get() > before)
     }
 }

@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
@@ -81,8 +82,9 @@ class TournamentWorkflowTest {
             compose.onNodeWithText("Latest benchmarks failed").assertExists()
             compose.runOnIdle { graph.benchmarkHistory.record(BenchmarkRecord(key, graph.deviceName, 4L, 0.99)) }
 
-            compose.onNodeWithText("Select matching voices").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Anna").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithText("Done (1 selected)").assertExists()
+            compose.onNodeWithText("Select matching voices").assertIsNotEnabled()
             compose.onNodeWithText("RTF < 1").performSemanticsAction(SemanticsActions.OnClick)
             compose.onNodeWithText("Search voices").performClick().performTextInput("Be")
             compose.onNodeWithText("Anna").assertDoesNotExist()
@@ -110,4 +112,51 @@ class TournamentWorkflowTest {
             store.clear()
         }
     }
+
+    @Test
+    fun favoriteAndBulkPicksKeepDistinctSpeakersAndVariantsAcrossFilters() {
+        val graph = ApplicationProvider.getApplicationContext<PhoneTtsApplication>().graph
+        val first = testDescriptor("variant-1", "fixture", voices = listOf(
+            Voice("voice-1", "First speaker", "en"),
+            Voice("voice-2", "Second speaker", "en"),
+        )).copy(displayName = "Shared model name")
+        val second = testDescriptor("variant-2", "fixture", voices = listOf(
+            Voice("voice-1", "Third speaker", "en"),
+        )).copy(displayName = "Shared model name")
+        graph.catalog.add(first)
+        graph.catalog.add(second)
+        graph.favoritesStore.setFavoriteVoice(first.modelId, "voice-2", favorite = true)
+        val store = ViewModelStore()
+        val vm = CompareViewModel(graph, "A test sentence.")
+        store.put("compare", vm)
+
+        try {
+            compose.setContent { PhoneTtsTheme { CompareScreen(vm) } }
+            compose.onNodeWithText("Tournament").performClick()
+            compose.onNodeWithText("Choose voices").performClick()
+            compose.onNodeWithText("Favorites").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Select matching voices").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Done (1 selected)").assertExists()
+            compose.onNodeWithText("Favorites").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Select matching voices").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Done (3 selected)").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Start blind tournament (3 entries)").assertIsEnabled()
+            compose.runOnIdle {
+                assertEquals(
+                    setOf("variant-1" to "voice-1", "variant-1" to "voice-2", "variant-2" to "voice-1"),
+                    vm.state.value.tournament.roster.map { it.descriptor.modelId to it.voiceId }.toSet(),
+                )
+            }
+
+            compose.onNodeWithText("Choose voices").performClick()
+            compose.onNodeWithText("Favorites").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Second speaker").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithContentDescription("Close voice picker").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Bracket roster (2)").assertExists()
+            compose.onNodeWithText("Start blind tournament (2 entries)").assertIsEnabled()
+        } finally {
+            store.clear()
+        }
+    }
+
 }

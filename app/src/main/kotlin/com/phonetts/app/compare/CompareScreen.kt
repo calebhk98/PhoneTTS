@@ -537,6 +537,7 @@ private fun RosterBuilder(
     }
 
     if (roster.isEmpty()) return
+    val duplicateLabels = remember(roster) { roster.groupingBy { it.label }.eachCount().filterValues { it > 1 }.keys }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Bracket roster (${roster.size})", style = MaterialTheme.typography.titleMedium)
         roster.forEach { entry ->
@@ -552,7 +553,7 @@ private fun RosterBuilder(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(entry.label)
+                    Text(if (entry.label in duplicateLabels) "${entry.label} · ${entry.descriptor.modelId}" else entry.label)
                     if (entry.id in unavailable) SupportingText("Unavailable")
                 }
                 OutlinedButton(onClick = { onRemove(entry.id) }) { Text("Remove") }

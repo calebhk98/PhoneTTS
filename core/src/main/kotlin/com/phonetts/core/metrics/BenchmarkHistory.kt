@@ -16,7 +16,7 @@ data class BenchmarkRecord(
         require(engineId.isNotBlank()) { "engineId must not be blank" }
         require(device.isNotBlank()) { "device must not be blank" }
         require(timestampMillis >= 0L) { "timestampMillis must not be negative" }
-        require(realTimeFactor >= 0.0) { "realTimeFactor must not be negative" }
+        require(realTimeFactor.isFinite() && realTimeFactor >= 0.0) { "realTimeFactor must be finite and non-negative" }
     }
 }
 
@@ -27,17 +27,14 @@ data class BenchmarkRecord(
  * run can be compared against earlier ones ([ThermalRegressionDetector]) to spot "this engine is now
  * much slower than last time" - the tell-tale of thermal throttling on a no-NPU phone.
  *
- * This whole feature is opt-in / power-user (kept OFF by default in the UI): storing history is
- * pointless unless the user turned the view on, and always-on history would confuse casual users
- * with "running 2x slower" noise. Fails closed: a corrupt/absent record reads back as an empty
- * history, and malformed lines are skipped rather than crashing the parse.
+ * User-started standardized benchmarks persist outcomes whether or not the trend view is open.
+ * Malformed records are skipped while reading history.
  */
 class BenchmarkHistory(private val store: PreferenceStore) {
     data class Outcome(val latestSuccess: BenchmarkRecord?, val latestFailureMillis: Long?) {
         val failed: Boolean get() = latestFailureMillis?.let { it >= (latestSuccess?.timestampMillis ?: -1L) } == true
         val current: BenchmarkRecord? get() = latestSuccess?.takeUnless { failed }
         val currentRtf: Double? get() = current?.realTimeFactor?.takeIf { it.isFinite() && it > 0.0 }
-        val fasterThanRealtime: Boolean get() = currentRtf?.let { it < 1.0 } == true
     }
 
     private val changes = MutableStateFlow(0L)
@@ -110,8 +107,8 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     }
 
     /**
-     * Every `(engineId, device)` pair that currently has at least one saved sample, in no particular
-     * order. Backed by a small separate index (updated alongside [record]/[replaceHistory]/[clear])
+     * Every indexed (series, device) with saved samples or a failure. The index is maintained by
+     * [record], [recordFailure], [replaceHistory], and [clear]
      * so a caller that doesn't already know which engine+device pairs to ask about - e.g. a full
      * backup export (issue #149) - can enumerate every saved history without [PreferenceStore]
      * gaining Android-style key-listing.
@@ -128,8 +125,8 @@ class BenchmarkHistory(private val store: PreferenceStore) {
      * that actually match [engineId]/[device] are kept), sorted oldest-first and trimmed to the most
      * recent [MAX_SAMPLES] - the same invariant [record] maintains one append at a time. Used by
      * backup restore (issue #149), where a whole saved history is written back at once rather than
-     * incrementally measured; every other caller should keep using [record]. An empty [records]
-     * behaves like [clear].
+     * incrementally measured. An empty [records] removes successful samples and preserves any
+     * failure. [clear] removes the whole series.
      */
     @Synchronized
     fun replaceHistory(
@@ -190,15 +187,7 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         if (parts.size != FIELD_COUNT) return null
         val timestamp = parts[0].toLongOrNull() ?: return null
         val rtf = parts[1].toDoubleOrNull() ?: return null
-        // `rtf < 0.0` looks like it rejects a negative value, but NaN fails EVERY relational
-        // comparison (NaN < 0.0 is false, same as NaN >= 0.0), so a stored "NaN" - which
-        // toDoubleOrNull happily parses - used to slip past this guard and reach
-        // BenchmarkRecord's `require(realTimeFactor >= 0.0)`, which throws instead of failing
-        // closed. Mirroring that exact require() condition here (rather than its negation) rejects
-        // NaN the same way the constructor would, restoring this function's own contract: a
-        // malformed/corrupt line is skipped, never a thrown exception (bug: Browse RTF sort crash -
-        // history() feeds HfBrowseViewModel.rtfEstimates, called on every Browse recompute).
-        if (timestamp < 0L || !(rtf >= 0.0)) return null
+        if (timestamp < 0L || !rtf.isFinite() || rtf < 0.0) return null
         return BenchmarkRecord(engineId, device, timestamp, rtf)
     }
 
