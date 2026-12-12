@@ -24,7 +24,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.phonetts.core.download.builtin.BuiltInCatalog
 
 /**
  * In-app help: how to add a voice model, which recommended models exist (read from
@@ -50,82 +49,62 @@ fun HelpScreen(
     // not a nav destination - this is its one other entry point). Defaults to a no-op so this screen
     // still compiles/previews standalone.
     onReplayTutorial: () -> Unit = {},
+    onBrowse: (() -> Unit)? = null,
+    onManage: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Section("Getting a voice") {
-            Bullet("Tap Voices → Browse → the Recommended (one-tap) section for a working voice in one tap.")
-            Bullet("Or search Hugging Face in Voices → Browse and tap Download on a result.")
-            Bullet("Or use \"Add model\" on Voices → Downloaded to import a model you already copied onto the phone.")
-            Bullet("Everything after the download runs fully offline - no network is used to speak.")
+            Body("Voices has separate catalogs for Hugging Face, Recommended downloads, and Piper voices.")
+            if (onBrowse != null) OutlinedButton(onClick = onBrowse) { Text("Browse voices") }
+            if (onManage != null) OutlinedButton(onClick = onManage) { Text("Manage downloads and imports") }
         }
 
-        Section("Recommended models (one-tap)") {
-            BuiltInCatalog.ALL.forEach { model ->
-                Text("• ${model.displayName} - ~${model.approxSizeMb} MB", fontWeight = FontWeight.Medium)
-                model.note?.let { Body("   $it") }
-            }
+        ErrorLogSection(errorLogEntries, onClearErrorLog)
+        Section("Tutorial") {
+            OutlinedButton(onClick = onReplayTutorial) { Text("Replay tutorial") }
         }
 
         Section("Bringing your own model") {
-            Body("The app auto-detects a model from its files. A lone .onnx usually isn't enough - grab these:")
-            Engine("Piper", "rhasspy/piper-voices", "<voice>.onnx + <voice>.onnx.json. Any voice/language works.")
+            Body("Import the model and its companion files together. PhoneTTS inspects their graph and metadata before choosing an engine.")
+            Engine("Piper", "rhasspy/piper-voices", "<voice>.onnx + <voice>.onnx.json from a compatible Piper VITS export.")
             Engine("KittenTTS", "KittenML/kitten-tts-nano-*", "<model>.onnx + config.json + voices.npz. Tiny, English.")
             Engine(
                 "Kokoro-82M",
                 "onnx-community/Kokoro-82M-v1.0-ONNX",
                 "onnx/model.onnx (fp32) + config.json + tokenizer.json + voices/<name>.bin. " +
-                    "Use fp32 - q8f16 crashes.",
+                    "Use the tested FP32 export.",
             )
             Engine(
                 "MeloTTS",
                 "MiaoMint/MeloTTS-ONNX",
-                "a language folder's model.onnx + tokens.txt + lexicon.txt + metadata.json. Not the myshell repo.",
+                "A compatible language export with model.onnx + tokens.txt + lexicon.txt + metadata.json.",
             )
         }
 
-        Section("Which model formats work, and which cannot") {
-            Body(
-                "This app runs models on ONNX and a native GGUF/LiteRT backend. A model has to already " +
-                    "be in a format the app's own runtimes read - it cannot run a format by downloading " +
-                    "and executing new code, which Android blocks.",
-            )
-            Bullet("Works now: ONNX (.onnx), and native GGUF stacks (like the recommended CosyVoice3).")
-            Bullet(
-                "Needs converting first: raw PyTorch or safetensors, NVIDIA NeMo (.nemo), and " +
-                    "TensorFlow Lite (.tflite). These can often be converted to ONNX on a computer, then " +
-                    "sideloaded here.",
-            )
-            Bullet(
-                "Cannot run here at all: Apple MLX (Metal) and Apple CoreML (Neural Engine). They only " +
-                    "run on Apple hardware and there is no Android runtime for them - this is not a " +
-                    "'coming soon', they will never run in this app. Look for an ONNX or LiteRT sibling " +
-                    "of the model instead.",
-            )
+        Section("Runtime compatibility") {
+            Bullet("ONNX and GGUF describe files. A supported engine still needs the expected architecture and companion files.")
+            Bullet("LiteRT-LM needs a compatible .litertlm package and runtime. Generic .tflite files do not have a TTS engine here.")
+            Bullet("Raw checkpoints generally need a compatible Android export. Core ML and MLX exports have no matching runtime in this build.")
+            Bullet("An installed Android system voice uses its provider's download and network settings.")
         }
-
-        ErrorLogSection(errorLogEntries, onClearErrorLog)
 
         Section("Troubleshooting") {
-            Q("No sound, or it's garbled?", "Piper/Kitten/Kokoro need the espeak add-on in the build; MeloTTS doesn't.")
-            Q("Which Kokoro file?", "The fp32 onnx/model.onnx - the q8f16 one crashes the runtime.")
+            Q("No sound, or it's garbled?", "Check the voice language and test a short phrase. Some engines require the eSpeak NG phonemizer included in release builds.")
+            Q("Unsupported graph?", "Use the export listed for your engine. A recognized file extension alone cannot verify compatibility.")
             Q(
                 "MeloTTS won't work?",
                 "Use the MiaoMint sherpa export (with tokens.txt/lexicon.txt), not myshell-ai/MeloTTS.",
             )
             Q(
                 "It asked me to pick an engine?",
-                "It couldn't identify the model - pick the matching engine; it's remembered.",
+                "Review the companion files and graph requirements. If you know the intended engine, you can try assigning it from Downloaded.",
             )
-            Q("Freeing space?", "Voices → Downloaded shows each model's size and lets you delete it.")
+            Q("Storage or memory error?", "Downloaded shows disk usage. Manage storage shows device RAM and lets you free disk space.")
         }
 
-        Section("Tutorial") {
-            Body("Replay the first-run walkthrough - the same one shown the first time the app was opened.")
-            OutlinedButton(onClick = onReplayTutorial) { Text("Replay tutorial") }
-        }
     }
 }
 

@@ -68,7 +68,7 @@ private fun ListeningSection(state: StatsViewModel.UiState) {
         if (!state.hasAnyListeningData) {
             EmptyStateCard(
                 "No listening data recorded yet. Generate or play back some text to start tracking " +
-                    "total listening time, words spoken, and generation count.",
+                    "listening time, synthesized words, and completed generations.",
             )
             return@Column
         }
@@ -81,13 +81,13 @@ private fun ListeningSection(state: StatsViewModel.UiState) {
                 )
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text("Words spoken") },
+                    headlineContent = { Text("Words synthesized") },
                     supportingContent = { Text(formatCount(state.usage.totalWordsSpoken)) },
                     modifier = MergedListItem,
                 )
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text("Generations run") },
+                    headlineContent = { Text("Completed generations") },
                     supportingContent = { Text(formatCount(state.usage.generationCount)) },
                     modifier = MergedListItem,
                 )
@@ -97,7 +97,7 @@ private fun ListeningSection(state: StatsViewModel.UiState) {
                     state.topPlayedModels.forEach { row ->
                         ListItem(
                             headlineContent = { Text(row.displayName) },
-                            trailingContent = { Text("${row.playCount}×") },
+                            trailingContent = { Text("${formatCount(row.playCount)} plays") },
                             modifier = MergedListItem,
                         )
                     }
@@ -157,7 +157,7 @@ private fun ModelsAndStorageSection(state: StatsViewModel.UiState) {
 }
 
 private fun peakRamLabel(observedPeakRamBytes: Long?): String =
-    observedPeakRamBytes?.let { "Observed peak RAM: ${ByteFormat.format(it)}" } ?: "Peak RAM not yet measured"
+    observedPeakRamBytes?.let { "Observed process RAM ${ByteFormat.format(it)}" } ?: "Process RAM unmeasured"
 
 // --- Benchmarks ------------------------------------------------------------------------------------
 
@@ -181,7 +181,7 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
                             val lastAttempt = if (row.latestAttemptFailed) " · Latest attempt failed" else ""
                             Text("${row.sampleCount} samples · ${trendLabel(row)}$lastAttempt")
                         },
-                        trailingContent = { Text("${fmt2(row.latestRealTimeFactor)}×") },
+                        trailingContent = { Text("RTF ${fmt2(row.latestRealTimeFactor)}") },
                         modifier = MergedListItem,
                     )
                 }
@@ -194,14 +194,15 @@ private fun BenchmarksSection(state: StatsViewModel.UiState) {
 // a decrease is an improvement (or normal warm-cache variance) and an increase reads as "slower".
 // A single sample has nothing to compare against, so it just states the one measurement.
 private fun trendLabel(row: BenchmarkTrendRow): String {
-    if (row.sampleCount <= 1) return "first measured at ${fmt2(row.firstRealTimeFactor)}×"
-    if (row.firstRealTimeFactor <= 0.0) return "latest ${fmt2(row.latestRealTimeFactor)}×"
-    val percentChange = ((row.latestRealTimeFactor - row.firstRealTimeFactor) / row.firstRealTimeFactor) * 100.0
-    val rounded = kotlin.math.abs(percentChange.roundToInt())
+    val latest = row.latestRealTimeFactor
+    if (latest <= 0.0 || !latest.isFinite()) return "Throughput unavailable"
+    val throughput = "${fmt2(1.0 / latest)}× real-time throughput"
+    if (row.sampleCount <= 1 || row.firstRealTimeFactor <= 0.0 || !row.firstRealTimeFactor.isFinite()) return throughput
+    val change = ((row.firstRealTimeFactor / latest - 1.0) * 100.0).roundToInt()
     return when {
-        percentChange <= -1.0 -> "$rounded% faster than first recorded"
-        percentChange >= 1.0 -> "$rounded% slower than first recorded"
-        else -> "steady since first recorded"
+        change > 0 -> "$throughput · $change% above first"
+        change < 0 -> "$throughput · ${-change}% below first"
+        else -> "$throughput · steady since first"
     }
 }
 
