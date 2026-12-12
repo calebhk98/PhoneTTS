@@ -187,6 +187,12 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
      */
     fun run() = startRun(null)
 
+    fun benchmarkMissing() = startRun(graph.catalog.list().filter { model ->
+        val key = ModelBenchmark.key(model)
+        graph.benchmarkHistory.currentMeasurement(key, graph.deviceName) == null &&
+            !graph.benchmarkHistory.latestAttemptFailed(key, graph.deviceName)
+    }.map { it.modelId }.toSet())
+
     fun retest(modelId: String) = startRun(setOf(modelId))
 
     fun retryFailures() = startRun(mutableState.value.rows.filterNot { it.ok }.map { it.modelId }.toSet())
@@ -195,7 +201,7 @@ class BenchmarkViewModel(private val graph: AppGraph) : ViewModel() {
         if (mutableState.value.running) return
         val models = graph.modelManager.usage().filter { modelIds == null || it.descriptor.modelId in modelIds }
         if (models.isEmpty()) {
-            mutableState.update { it.copy(status = "No models to benchmark - download one first.") }
+            mutableState.update { it.copy(status = if (modelIds == null) "Download a model to benchmark" else "No models in this benchmark group") }
             return
         }
         // Issue #116: estimate each model's run time up front (prompt word count + its estimated RTF

@@ -59,6 +59,9 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
             Button(onClick = viewModel::run, enabled = !state.running) {
                 Text(if (state.running) "Running…" else "Run benchmarks")
             }
+            OutlinedButton(onClick = viewModel::benchmarkMissing, enabled = !state.running) {
+                Text("Benchmark untested")
+            }
             OutlinedButton(
                 onClick = { clipboard.setText(AnnotatedString(viewModel.resultsAsMarkdown())) },
                 enabled = state.rows.isNotEmpty() && !state.running,

@@ -230,6 +230,11 @@ class CompareViewModel(
 
     // Look up a model's revealed display name for the flagged-review list (issue #113d). SSOT: the
     // catalog descriptor is the only source of a display name, never a literal here.
+    internal val benchmarkRevision = graph.benchmarkHistory.revision
+
+    internal fun hasLegacyBenchmarks() =
+        graph.benchmarkHistory.allKeys().any { (key, device) -> device == graph.deviceName && !ModelBenchmark.isModelSeries(key) }
+
     internal fun pickerPerformance(models: List<ModelDescriptor>) = graph.benchmarkHistory.modelPerformance(models, graph.deviceName)
 
     internal fun tournamentEstimate(roster: List<TournamentEntry>, text: String): TournamentEstimate? {

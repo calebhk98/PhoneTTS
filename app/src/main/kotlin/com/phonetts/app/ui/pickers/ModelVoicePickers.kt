@@ -358,7 +358,11 @@ internal fun VoicePickerSheet(
     onPick: (String, String) -> Unit,
     onToggleFavorite: ((String, Voice) -> Unit)? = null,
     performance: Map<String, ModelPerformance> = emptyMap(),
-    onAdd: ((List<Pair<String, String>>) -> Unit)? = null,
+    roster: Set<Pair<String, String>> = emptySet(),
+    onToggleRosterVoice: ((String, String) -> Unit)? = null,
+    onAddMatching: ((Set<Pair<String, String>>) -> Unit)? = null,
+    hasLegacyBenchmarks: Boolean = false,
+    onOpenBenchmarks: (() -> Unit)? = null,
     previewVoice: Pair<String, String>? = null,
     previewError: String? = null,
     onPreview: ((String, String) -> Unit)? = null,
@@ -366,7 +370,6 @@ internal fun VoicePickerSheet(
     var query by rememberSaveable { mutableStateOf("") }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var fastOnly by rememberSaveable { mutableStateOf(false) }
-    var chosen by remember { mutableStateOf(emptySet<Pair<String, String>>()) }
     val matches = remember(models, favoritePairs, performance, query, favoritesOnly, fastOnly) {
         models.asSequence()
             .filter { !fastOnly || performance[it.modelId]?.fasterThanRealtime == true }
@@ -408,30 +411,44 @@ internal fun VoicePickerSheet(
                         FilterChip(selected = fastOnly, onClick = { fastOnly = !fastOnly }, label = { Text("RTF < 1") })
                     }
                 }
-                if (onAdd != null) {
+                if (onAddMatching != null) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
-                            onClick = { chosen = chosen + matchingKeys },
-                            enabled = matchingKeys.any { it !in chosen },
+                            onClick = { onAddMatching(matchingKeys) },
+                            enabled = matchingKeys.any { it !in roster },
                         ) { Text("Select matching voices") }
                         TextButton(
-                            onClick = {
-                                onAdd(chosen.toList())
-                                onDismiss()
-                            },
-                            enabled = chosen.isNotEmpty(),
-                        ) { Text("Add selected (${chosen.size})") }
+                            onClick = onDismiss,
+                        ) { Text("Done (${roster.size} selected)") }
                     }
                 }
                 previewError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    if (matches.isEmpty()) item { Text("No matching voices", Modifier.padding(vertical = 12.dp)) }
+                    if (matches.isEmpty()) {
+                        item {
+                            val reason = when {
+                                !fastOnly || performance.values.any { it.fasterThanRealtime } -> "No matching voices"
+                                performance.values.none { it.rtf != null || it.failed } && hasLegacyBenchmarks ->
+                                    "Older benchmarks need rerunning"
+                                performance.values.none { it.rtf != null || it.failed } -> "No current benchmarks"
+                                performance.values.none { !it.failed && it.rtf != null } -> "Latest benchmarks failed"
+                                else -> "No measured models below RTF 1"
+                            }
+                            Text(reason, Modifier.padding(vertical = 12.dp))
+                            if (fastOnly && onOpenBenchmarks != null) {
+                                TextButton(onClick = {
+                                    onDismiss()
+                                    onOpenBenchmarks()
+                                }) { Text("Open benchmarks") }
+                            }
+                        }
+                    }
                     items(matches, key = { (model, voice) -> "${model.modelId.length}:${model.modelId}${voice.id}" }) { (model, voice) ->
                         val key = model.modelId to voice.id
-                        val isSelected = if (onAdd == null) {
+                        val isSelected = if (onToggleRosterVoice == null) {
                             model.modelId == selectedModelId && voice.id == selectedVoiceId
                         } else {
-                            key in chosen
+                            key in roster
                         }
                         ListItem(
                             headlineContent = { Text(voice.name) },
@@ -461,11 +478,11 @@ internal fun VoicePickerSheet(
                                 ListItemDefaults.colors()
                             },
                             modifier = Modifier.fillMaxWidth().clickable {
-                                if (onAdd == null) {
+                                if (onToggleRosterVoice == null) {
                                     onDismiss()
                                     onPick(model.modelId, voice.id)
                                 } else {
-                                    chosen = if (key in chosen) chosen - key else chosen + key
+                                    onToggleRosterVoice(model.modelId, voice.id)
                                 }
                             },
                         )

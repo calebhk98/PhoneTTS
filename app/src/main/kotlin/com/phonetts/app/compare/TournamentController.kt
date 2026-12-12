@@ -154,10 +154,21 @@ class TournamentController(
         descriptor: ModelDescriptor,
         voiceId: String,
     ) {
+        addEntries(listOf(descriptor to voiceId))
+    }
+
+    internal fun addEntries(voices: List<Pair<ModelDescriptor, String>>) {
         if (currentState().running) return
-        val entry =
-            CompareViewModel.TournamentEntry(id = "entry-${entrySeq++}", descriptor = descriptor, voiceId = voiceId)
-        update { it.copy(roster = mergeIntoRoster(it.roster, listOf(entry))) }
+        val additions = voices.mapNotNull { (model, voiceId) ->
+            if (model.voices.none { it.id == voiceId }) null
+            else CompareViewModel.TournamentEntry("entry-${entrySeq++}", model, voiceId)
+        }
+        update { it.copy(roster = mergeIntoRoster(it.roster, additions)) }
+    }
+
+    internal fun toggleEntry(model: ModelDescriptor, voiceId: String) {
+        val entry = currentState().roster.find { rosterKey(it) == (model.modelId to voiceId) }
+        if (entry == null) addEntry(model, voiceId) else removeEntry(entry.id)
     }
 
     /** Remove a roster entry (before the tournament has started). */
@@ -173,12 +184,7 @@ class TournamentController(
      * curate a subset with Add/Remove). No-op while a tournament is running.
      */
     fun addAllModels(models: List<ModelDescriptor>) {
-        if (currentState().running) return
-        val additions =
-            models.map {
-                CompareViewModel.TournamentEntry(id = "entry-${entrySeq++}", descriptor = it, voiceId = it.defaultVoiceId)
-            }
-        update { it.copy(roster = mergeIntoRoster(it.roster, additions)) }
+        addEntries(models.map { it to it.defaultVoiceId })
     }
 
     // Shared by addEntry/addAllModels (issue #92): re-dedupes the CURRENT roster against itself

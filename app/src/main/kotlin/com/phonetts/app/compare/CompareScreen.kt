@@ -78,7 +78,11 @@ private enum class CompareMode { AB, TOURNAMENT }
  * a new screen or toggle, not default").
  */
 @Composable
-fun CompareScreen(viewModel: CompareViewModel, onUseVoice: ((String, String) -> Unit)? = null) {
+fun CompareScreen(
+    viewModel: CompareViewModel,
+    onUseVoice: ((String, String) -> Unit)? = null,
+    onOpenBenchmarks: (() -> Unit)? = null,
+) {
     val state by viewModel.state.collectAsState()
     var mode by rememberSaveable { mutableStateOf(CompareMode.AB) }
     val context = LocalContext.current
@@ -135,10 +139,13 @@ fun CompareScreen(viewModel: CompareViewModel, onUseVoice: ((String, String) -> 
                         onSaveA = { saveALauncher.launch("compare-a.wav") },
                         onSaveB = { saveBLauncher.launch("compare-b.wav") },
                     )
-                CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry, onUseVoice)
+                CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry, onUseVoice, onOpenBenchmarks)
             }
         }
         if (mode == CompareMode.AB) ComparisonActions(viewModel, state)
+        else if (!state.tournament.running && !state.tournament.complete) {
+            TournamentStart(state, viewModel.tournamentController::start)
+        }
     }
 }
 
@@ -342,6 +349,7 @@ private fun TournamentSection(
     state: CompareViewModel.UiState,
     onSaveEntry: (String) -> Unit,
     onUseVoice: ((String, String) -> Unit)?,
+    onOpenBenchmarks: (() -> Unit)?,
 ) {
     val t = state.tournament
     val controller = viewModel.tournamentController
@@ -400,10 +408,6 @@ private fun TournamentSection(
                     val estimate = remember(t.roster, state.text) { viewModel.tournamentEstimate(t.roster, state.text) }
                     estimate?.let { WorkloadEstimate(it, original = false) }
                 }
-                Button(
-                    onClick = controller::start,
-                    enabled = !state.busy && t.roster.size >= 2 && state.text.isNotBlank(),
-                ) { Text("Start blind tournament (${t.roster.size} entries)") }
             }
         }
 
@@ -416,22 +420,44 @@ private fun TournamentSection(
 
     if (showRosterPicker && !t.running && !t.complete) {
         val modelsById = remember(state.models) { state.models.associateBy { it.modelId } }
+        val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
         VoicePickerSheet(
             models = state.models,
             selectedModelId = null,
             selectedVoiceId = null,
             favoritePairs = remember { viewModel.pickerFavorites() },
-            performance = remember(state.models) { viewModel.pickerPerformance(state.models) },
+            performance = remember(state.models, benchmarkRevision) { viewModel.pickerPerformance(state.models) },
+            hasLegacyBenchmarks = remember(benchmarkRevision) { viewModel.hasLegacyBenchmarks() },
+            onOpenBenchmarks = onOpenBenchmarks,
             onDismiss = { showRosterPicker = false },
             onPick = { _, _ -> },
-            onAdd = { pairs ->
-                pairs.forEach { (modelId, voiceId) -> modelsById[modelId]?.let { controller.addEntry(it, voiceId) } }
+            roster = t.roster.map { it.descriptor.modelId to it.voiceId }.toSet(),
+            onToggleRosterVoice = { modelId, voiceId -> modelsById[modelId]?.let { controller.toggleEntry(it, voiceId) } },
+            onAddMatching = { pairs ->
+                controller.addEntries(pairs.mapNotNull { (modelId, voiceId) -> modelsById[modelId]?.let { it to voiceId } })
             },
         )
     }
 
     if (showErrorLog) {
         TournamentErrorLogDialog(errors = errors, onDismiss = { showErrorLog = false })
+    }
+}
+
+@Composable
+private fun TournamentStart(state: CompareViewModel.UiState, onStart: () -> Unit) {
+    val count = state.tournament.roster.size
+    val blocked = when {
+        state.busy -> "Wait for the A/B comparison to finish"
+        count < 2 -> "Select at least 2 voices"
+        state.text.isBlank() -> "Enter comparison text"
+        else -> null
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.tight)) {
+            blocked?.let { SupportingText(it) }
+            Button(onClick = onStart, enabled = blocked == null) { Text("Start blind tournament ($count entries)") }
+        }
     }
 }
 

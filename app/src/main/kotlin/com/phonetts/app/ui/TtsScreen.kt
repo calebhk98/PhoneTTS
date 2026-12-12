@@ -210,7 +210,7 @@ fun TtsScreen(
     // The keyboard hides the reader controls. Keep the picker outside those controls so
     // opening the IME for a search cannot remove the dialog from composition.
     if (showVoicePicker) {
-        ReaderVoicePicker(state, viewModel, onDismiss = { showVoicePicker = false })
+        ReaderVoicePicker(state, viewModel, { onNavigate(Screen.BENCHMARK) }, onDismiss = { showVoicePicker = false })
     }
 
     val openPanel = panel
@@ -294,8 +294,10 @@ private fun ReaderVoiceRow(
 private fun ReaderVoicePicker(
     state: TtsViewModel.UiState,
     viewModel: TtsViewModel,
+    onOpenBenchmarks: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
     val voiceModels = remember(state.models, state.selected?.modelId, state.blendedVoices) {
         if (state.blendedVoices.isEmpty()) {
             state.models
@@ -315,7 +317,9 @@ private fun ReaderVoicePicker(
         previewVoice = state.previewVoice,
         previewError = state.previewError,
         onPreview = if (state.busy || state.playing || state.generating) null else viewModel::toggleVoicePreview,
-        performance = remember(voiceModels) { viewModel.pickerPerformance(voiceModels) },
+        performance = remember(voiceModels, benchmarkRevision) { viewModel.pickerPerformance(voiceModels) },
+        hasLegacyBenchmarks = remember(benchmarkRevision) { viewModel.hasLegacyBenchmarks() },
+        onOpenBenchmarks = onOpenBenchmarks,
         onToggleFavorite = { modelId, voice -> viewModel.toggleFavoriteVoice(modelId, voice.id) },
         onDismiss = onDismiss,
     )

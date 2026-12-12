@@ -69,6 +69,7 @@ fun VoicesHubScreen(
     ttsViewModel: TtsViewModel,
     selectedTab: VoicesTab,
     onSelectTab: (VoicesTab) -> Unit,
+    onOpenBenchmarks: (() -> Unit)? = null,
 ) {
     val tabState = rememberSaveableStateHolder()
     SimpleScaffold(title = "Voices") {
@@ -80,7 +81,7 @@ fun VoicesHubScreen(
                         VoicesTab.BROWSE -> BrowseTabContent(graph, ttsViewModel)
                         VoicesTab.DOWNLOADED -> DownloadedTabContent(graph, ttsViewModel, onSelectTab)
                         VoicesTab.MIX -> MixTabContent(graph, ttsViewModel)
-                        VoicesTab.COMPARE -> CompareTabContent(graph, ttsViewModel)
+                        VoicesTab.COMPARE -> CompareTabContent(graph, ttsViewModel, onOpenBenchmarks)
                     }
                 }
             }
@@ -227,7 +228,7 @@ private fun MixTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
 /** Same [CompareViewModel] wiring MainActivity's old Screen.COMPARE branch built; stops playback on
  * leaving the tab exactly like the old drawer's onNavigate used to. */
 @Composable
-private fun CompareTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
+private fun CompareTabContent(graph: AppGraph, ttsViewModel: TtsViewModel, onOpenBenchmarks: (() -> Unit)?) {
     val ttsState by ttsViewModel.state.collectAsState()
     val compareViewModel: CompareViewModel =
         viewModel(factory = viewModelFactory { initializer { CompareViewModel(graph, ttsState.text) } })
@@ -235,5 +236,5 @@ private fun CompareTabContent(graph: AppGraph, ttsViewModel: TtsViewModel) {
         compareViewModel.setPlaybackVisible(true)
         onDispose { compareViewModel.setPlaybackVisible(false) }
     }
-    CompareScreen(compareViewModel, onUseVoice = ttsViewModel::selectFavoriteVoice)
+    CompareScreen(compareViewModel, onUseVoice = ttsViewModel::selectFavoriteVoice, onOpenBenchmarks = onOpenBenchmarks)
 }

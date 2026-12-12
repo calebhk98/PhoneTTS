@@ -1,6 +1,9 @@
 package com.phonetts.core.metrics
 
 import com.phonetts.core.prefs.PreferenceStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** One persisted benchmark sample (issue #39): which engine, on which device, when, and the measured RTF. */
 data class BenchmarkRecord(
@@ -30,12 +33,16 @@ data class BenchmarkRecord(
  * history, and malformed lines are skipped rather than crashing the parse.
  */
 class BenchmarkHistory(private val store: PreferenceStore) {
+    private val changes = MutableStateFlow(0L)
+    val revision = changes.asStateFlow()
+
     /** Appends [record] to the saved history for its engine+device, trimming to the most recent [MAX_SAMPLES]. */
     fun record(record: BenchmarkRecord) {
         val kept = (history(record.engineId, record.device) + record).takeLast(MAX_SAMPLES)
         val serialized = kept.joinToString(RECORD_SEPARATOR, transform = ::encode)
         store.putString(key(record.engineId, record.device), serialized)
         addToIndex(record.engineId, record.device)
+        changes.update { it + 1 }
     }
 
     /** Persist the outcome independently so a failure cannot erase a past successful sample. */
@@ -45,6 +52,7 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         timestampMillis: Long,
     ) {
         store.putString(failureKey(seriesKey, device), timestampMillis.toString())
+        changes.update { it + 1 }
     }
 
     fun latestAttemptFailed(
@@ -113,6 +121,7 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         val serialized = kept.joinToString(RECORD_SEPARATOR, transform = ::encode)
         store.putString(key(engineId, device), serialized)
         addToIndex(engineId, device)
+        changes.update { it + 1 }
     }
 
     /** Forgets the saved history for [engineId] on [device]. A no-op if none was recorded. */
@@ -123,6 +132,7 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         store.remove(key(engineId, device))
         val remaining = allKeys().filterNot { it == engineId to device }
         store.putStringSet(INDEX_KEY, remaining.map { (e, d) -> indexEntry(e, d) }.toSet())
+        changes.update { it + 1 }
     }
 
     private fun addToIndex(

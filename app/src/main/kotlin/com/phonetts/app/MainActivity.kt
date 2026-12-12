@@ -401,6 +401,7 @@ private fun AppNavContent(
                 ttsViewModel = ttsViewModel,
                 selectedTab = voicesTab,
                 onSelectTab = onSelectVoicesTab,
+                onOpenBenchmarks = { onNavigate(Screen.BENCHMARK) },
             )
         Screen.SETTINGS -> SettingsDestination(graph, ttsViewModel, theme, onThemeSelected, onNavigate)
         Screen.STATS -> StatsDestination(graph, onBackToSettings)
