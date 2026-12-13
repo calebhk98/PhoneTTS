@@ -89,6 +89,7 @@ object SystemTtsDiscovery {
             PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(installed.packageName, 0))
         }.getOrNull()
         return ModelDescriptor(
+            systemManaged = true,
             modelId = SystemTtsEngine.modelIdFor(installed.packageName),
             engineId = engineId,
             displayName = "System - ${installed.label}",

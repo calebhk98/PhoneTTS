@@ -16,6 +16,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -26,7 +32,14 @@ import org.junit.Test
  * tests exercise the fix through [ModelManagementViewModel] itself, not the store directly, so a
  * regression in the WIRING (not just the store) would be caught here.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ModelManagementSessionWiringTest {
+    @Before
+    fun installMainDispatcher() = Dispatchers.setMain(Dispatchers.Unconfined)
+
+    @After
+    fun resetMainDispatcher() = Dispatchers.resetMain()
+
     private fun catalogWithOneModel(engineId: String = "kokoro"): ModelCatalog {
         val catalog = ModelCatalog()
         catalog.add(
@@ -52,6 +65,7 @@ class ModelManagementSessionWiringTest {
             resourceUsage = ResourceUsageStore(InMemoryPreferenceStore()),
             availableRamBytes = { 0L },
             sessionState = sessionState,
+            inventoryDispatcher = Dispatchers.Unconfined,
         )
 
     @Test

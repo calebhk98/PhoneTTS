@@ -13,6 +13,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -57,21 +58,36 @@ fun BackupSection(showHeading: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var operation by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<PendingImport?>(null) }
 
     val exportLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            scope.launch { statusMessage = BackupIo.exportTo(context, uri) }
+            scope.launch {
+                operation = "Exporting app data…"
+                statusMessage = null
+                try {
+                    statusMessage = BackupIo.exportTo(context, uri)
+                } finally {
+                    operation = null
+                }
+            }
         }
     val importLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             scope.launch {
-                when (val outcome = BackupIo.readAndDecode(context, uri)) {
-                    is BackupDecodeResult.Success -> pendingImport = PendingImport(outcome.document, describe(outcome.document))
-                    is BackupDecodeResult.Corrupt -> statusMessage = "Couldn't read that file: ${outcome.reason}"
-                    is BackupDecodeResult.UnsupportedVersion -> statusMessage = versionRefusedMessage(outcome.fileVersion)
+                operation = "Reading app data backup…"
+                statusMessage = null
+                try {
+                    when (val outcome = BackupIo.readAndDecode(context, uri)) {
+                        is BackupDecodeResult.Success -> pendingImport = PendingImport(outcome.document, describe(outcome.document))
+                        is BackupDecodeResult.Corrupt -> statusMessage = "Couldn't read that file: ${outcome.reason}"
+                        is BackupDecodeResult.UnsupportedVersion -> statusMessage = versionRefusedMessage(outcome.fileVersion)
+                    }
+                } finally {
+                    operation = null
                 }
             }
         }
@@ -80,13 +96,17 @@ fun BackupSection(showHeading: Boolean = true) {
         if (showHeading) Text("Backup", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         Text(
             "App data includes your library, favorites, mixes, settings and benchmark history. " +
-                "Back up model files separately under Voices → Downloaded → Storage.",
+                "Back up model files separately under Voices → Downloaded → Manage storage.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { exportLauncher.launch(defaultBackupFileName()) }) { Text("Export backup") }
-            OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json")) }) { Text("Import backup") }
+            OutlinedButton(onClick = { exportLauncher.launch(defaultBackupFileName()) }, enabled = operation == null) { Text("Export backup") }
+            OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/json")) }, enabled = operation == null) { Text("Import backup") }
+        }
+        operation?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         statusMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
@@ -97,7 +117,15 @@ fun BackupSection(showHeading: Boolean = true) {
             onDismiss = { pendingImport = null },
             onConfirm = { mode ->
                 pendingImport = null
-                scope.launch { statusMessage = BackupIo.applyImport(context, pending.document, mode) }
+                scope.launch {
+                    operation = "Restoring app data…"
+                    statusMessage = null
+                    try {
+                        statusMessage = BackupIo.applyImport(context, pending.document, mode)
+                    } finally {
+                        operation = null
+                    }
+                }
             },
         )
     }

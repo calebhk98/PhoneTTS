@@ -1,6 +1,10 @@
 package com.phonetts.app.manage
 
 import android.net.Uri
+import android.os.SystemClock
+import com.phonetts.core.storage.ModelArchive
+import com.phonetts.app.sideload.ModelBackupControl
+import kotlinx.coroutines.Job
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.app.ui.pickers.ModelPerformance
@@ -27,6 +31,7 @@ import com.phonetts.core.resolver.SelectableEngine
 import com.phonetts.core.session.SessionStateStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -104,12 +109,30 @@ class ModelManagementViewModel(
     // wired at this call site" - the screen behaves exactly as it did before this feature, same
     // fail-open rationale as [benchmarkHistory]/[deviceName] above. See the class kdoc NOTE.
     private val sessionState: SessionStateStore? = null,
-    private val transferModelBackup: (suspend (Uri, Boolean) -> String)? = null,
+    private val transferModelBackup: (suspend (Uri, Boolean, ModelBackupControl, (ModelArchive.Progress) -> Unit) -> String)? = null,
     catalogRevision: StateFlow<Int>? = null,
     private val synthesisHistory: SynthesisHistory? = null,
+    private val inventoryDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
+    data class BackupOperation(
+        val restore: Boolean,
+        val startedAt: Long = SystemClock.elapsedRealtime(),
+        val progress: ModelArchive.Progress? = null,
+        val stopping: Boolean = false,
+        val finalizing: Boolean = false,
+        val originalEstimateSeconds: Long? = null,
+    ) {
+        fun estimatedRemainingSeconds(elapsed: Long): Long? {
+            val current = progress ?: return null
+            val total = current.totalBytes ?: return null
+            if (elapsed < 5 || current.bytesTransferred !in 1 until total || stopping || finalizing) return null
+            return (elapsed.toDouble() * (total - current.bytesTransferred) / current.bytesTransferred).toLong()
+        }
+    }
+
     data class UiState(
         val usage: List<ModelUsage> = emptyList(),
+        val loadingInventory: Boolean = true,
         val totalBytes: Long = 0L,
         /** modelId → estimated peak RAM in bytes (null = unknown), shown inline next to each model. */
         val peakRamByModelId: Map<String, Long?> = emptyMap(),
@@ -143,6 +166,7 @@ class ModelManagementViewModel(
         /** Feedback from the last storage-location action (folder picked / rejected / reset). */
         val storageMessage: String? = null,
         val storageBusy: Boolean = false,
+        val backup: BackupOperation? = null,
         /** Sort key/direction for the downloaded-models list (issue #115). */
         val sort: Sort = Sort.DEFAULT,
         /** Case-insensitive name filter for the downloaded-models list (issue #115); blank shows all. */
@@ -164,6 +188,8 @@ class ModelManagementViewModel(
             get() = usage.map { it.descriptor.engineId }.distinct().sorted()
     }
 
+    private var backupControl: ModelBackupControl? = null
+    private var refreshJob: Job? = null
     private val mutableState = MutableStateFlow(initialUiState())
     val state: StateFlow<UiState> = mutableState.asStateFlow()
 
@@ -184,7 +210,7 @@ class ModelManagementViewModel(
             }
         }
         if (catalogRevision != null) {
-            viewModelScope.launch(Dispatchers.IO) { catalogRevision.collect { refresh() } }
+            viewModelScope.launch { catalogRevision.collect { refresh() } }
         }
     }
 
@@ -198,7 +224,7 @@ class ModelManagementViewModel(
      */
     private fun initialUiState(): UiState {
         val saved = sessionState?.manage() ?: return UiState()
-        val knownEngineIds = modelManager.usage().map { it.descriptor.engineId }.toSet()
+        val knownEngineIds = modelManager.descriptors().map { it.engineId }.toSet()
         return UiState(
             sort = ManagedSort(key = restoreSortKey(saved.sortKey), ascending = saved.ascending),
             query = saved.query,
@@ -264,8 +290,20 @@ class ModelManagementViewModel(
     }
 
     /** Re-read the catalog + sizes + RAM estimates - call after a delete, or when the screen shows. */
-    fun refresh() {
-        val usage = modelManager.usage()
+    fun refresh(): Job {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            val (usage, unresolved) = withContext(inventoryDispatcher) {
+                val resolved = modelManager.usage()
+                val resolvedIds = resolved.mapTo(mutableSetOf()) { it.descriptor.modelId }
+                resolved to modelManager.unresolvedUsage().filterNot { it.bundleId in resolvedIds }
+            }
+            applyInventory(usage, unresolved)
+        }
+        return requireNotNull(refreshJob)
+    }
+
+    private fun applyInventory(usage: List<ModelUsage>, unresolved: List<UnresolvedModelUsage>) {
         // Show the engine's a-priori peak-RAM ESTIMATE, not the observed peak. The observed value is a
         // whole-process PSS snapshot taken after a benchmark run (it includes the entire app, not just
         // this model), so it isn't model-attributable and produced contradictory numbers between models
@@ -276,17 +314,17 @@ class ModelManagementViewModel(
         mutableState.update {
             it.copy(
                 usage = usage,
+                loadingInventory = false,
                 // Bug #7: this used to sum only `usage` (identified models), so a downloaded-but-
                 // unresolved bundle's very real disk space (issue #8/bug #6) never counted toward
                 // "storage used" - [ModelManager.totalBytes] is the SSOT for the total, covering both.
-                totalBytes = modelManager.totalBytes(),
+                totalBytes = usage.sumOf { it.storageBytes ?: 0L } + unresolved.sumOf { it.sizeBytes },
                 peakRamByModelId = estimates,
                 factsByModelId = facts,
                 benchmarkStatusByModelId = benchmarkHistory?.modelPerformance(usage.map { it.descriptor }, deviceName, synthesisHistory).orEmpty(),
                 availableRamBytes = availableRamBytes(),
                 totalRamBytes = totalRamBytes(),
-                error = null,
-                unresolved = modelManager.unresolvedUsage(),
+                unresolved = unresolved,
                 storageDescription = modelManager.currentStorageDescription(),
                 selectableEngines = modelManager.selectableEngines(),
             )
@@ -329,14 +367,14 @@ class ModelManagementViewModel(
 
     fun deleteUnresolved(bundleIds: Set<String>) {
         val state = mutableState.value
-        val ids = state.unresolved.map { it.bundleId }.toSet().intersect(bundleIds) - state.deletingUnresolvedIds
+        val ids = modelManager.unresolvedIds().intersect(bundleIds) - state.deletingUnresolvedIds
         if (ids.isEmpty()) return
         mutableState.update { it.copy(deletingUnresolvedIds = it.deletingUnresolvedIds + ids, error = null) }
         viewModelScope.launch {
             val failed = withContext(Dispatchers.IO) {
                 ids.filterNot { id -> runCatching { modelManager.removeUnresolved(id) }.getOrDefault(false) }
             }
-            refresh()
+            refresh().join()
             mutableState.update {
                 it.copy(
                     deletingUnresolvedIds = it.deletingUnresolvedIds - ids,
@@ -382,24 +420,54 @@ class ModelManagementViewModel(
 
     fun backupModels(uri: Uri, restore: Boolean) {
         val transfer = transferModelBackup ?: return
-        runStorageOperation { transfer(uri, restore) }
+        val current = state.value
+        if (current.storageBusy || current.deletingIds.isNotEmpty() || current.deletingUnresolvedIds.isNotEmpty() ||
+            current.assigningUnresolvedIds.isNotEmpty()
+        ) return
+        val control = ModelBackupControl {
+            mutableState.update { it.copy(backup = it.backup?.copy(finalizing = true)) }
+        }
+        backupControl = control
+        runStorageOperation(BackupOperation(restore)) {
+            transfer(uri, restore, control) { progress ->
+                mutableState.update { state ->
+                    val operation = state.backup?.copy(progress = progress) ?: return@update state
+                    val elapsed = (SystemClock.elapsedRealtime() - operation.startedAt) / 1_000
+                    val original = operation.originalEstimateSeconds
+                        ?: operation.estimatedRemainingSeconds(elapsed)?.let { elapsed + it }
+                    state.copy(backup = operation.copy(originalEstimateSeconds = original))
+                }
+            }
+        }
     }
 
-    private fun runStorageOperation(operation: suspend () -> String) {
+    fun cancelBackup() {
+        if (backupControl?.requestCancel() != true) return
+        mutableState.update { it.copy(backup = it.backup?.copy(stopping = true)) }
+    }
+
+    private fun runStorageOperation(backup: BackupOperation? = null, operation: suspend () -> String) {
         if (state.value.storageBusy) return
-        mutableState.update { it.copy(storageBusy = true, storageMessage = null) }
+        mutableState.update { it.copy(storageBusy = true, storageMessage = null, backup = backup) }
         viewModelScope.launch {
-            val message = try {
-                withContext(Dispatchers.IO) { operation() }
+            var message: String? = null
+            try {
+                message = withContext(Dispatchers.IO) { operation() }
             } catch (failure: CancellationException) {
+                message = if (backup?.restore == false) "Backup cancelled. The destination may contain an incomplete archive."
+                    else "Restore cancelled."
                 throw failure
             } catch (failure: Exception) {
-                failure.message ?: "Couldn't finish the storage operation. Check access and available space."
+                message = failure.message ?: "Couldn't finish the storage operation. Check access and available space."
             } finally {
-                mutableState.update { it.copy(storageBusy = false) }
+                backupControl = null
+                val completion = if (message != null && backup != null) {
+                    val elapsed = (SystemClock.elapsedRealtime() - backup.startedAt) / 1_000
+                    "$message ${elapsed / 60}m ${elapsed % 60}s elapsed."
+                } else message
+                mutableState.update { it.copy(storageBusy = false, backup = null, storageMessage = completion) }
+                refresh()
             }
-            mutableState.update { it.copy(storageMessage = message) }
-            refresh()
         }
     }
 
@@ -444,6 +512,9 @@ class ModelManagementViewModel(
         minSizeBytes: Long?,
         maxSizeBytes: Long?,
     ) {
+        if (minSizeBytes != null && minSizeBytes < 0 || maxSizeBytes != null && maxSizeBytes < 0 ||
+            minSizeBytes != null && maxSizeBytes != null && minSizeBytes > maxSizeBytes
+        ) return
         mutableState.update { it.copy(minSizeBytes = minSizeBytes, maxSizeBytes = maxSizeBytes) }
         persistManage()
     }

@@ -27,6 +27,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class InventoryMark(val label: String, val removalLabel: String) {
+    FAVORITE_VOICES("Favorite voices", "Remove favorite"),
+    FAVORITE_MODELS("Favorite models", "Remove favorite"),
+    FLAGGED_MODELS("Flagged models", "Clear flag"),
+}
+
+data class MarkedItem(val modelId: String, val name: String, val voiceId: String? = null, val detail: String? = null)
+
 /** One row of the "most-played models" list - a model id paired with the best display name we have
  * for it right now, and how many times it has been played back. [displayName] falls back to the raw
  * [modelId] when the model is no longer installed (never fabricated - it is exactly what the catalog
@@ -43,7 +51,7 @@ data class ModelPlayRow(
 data class ModelStorageRow(
     val modelId: String,
     val displayName: String,
-    val sizeBytes: Long,
+    val sizeBytes: Long?,
     val observedPeakRamBytes: Long?,
     val performance: ModelPerformance? = null,
     val problem: ModelProblem? = null,
@@ -70,6 +78,7 @@ data class DownloadHealthState(
     val failureCount: Int,
     val noEngineYetCount: Int,
     val recent: List<DiagnosticsEntry>,
+    val counts: Map<String, Int> = emptyMap(),
 )
 
 /**
@@ -104,11 +113,13 @@ class StatsViewModel(
         val topPlayedModels: List<ModelPlayRow> = emptyList(),
         // --- Models & storage ------------------------------------------------------------------
         val modelCount: Int = 0,
+        val systemProviderCount: Int = 0,
         val totalStorageBytes: Long = 0L,
         val modelStorageRows: List<ModelStorageRow> = emptyList(),
         val favoriteVoiceCount: Int = 0,
         val favoriteModelCount: Int = 0,
         val flaggedModelCount: Int = 0,
+        val marks: Map<InventoryMark, List<MarkedItem>> = emptyMap(),
         // --- Benchmarks --------------------------------------------------------------------------
         val benchmarkTrends: List<BenchmarkTrendRow> = emptyList(),
         // --- Downloads ---------------------------------------------------------------------------
@@ -140,10 +151,24 @@ class StatsViewModel(
         }
     }
 
+    fun removeMark(kind: InventoryMark, item: MarkedItem) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                when (kind) {
+                    InventoryMark.FAVORITE_VOICES -> favoritesStore.setFavoriteVoice(item.modelId, requireNotNull(item.voiceId), false)
+                    InventoryMark.FAVORITE_MODELS -> favoritesStore.setFavoriteModel(item.modelId, false)
+                    InventoryMark.FLAGGED_MODELS -> favoritesStore.unflagModel(item.modelId)
+                }
+            }
+            refresh()
+        }
+    }
+
     private fun load(): UiState {
         val usage = usageStats.snapshot()
         val modelUsage = modelManager.usage()
         val nameForModelId = modelUsage.associate { it.descriptor.modelId to it.descriptor.displayName }
+        val descriptors = modelUsage.associate { it.descriptor.modelId to it.descriptor }
         val unresolved = modelManager.unresolvedUsage().filterNot { it.bundleId in nameForModelId }
 
         val topPlayed =
@@ -157,7 +182,7 @@ class StatsViewModel(
                 ModelStorageRow(
                     modelId = row.descriptor.modelId,
                     displayName = row.descriptor.displayName,
-                    sizeBytes = row.sizeBytes,
+                    sizeBytes = row.storageBytes,
                     observedPeakRamBytes = resourceUsageStore.observedPeakRam(row.descriptor.modelId),
                     performance = performance[row.descriptor.modelId],
                 )
@@ -188,18 +213,34 @@ class StatsViewModel(
                 failureCount = diagnostics.count { it.kind == DiagnosticsKind.FAILURE },
                 noEngineYetCount = diagnostics.count { it.kind == DiagnosticsKind.NO_ENGINE_YET },
                 recent = diagnostics.take(MAX_RECENT_DOWNLOAD_ISSUES),
+                counts = diagnostics.groupingBy { it.statusLabel }.eachCount(),
             )
+
+        val marks = mapOf(
+            InventoryMark.FAVORITE_VOICES to favoritesStore.favoriteVoices().map { ref ->
+                val name = descriptors[ref.modelId]?.voices?.firstOrNull { it.id == ref.voiceId }?.name ?: ref.voiceId
+                MarkedItem(ref.modelId, name, ref.voiceId, nameForModelId[ref.modelId] ?: ref.modelId)
+            },
+            InventoryMark.FAVORITE_MODELS to favoritesStore.favoriteModels().map {
+                MarkedItem(it, nameForModelId[it] ?: it)
+            },
+            InventoryMark.FLAGGED_MODELS to favoritesStore.flaggedModels().map {
+                MarkedItem(it.modelId, nameForModelId[it.modelId] ?: it.modelId, detail = it.reason)
+            },
+        )
 
         return UiState(
             loading = false,
             usage = usage,
             topPlayedModels = topPlayed,
-            modelCount = modelUsage.size,
-            totalStorageBytes = storageRows.sumOf { it.sizeBytes },
+            modelCount = storageRows.count { it.sizeBytes != null },
+            systemProviderCount = storageRows.count { it.sizeBytes == null },
+            totalStorageBytes = storageRows.sumOf { it.sizeBytes ?: 0L },
             modelStorageRows = storageRows,
-            favoriteVoiceCount = favoritesStore.favoriteVoices().size,
-            favoriteModelCount = favoritesStore.favoriteModels().size,
-            flaggedModelCount = favoritesStore.flaggedModels().size,
+            favoriteVoiceCount = marks.getValue(InventoryMark.FAVORITE_VOICES).size,
+            favoriteModelCount = marks.getValue(InventoryMark.FAVORITE_MODELS).size,
+            flaggedModelCount = marks.getValue(InventoryMark.FLAGGED_MODELS).size,
+            marks = marks,
             benchmarkTrends = trends,
             downloadHealth = downloadHealth,
         )

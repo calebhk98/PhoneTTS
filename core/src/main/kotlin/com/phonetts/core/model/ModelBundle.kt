@@ -17,6 +17,7 @@ data class ModelBundle(
     val rootPath: String? = null,
     val source: ModelSource? = null,
     val hasPendingDownload: Boolean = false,
+    val manualImport: Boolean = false,
 ) {
     /** True if a file with this exact relative name is present in the bundle. */
     fun hasFile(name: String): Boolean = name in fileNames

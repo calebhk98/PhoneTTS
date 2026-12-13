@@ -605,7 +605,7 @@ private fun PlaybackCard(
         // shown whenever a synthesis is running, including generating ahead during playback.
         if (state.generating || state.busy) {
             Text(
-                "Generating…",
+                if (state.generating) "Generating…" else state.status.orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -613,7 +613,7 @@ private fun PlaybackCard(
         }
         // Measured generation stats behind a Details toggle - useful, but diagnostic, not for every glance.
         state.stats?.let { GenerationStatsView(it) }
-        state.status?.let { SupportingText(it) }
+        if (!state.busy || state.generating) state.status?.let { SupportingText(it) }
 
         // Sleep timer sits with the transport now (issue #123: someone using it in the dark shouldn't
         // have to scroll to the bottom of the app to find it).

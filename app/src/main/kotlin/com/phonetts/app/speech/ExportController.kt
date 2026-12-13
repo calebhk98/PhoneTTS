@@ -54,6 +54,7 @@ class ExportController(
         transforms: TransformChain,
         documentId: String,
         output: OutputStream,
+        onSentence: (Int) -> Unit = {},
         onResult: (ExportResult) -> Unit,
     ) {
         if (descriptor == null || text.isBlank()) {
@@ -70,7 +71,9 @@ class ExportController(
                     val tracked =
                         graph.engineManager.synthesizeWithPositions(descriptor, voiceId, text, params, operation = SynthesisOperation.EXPORT)
                             .requirePositionedSpeechPcm().map { chunk ->
-                                chunksDone = chunk.sentenceIndex + 1
+                                val next = chunk.sentenceIndex + 1
+                                if (next != chunksDone) onSentence(next)
+                                chunksDone = next
                                 chunk.samples
                             }
                     withContext(Dispatchers.IO) { format.encode(tracked, descriptor.sampleRate, it, transforms) }

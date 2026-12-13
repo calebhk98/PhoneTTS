@@ -13,7 +13,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,14 +55,23 @@ fun HelpScreen(
             entries.takeIf { it.isNotEmpty() }?.let { article.copy(entries = it) }
         }
     }
+    val references = remember(query) {
+        val needle = query.trim()
+        modelFileReferences.filter {
+            "Model file requirements".contains(needle, true) || it.engine.contains(needle, true) || it.text.contains(needle, true)
+        }
+    }
+    val recommended = remember(query) {
+        val needle = query.trim()
+        recommendedFileReferences.filter {
+            "Recommended download files".contains(needle, true) || it.engine.contains(needle, true) || it.text.contains(needle, true)
+        }
+    }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        OutlinedTextField(
-            value = query, onValueChange = { query = it }, label = { Text("Search Help") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
+        InventorySearch(query, { query = it }, "Search Help")
         if (query.isBlank()) {
             Section("Getting a voice") {
                 Body("Voices has catalogs for Hugging Face, Recommended downloads, and Piper voices.")
@@ -76,7 +84,13 @@ fun HelpScreen(
             }
         }
 
-        if (matching.isEmpty()) Body("No help topics match your search.")
+        if (references.isNotEmpty()) HelpTopic("Model file requirements", showForSearch = query.isNotBlank()) {
+            references.forEach { ReferenceEntry(it) }
+        }
+        if (recommended.isNotEmpty()) HelpTopic("Recommended download files", showForSearch = query.isNotBlank()) {
+            recommended.forEach { ReferenceEntry(it) }
+        }
+        if (matching.isEmpty() && references.isEmpty() && recommended.isEmpty()) Body("No help topics match your search.")
         matching.forEach { article ->
             androidx.compose.runtime.key(article.title) {
                 HelpTopic(article.title, showForSearch = query.isNotBlank()) {
@@ -195,15 +209,11 @@ private data class HelpArticle(val title: String, val entries: List<HelpEntry>)
 private val helpArticles = listOf(
     HelpArticle("Bringing your own model", listOf(
         HelpEntry("Import model files together", "PhoneTTS inspects the graph and companion files before choosing an engine."),
-        HelpEntry("Piper · rhasspy/piper-voices", "Required: <voice>.onnx and <voice>.onnx.json from a compatible Piper VITS export."),
-        HelpEntry("KittenTTS · KittenML/kitten-tts-nano-*", "Required: <model>.onnx, config.json, voices.npz. English voices."),
-        HelpEntry("Kokoro-82M · onnx-community/Kokoro-82M-v1.0-ONNX", "Tested FP32 export: onnx/model.onnx, config.json, tokenizer.json, voices/<name>.bin."),
-        HelpEntry("MeloTTS · MiaoMint/MeloTTS-ONNX", "Compatible language export: model.onnx, tokens.txt, lexicon.txt and metadata.json."),
     )),
     HelpArticle("Runtime compatibility", listOf(
-        HelpEntry("ONNX and GGUF", "A supported engine needs the expected graph architecture and companion files."),
-        HelpEntry("LiteRT-LM and TensorFlow Lite", "Use a compatible .litertlm package and runtime. This build has no generic .tflite TTS engine."),
-        HelpEntry("Other exports", "Raw checkpoints generally need an Android export. This build has no Core ML or MLX runtime."),
+        HelpEntry("ONNX and GGUF", "Check the engine’s graph contract and companion files before importing."),
+        HelpEntry("LiteRT-LM and TensorFlow Lite", "Use the package and graph contract expected by the installed runtime. A .tflite extension alone does not identify a compatible TTS graph."),
+        HelpEntry("Other exports", "Raw PyTorch checkpoints, Core ML and MLX exports need a supported Android export for this build."),
         HelpEntry("Android system voices", "The system TTS provider manages voice downloads and network settings."),
     )),
     HelpArticle("Troubleshooting", listOf(

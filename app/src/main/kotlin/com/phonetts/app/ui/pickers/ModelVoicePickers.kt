@@ -1,5 +1,7 @@
 package com.phonetts.app.ui.pickers
 
+import com.phonetts.app.ui.InventorySearch
+
 import com.phonetts.core.metrics.SynthesisEvidence
 import com.phonetts.core.metrics.SynthesisHistory
 import androidx.compose.foundation.clickable
@@ -251,13 +253,7 @@ private fun voiceTrailingIcon(
 
 @Composable
 private fun DropdownSearch(query: String, onQuery: (String) -> Unit, label: String) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQuery,
-        label = { Text(label) },
-        singleLine = true,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-    )
+    InventorySearch(query, onQuery, label, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
 }
 
 /** A dropdown row rendered as a bold primary line over a muted supporting line. */
@@ -461,14 +457,9 @@ internal fun VoicePickerSheet(
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Column(Modifier.heightIn(max = maxHeight)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = { Text(if (benchmarkModelPicker) "Search models" else "Search voices") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        modifier = Modifier.weight(1f),
+                    InventorySearch(
+                        query, { query = it }, if (benchmarkModelPicker) "Search models" else "Search voices",
+                        Modifier.weight(1f), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     )
                     IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "Close voice picker") }
                 }

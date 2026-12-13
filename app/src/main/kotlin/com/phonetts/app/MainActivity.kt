@@ -7,6 +7,8 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
+import com.phonetts.app.ui.nav.isUtility
+import com.phonetts.app.ui.nav.navigationTrail
 import com.phonetts.app.ui.nav.AppDrawer
 import com.phonetts.app.diagnostics.OperationJournal
 import android.util.Log
@@ -315,25 +317,24 @@ private fun AppNav(
     // Every navigation request goes through here. A request for one of the Voices hub's own
     // screens (Browse/Manage/Mix/Compare) opens the hub on that tab instead of treating it as a
     // standalone destination - "which voice do I use" is one place, not four.
-    var benchmarkReturnScreen by rememberSaveable { mutableStateOf(Screen.SETTINGS) }
+    var utilityTrail by rememberSaveable { mutableStateOf(arrayListOf<Screen>()) }
     val navigateTo: (Screen) -> Unit = { target ->
-        if (target == Screen.BENCHMARK && screen != Screen.BENCHMARK) benchmarkReturnScreen = screen
         val tab = voicesTabFor(target)
-        if (tab != null) {
-            voicesTab = tab
-            screen = Screen.VOICES
+        if (tab != null) voicesTab = tab
+        val destination = if (tab == null) target else Screen.VOICES
+        utilityTrail = navigationTrail(utilityTrail, screen, destination)
+        screen = destination
+    }
+    val navigateBack: () -> Unit = {
+        if (screen.isUtility()) {
+            screen = utilityTrail.lastOrNull() ?: Screen.SETTINGS
+            utilityTrail = ArrayList(utilityTrail.dropLast(1))
         } else {
-            screen = target
+            navigateTo(Screen.MAIN)
         }
     }
-
-    val backDestination = when (screen) {
-        Screen.BENCHMARK -> benchmarkReturnScreen
-        Screen.STATS, Screen.HELP -> Screen.SETTINGS
-        else -> Screen.MAIN
-    }
     val drawer = rememberDrawerState(DrawerValue.Closed)
-    BackHandler(enabled = screen != Screen.MAIN && !drawer.isOpen) { navigateTo(backDestination) }
+    BackHandler(enabled = screen != Screen.MAIN && !drawer.isOpen, onBack = navigateBack)
     val notices = remember { SnackbarHostState() }
     val interruptions by graph.operationJournal.interruptions.collectAsState()
     LaunchedEffect(interruptions) {
@@ -367,7 +368,7 @@ private fun AppNav(
                         onThemeSelected = onThemeSelected,
                         onNavigate = navigateTo,
                         onSelectVoicesTab = { voicesTab = it },
-                        onBackFromTool = { navigateTo(backDestination) },
+                        onBackFromTool = navigateBack,
                     )
                 }
             }

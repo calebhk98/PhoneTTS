@@ -1,5 +1,8 @@
 package com.phonetts.app.ui
 
+import com.phonetts.app.sideload.SideloadCoordinator.ImportProgress
+import com.phonetts.core.format.ByteFormat
+
 import java.util.UUID
 import com.phonetts.core.metrics.BenchmarkProfile
 import com.phonetts.core.metrics.SynthesisOperation
@@ -108,6 +111,8 @@ class TtsViewModel(
         val generating: Boolean = false,
         val sentencesReady: Int = 0,
         val status: String? = null,
+        val modelImportStatus: String? = null,
+        val importingModel: Boolean = false,
         // Lock-screen/notification progress (issue #26): elapsed reflects audio actually delivered to
         // the sink; total is the synthesis-free listening estimate for the text being played. Both in
         // millis, both 0 outside a play session. Surfaced to the media session via playbackController.
@@ -1076,6 +1081,9 @@ class TtsViewModel(
                 transforms = buildTransforms(s),
                 documentId = documentId,
                 output = output,
+                onSentence = { index ->
+                    mutableState.update { it.copy(status = "Exporting audio · Sentence $index") }
+                },
             ) { result ->
                 when (result) {
                     is ExportController.ExportResult.Success -> mutableState.update { it.copy(busy = false, status = "Exported") }
@@ -1105,23 +1113,33 @@ class TtsViewModel(
             .withEnabled(PresenceBoost.ID, s.presenceBoost)
             .withEnabled(DeEsser.ID, s.deEss)
 
-    fun sideloadFolder(uri: Uri) = sideloadModel { sideloadController.importFolder(uri) }
+    fun sideloadFolder(uri: Uri) = sideloadModel { sideloadController.importFolder(uri, it) }
 
-    fun sideloadFiles(uris: List<Uri>) = sideloadModel { sideloadController.importFiles(uris) }
+    fun sideloadFiles(uris: List<Uri>) = sideloadModel { sideloadController.importFiles(uris, it) }
 
-    private fun sideloadModel(import: suspend () -> SideloadController.ImportResult) {
-        mutableState.update { it.copy(busy = true, status = null, sideloadFailureExplanation = null) }
+    private fun sideloadModel(import: suspend ((ImportProgress) -> Unit) -> SideloadController.ImportResult) {
+        if (mutableState.value.importingModel) return
+        mutableState.update { it.copy(importingModel = true, modelImportStatus = "Preparing model import…", sideloadFailureExplanation = null) }
         viewModelScope.launch {
-            when (val result = import()) {
+            when (val result = import { progress ->
+                val status = if (progress.inspecting) "Checking model files…" else buildList {
+                    val files = progress.totalFiles?.let { "${progress.filesCompleted} / $it files" }
+                        ?: "${progress.filesCompleted} files"
+                    add("Copied $files")
+                    add(ByteFormat.format(progress.bytesCopied))
+                    progress.currentFile?.let(::add)
+                }.joinToString(" · ")
+                mutableState.update { it.copy(modelImportStatus = status) }
+            }) {
                 is SideloadController.ImportResult.Success -> {
                     mutableState.update {
-                        it.copy(busy = false, status = "Added model", sideloadFailureExplanation = null)
+                        it.copy(importingModel = false, modelImportStatus = "Added model", sideloadFailureExplanation = null)
                     }
                     refreshModels()
                 }
                 is SideloadController.ImportResult.Failure ->
                     mutableState.update {
-                        it.copy(busy = false, status = result.status, sideloadFailureExplanation = result.explanation)
+                        it.copy(importingModel = false, modelImportStatus = result.status, sideloadFailureExplanation = result.explanation)
                     }
             }
         }

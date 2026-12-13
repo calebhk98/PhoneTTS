@@ -54,6 +54,7 @@ class ModelImporter(
                     failure?.problem ?: ModelProblem.UNRESOLVED,
                     bundle.source,
                     replacing = previous,
+                    manualImport = bundle.manualImport,
                 )
             }
             .getOrThrow()
@@ -103,6 +104,7 @@ class ModelImporter(
     private fun ModelDescriptor.withInstallation(bundle: ModelBundle, verify: Boolean): ModelDescriptor =
         copy(
             source = source ?: bundle.source,
+            manualImport = bundle.manualImport,
             installationRoot = bundle.rootPath,
             installedAssetFingerprint = content.fingerprint(bundle, verify),
         )

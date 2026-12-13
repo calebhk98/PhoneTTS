@@ -41,7 +41,7 @@ data class ExportableModel(
             ExportableModel(
                 modelId = usage.descriptor.modelId,
                 displayName = usage.descriptor.displayName,
-                origin = usage.descriptor.origin,
+                origin = if (usage.descriptor.manualImport) Origin.SIDELOADED else usage.descriptor.origin,
                 sizeBytes = usage.sizeBytes,
                 hfRepoId = facts?.hfRepoId,
                 peakRamBytes = facts?.peakRamBytes,

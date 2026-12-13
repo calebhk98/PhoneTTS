@@ -20,6 +20,7 @@ data class UnresolvedModel(
     val reason: String,
     val problem: ModelProblem = ModelProblem.UNRESOLVED,
     val source: ModelSource? = null,
+    val manualImport: Boolean = false,
 )
 
 /**
@@ -91,12 +92,13 @@ class ModelCatalog {
         problem: ModelProblem = ModelProblem.UNRESOLVED,
         source: ModelSource? = null,
         replacing: ModelDescriptor? = null,
+        manualImport: Boolean = false,
     ) {
         // An explicit failed replacement may invalidate its previous snapshot.
         val current = models[bundleId]
         if (current != null && current != replacing) return
         models.remove(bundleId)
-        unresolved[bundleId] = UnresolvedModel(bundleId, reason, problem, source)
+        unresolved[bundleId] = UnresolvedModel(bundleId, reason, problem, source, manualImport)
         bumpRevision()
     }
 

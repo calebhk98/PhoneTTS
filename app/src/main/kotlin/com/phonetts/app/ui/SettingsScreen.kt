@@ -105,7 +105,7 @@ fun SettingsScreen(
 
         AudioSettings(state, viewModel)
 
-        SettingsSection("Storage and memory") {
+        SettingsSection("Playback and memory") {
             SettingToggle(
                 "Use less audio memory",
                 "Keep 30 seconds of audio in memory instead of 2 minutes. Older audio is saved to disk in either mode.",
@@ -130,15 +130,16 @@ fun SettingsScreen(
             }
         }
 
-        SettingsSection("Backup and restore") { BackupSection(showHeading = false) }
+        SettingsSection("App data backup and restore") { BackupSection(showHeading = false) }
 
-        SettingsSection("Advanced tools") {
-            SettingsRow.entries.forEachIndexed { index, row ->
+        SettingsSection("Tools") {
+            SettingsRow.entries.filterNot { it == SettingsRow.HELP }.forEachIndexed { index, row ->
                 if (index > 0) HorizontalDivider()
                 NavigationRow(row, onClick = { onNavigateRow(row) })
             }
         }
-        SettingsSection("About & Support") {
+        SettingsSection("Help and support") {
+            NavigationRow(SettingsRow.HELP, onClick = { onNavigateRow(SettingsRow.HELP) })
             AboutSupport(updateInfo.currentVersion, updateInfo.repoUrl, state.selected)
         }
         if (BuildConfig.GITHUB_DISTRIBUTION) UpdatesSection(updateInfo, updateActions)

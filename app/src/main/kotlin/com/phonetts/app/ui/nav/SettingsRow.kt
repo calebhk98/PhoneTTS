@@ -13,3 +13,13 @@ enum class SettingsRow(val label: String, val subtitle: String, val screen: Scre
     BENCHMARKS("Benchmarks", "Measure real-time factor per model on this device.", Screen.BENCHMARK),
     HELP("Help", "How-to, troubleshooting, and the error log.", Screen.HELP),
 }
+
+
+internal fun Screen.isUtility(): Boolean = SettingsRow.entries.any { it.screen == this }
+
+internal fun navigationTrail(trail: ArrayList<Screen>, current: Screen, target: Screen): ArrayList<Screen> {
+    if (current == target) return trail
+    if (!target.isUtility()) return arrayListOf()
+    val ancestor = trail.indexOf(target)
+    return ArrayList(if (ancestor < 0) trail + current else trail.take(ancestor))
+}

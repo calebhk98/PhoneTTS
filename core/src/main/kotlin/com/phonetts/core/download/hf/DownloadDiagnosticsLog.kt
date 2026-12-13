@@ -12,6 +12,15 @@ enum class DiagnosticsKind {
 
     /** The bytes arrived and the resolver needs the user to choose an engine. */
     NO_ENGINE_YET,
+    COMPLETED,
+}
+
+enum class DownloadStage(val label: String) {
+    TRANSFER("Transfer failed"),
+    VALIDATION("File validation failed"),
+    INSTALLATION("Installation failed"),
+    RECOGNITION("Engine or compatibility issue"),
+    COMPLETED("Download and import completed"),
 }
 
 @Serializable
@@ -21,7 +30,16 @@ data class DiagnosticsEntry(
     val kind: DiagnosticsKind,
     val detail: String,
     val technicalDetail: String? = null,
-)
+    val stage: DownloadStage? = null,
+) {
+    val statusLabel: String
+        get() =
+            stage?.label ?: when (kind) {
+                DiagnosticsKind.FAILURE -> "Download or import issue"
+                DiagnosticsKind.NO_ENGINE_YET -> DownloadStage.RECOGNITION.label
+                DiagnosticsKind.COMPLETED -> DownloadStage.COMPLETED.label
+            }
+}
 
 /** Download and import records in the shared Help error log. */
 class DownloadDiagnosticsLog(private val shared: DurableErrorLog) {
@@ -53,6 +71,7 @@ class DownloadDiagnosticsLog(private val shared: DurableErrorLog) {
             modelId,
             detail = technicalDetail,
             isFailure = kind == DiagnosticsKind.FAILURE,
+            category = stage?.name ?: DownloadStage.COMPLETED.name.takeIf { kind == DiagnosticsKind.COMPLETED },
         )
 
     companion object {
@@ -60,8 +79,14 @@ class DownloadDiagnosticsLog(private val shared: DurableErrorLog) {
 
         fun fromErrors(entries: List<ErrorLogEntry>): List<DiagnosticsEntry> =
             entries.filter { it.source == SOURCE }.map {
-                val kind = if (it.isFailure) DiagnosticsKind.FAILURE else DiagnosticsKind.NO_ENGINE_YET
-                DiagnosticsEntry(it.atMs, it.subject.orEmpty(), kind, it.message, it.detail)
+                val stage = DownloadStage.entries.firstOrNull { stage -> stage.name == it.category }
+                val kind =
+                    when {
+                        it.isFailure -> DiagnosticsKind.FAILURE
+                        stage == DownloadStage.COMPLETED -> DiagnosticsKind.COMPLETED
+                        else -> DiagnosticsKind.NO_ENGINE_YET
+                    }
+                DiagnosticsEntry(it.atMs, it.subject.orEmpty(), kind, it.message, it.detail, stage)
             }
     }
 }

@@ -1,12 +1,19 @@
 package com.phonetts.app.benchmark
 
+import com.phonetts.app.ui.InventorySearch
+import com.phonetts.app.ui.ModelFileReferenceAction
+import com.phonetts.app.ui.troubleshooting
+import com.phonetts.core.metrics.SynthesisFailure
+
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,7 +29,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -82,90 +87,93 @@ fun BenchmarkScreen(viewModel: BenchmarkViewModel) {
         )
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = viewModel::run, enabled = !state.running) {
-                Text(if (state.running) "Running…" else "Benchmark all")
-            }
-            if (state.running) {
-                OutlinedButton(onClick = viewModel::cancel, enabled = !state.stopping) {
-                    Text(if (state.stopping) "Stopping…" else "Cancel")
-                }
-            }
-            OutlinedButton(onClick = { showModels = true }, enabled = !state.running && models.isNotEmpty()) {
-                Text("Choose models")
-            }
-            OutlinedButton(onClick = viewModel::benchmarkMissing, enabled = !state.running && performance.values.any { it.rtf == null && !it.failed }) {
-                Text("Benchmark untested")
-            }
-            if (performance.values.any { it.failed }) {
-                OutlinedButton(onClick = viewModel::retryFailures, enabled = !state.running) { Text("Retest failed models") }
-            }
-            OutlinedButton(
-                onClick = { clipboard.setText(AnnotatedString(viewModel.resultsAsMarkdown())) },
-                enabled = state.rows.isNotEmpty() && !state.running,
-            ) { Text("Copy results") }
-        }
-
-        if (state.running) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        state.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        // Issue #116: "elapsed / estimated-total, remaining left" (e.g. "4:30 / 3:00, 2:45 left").
-        state.progress?.let { progress ->
-            val original = BenchmarkEta.formatClock(progress.estimatedTotalSeconds)
-            val elapsed = BenchmarkEta.formatClock(progress.elapsedSeconds)
-            val remaining = BenchmarkEta.formatClock(progress.remainingSeconds)
-            Text(if (state.running && !state.stopping) "$elapsed elapsed · ~$original originally · ~$remaining left"
-                else "$elapsed elapsed · original estimate ~$original")
-        }
-
-        TextButton(onClick = viewModel::toggleHistory) {
-            Text(if (state.showHistory) "Hide speed trend" else "Speed trend")
-        }
-        if (state.showHistory) SpeedTrendSection(state.rows)
-
-        if (state.rows.isNotEmpty()) {
-            ResultControls(
-                sort = state.sort,
-                query = state.query,
-                onSortKey = viewModel::setSortKey,
-                onToggleDirection = viewModel::toggleSortDirection,
-                onQuery = viewModel::setQuery,
-            )
+        item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ResultFilter.entries.forEach { option ->
-                    FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option.label) })
+                Button(onClick = viewModel::run, enabled = !state.running) {
+                    Text(if (state.running) "Running…" else "Benchmark all")
                 }
-            }
-            val duplicateNames = remember(state.rows) {
-                state.rows.groupingBy { it.displayName }.eachCount().filterValues { it > 1 }.keys
-            }
-            val visible = BenchmarkViewModel.visibleRows(state.rows, state.sort, state.query).filter(filter::matches)
-            if (visible.isEmpty()) {
-                Text("No results match \"${state.query}\".")
-            } else {
-                visible.forEach { row ->
-                    androidx.compose.runtime.key(row.modelId) {
-                        BenchmarkResultCard(
-                            row,
-                            disambiguate = row.displayName in duplicateNames,
-                            canRetest = !state.running,
-                            onRetest = { viewModel.retest(row.modelId) },
-                        )
+                if (state.running) {
+                    OutlinedButton(onClick = viewModel::cancel, enabled = !state.stopping) {
+                        Text(if (state.stopping) "Stopping…" else "Cancel")
                     }
                 }
+                OutlinedButton(onClick = { showModels = true }, enabled = !state.running && models.isNotEmpty()) {
+                    Text("Choose models")
+                }
+                OutlinedButton(onClick = viewModel::benchmarkMissing, enabled = !state.running && performance.values.any { it.rtf == null && !it.failed }) {
+                    Text("Benchmark untested")
+                }
+                if (performance.values.any { it.failed }) {
+                    OutlinedButton(onClick = viewModel::retryFailures, enabled = !state.running) { Text("Retest failed models") }
+                }
+                OutlinedButton(
+                    onClick = { clipboard.setText(AnnotatedString(viewModel.resultsAsMarkdown())) },
+                    enabled = state.rows.isNotEmpty() && !state.running,
+                ) { Text("Copy results") }
             }
+
+            if (state.running) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            state.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            // Issue #116: "elapsed / estimated-total, remaining left" (e.g. "4:30 / 3:00, 2:45 left").
+            state.progress?.let { progress ->
+                val original = BenchmarkEta.formatClock(progress.estimatedTotalSeconds)
+                val elapsed = BenchmarkEta.formatClock(progress.elapsedSeconds)
+                val remaining = BenchmarkEta.formatClock(progress.remainingSeconds)
+                Text(if (state.running && !state.stopping) "$elapsed elapsed · ~$original originally · ~$remaining left"
+                    else "$elapsed elapsed · original estimate ~$original")
+            }
+
+            TextButton(onClick = viewModel::toggleHistory) {
+                Text(if (state.showHistory) "Hide speed trend" else "Speed trend")
+            }
+            if (state.showHistory) SpeedTrendSection(state.rows)
         }
 
-
+        if (state.rows.isNotEmpty()) {
+            item {
+                ResultControls(
+                    sort = state.sort,
+                    query = state.query,
+                    onSortKey = viewModel::setSortKey,
+                    onToggleDirection = viewModel::toggleSortDirection,
+                    onQuery = viewModel::setQuery,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ResultFilter.entries.forEach { option ->
+                        FilterChip(selected = filter == option, onClick = { filter = option }, label = { Text(option.label) })
+                    }
+                }
+                if (state.query.isNotBlank() || filter != ResultFilter.ALL) {
+                    TextButton(onClick = {
+                        viewModel.setQuery("")
+                        filter = ResultFilter.ALL
+                    }) { Text("Reset filters") }
+                }
+            }
+            val duplicateNames = state.rows.groupingBy { it.displayName }.eachCount().filterValues { it > 1 }.keys
+            val visible = BenchmarkViewModel.visibleRows(state.rows, state.sort, state.query).filter(filter::matches)
+            if (visible.isEmpty()) item { Text("No results match your filters.") }
+            items(visible, key = { it.modelId }) { row ->
+                BenchmarkResultCard(
+                    row,
+                    disambiguate = row.displayName in duplicateNames,
+                    canRetest = !state.running,
+                    onRetest = { viewModel.retest(row.modelId) },
+                )
+            }
+        }
     }
 }
 
 // Sort/filter controls for the results table (issue #115): a name filter plus a sort-key dropdown
 // and an ascending/descending toggle. Kept compact so it stays usable on a phone. All the ordering
 // logic itself is the pure [BenchmarkViewModel.visibleRows]; this only reports the user's choices.
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResultControls(
     sort: BenchmarkViewModel.Sort,
@@ -175,14 +183,8 @@ private fun ResultControls(
     onQuery: (String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQuery,
-            label = { Text("Filter by name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        InventorySearch(query, onQuery, "Filter by name")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SortKeyMenu(sort.key, onSortKey)
             TextButton(onClick = onToggleDirection) {
                 Text(if (sort.ascending) "Ascending" else "Descending")
@@ -291,8 +293,14 @@ private fun BenchmarkResultCard(
             onDismissRequest = { details = false },
             title = { Text(row.displayName) },
             text = {
-                SelectionContainer {
-                    Text(body, Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()))
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    if (!row.ok) row.test?.failure?.let { failure ->
+                        Text(failure.troubleshooting())
+                        if (failure in listOf(SynthesisFailure.MISSING_FILES, SynthesisFailure.COMPATIBILITY, SynthesisFailure.ARCHITECTURE)) {
+                            ModelFileReferenceAction()
+                        }
+                    }
+                    SelectionContainer { Text(body) }
                 }
             },
             confirmButton = { TextButton(onClick = { details = false }) { Text("Close") } },

@@ -7,6 +7,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -18,7 +23,16 @@ internal fun StorageLocationControls(description: String, busy: Boolean, select:
     val context = LocalContext.current
     var drives by remember { mutableStateOf<List<File>?>(null) }
     SelectionContainer { SupportingText(description) }
-    TextButton(onClick = { drives = context.getExternalFilesDirs(null).filterNotNull().filter(::mountedRemovable) }, enabled = !busy) {
+    SupportingText("Changing location moves model folders. Files that can’t be moved stay in the old location.")
+    val scope = rememberCoroutineScope()
+    val mounted by produceState(true, description) {
+        if (description.startsWith("/")) value = withContext(Dispatchers.IO) { mountedRemovable(File(description)) }
+    }
+    TextButton(onClick = {
+        scope.launch {
+            drives = withContext(Dispatchers.IO) { context.getExternalFilesDirs(null).filterNotNull().filter(::mountedRemovable) }
+        }
+    }, enabled = !busy) {
         Text("Find removable storage")
     }
     drives?.let { available ->
@@ -36,7 +50,7 @@ internal fun StorageLocationControls(description: String, busy: Boolean, select:
         }
     }
     if (description.startsWith("/")) {
-        if (!mountedRemovable(File(description))) SupportingText("Model storage is disconnected. Reinsert it to use or move those models.")
+        if (!mounted) SupportingText("Model storage is disconnected. Reinsert it to use or move those models.")
         TextButton(onClick = { select { null } }, enabled = !busy) { Text("Use internal app storage") }
     }
 }

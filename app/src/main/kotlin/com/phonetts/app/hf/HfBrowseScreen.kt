@@ -25,6 +25,12 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import com.phonetts.app.ui.SearchableOptions
+import com.phonetts.app.ui.InventorySearch
+import com.phonetts.app.ui.numericBoundText
+import com.phonetts.app.ui.parseNumericBounds
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -86,7 +92,6 @@ import com.phonetts.core.download.hf.needsRtf
 import com.phonetts.core.download.hf.needsSize
 import com.phonetts.core.format.ByteFormat
 import com.phonetts.core.format.CountFormat
-import com.phonetts.core.registry.NO_ENGINE_YET_LABEL
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -247,21 +252,17 @@ fun HfBrowseScreen(viewModel: HfBrowseViewModel, onOpenDownloads: (() -> Unit)? 
         }
         item(key = "browse-controls") {
             if (catalog == BrowseCatalog.HUGGING_FACE) {
-                OutlinedTextField(
-                    value = state.query,
-                    onValueChange = viewModel::onQueryChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Search Hugging Face") },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { focusManager.clearFocus(); viewModel.search() },
-                            enabled = !state.loading && !rateLimited,
-                        ) { Icon(Icons.Filled.Search, "Search") }
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); viewModel.search() }),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    InventorySearch(
+                        state.query, viewModel::onQueryChange, "Search Hugging Face", Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); viewModel.search() }),
+                    )
+                    IconButton(
+                        onClick = { focusManager.clearFocus(); viewModel.search() },
+                        enabled = !state.loading && !rateLimited,
+                    ) { Icon(Icons.Filled.Search, "Search") }
+                }
                 FiltersPanel(state, callbacks, menus)
             }
             if (rateLimited) RateLimitNotice(cooldownSeconds)
@@ -626,9 +627,6 @@ private fun RtfSliderRow(
     }
 }
 
-/** "Installed"/"Not downloaded"/"All" filter (issue: installed/not-installed filter) - the three
- * choices are fixed since installed-ness is a device fact rather than data derived per-search, but
- * the underlying membership itself is always read live from the local catalog (never cached here). */
 @Composable
 private fun InstalledFilterDropdown(
     installedFilter: HfInstalledFilter,
@@ -654,37 +652,29 @@ private fun LanguageFilterDropdown(
     onLanguageFilterChange: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val value = languageFilter?.let { HfLanguages.displayName(it) } ?: "All languages"
-    DropdownBox(label = "Language", value = value, modifier = modifier, showLabel = false) { dismiss ->
-        var search by remember { mutableStateOf("") }
-        OutlinedTextField(
-            value = search, onValueChange = { search = it }, label = { Text("Find a language") },
-            singleLine = true, modifier = Modifier.padding(horizontal = 12.dp),
-        )
-        DropdownMenuItem(text = { Text("All languages") }, onClick = { onLanguageFilterChange(null); dismiss() })
-        availableLanguages.filter { it.contains(search, true) || HfLanguages.displayName(it).contains(search, true) }.forEach { code ->
-            DropdownMenuItem(
-                text = { Text(HfLanguages.displayName(code)) },
-                onClick = { onLanguageFilterChange(code); dismiss() },
-            )
-        }
-    }
+    var open by rememberSaveable { mutableStateOf(false) }
+    val label: (String?) -> String = { it?.let(HfLanguages::displayName) ?: "All languages" }
+    OutlinedButton(onClick = { open = true }, modifier = modifier) { Text(label(languageFilter)) }
+    if (open) SearchableOptions(
+        "Language", listOf(null) + availableLanguages, languageFilter,
+        label = label,
+        searchText = { "${it.orEmpty()} ${label(it)}" },
+        onDismiss = { open = false }, onSelect = onLanguageFilterChange,
+    )
 }
 
-/** Tag filter - the trimmed, frequency-ranked tag set (issue: tag filter slow); see
- * [HfResultsView.frequentTags]. Full width since it sits on its own row. */
 @Composable
 private fun TagFilterDropdown(
     tagFilter: String?,
     availableTags: List<String>,
     onTagFilterChange: (String?) -> Unit,
 ) {
-    DropdownBox(label = "Filter by tag", value = tagFilter ?: "All tags", modifier = Modifier.fillMaxWidth()) { dismiss ->
-        DropdownMenuItem(text = { Text("All tags") }, onClick = { onTagFilterChange(null); dismiss() })
-        availableTags.forEach { tag ->
-            DropdownMenuItem(text = { Text(tag) }, onClick = { onTagFilterChange(tag); dismiss() })
-        }
-    }
+    var open by rememberSaveable { mutableStateOf(false) }
+    OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text(tagFilter ?: "All tags") }
+    if (open) SearchableOptions(
+        "Tag", listOf(null) + availableTags, tagFilter, { it ?: "All tags" },
+        onDismiss = { open = false }, onSelect = onTagFilterChange,
+    )
 }
 
 @Composable
@@ -761,56 +751,38 @@ private fun formatLabel(format: HfFileFormat): String =
         HfFileFormat.LITERTLM -> "LiteRT-LM"
     }
 
-/**
- * Numeric min/max bounds for the size and estimated-parameter-count filter (issue: sort+filter by
- * size/params - [HfSizeParamFilter]). Collapsed by default so the common case (no filter) doesn't
- * add four text fields to the screen; expands once tapped, or if a filter from a previous session
- * is already active. Values are entered in the same human units the rest of this screen already
- * shows (MB, M params) and converted to raw bytes/count only on Apply - see [mbTextToBytes]/
- * [mTextToParams] - so a blank field means "no bound", never a fabricated zero.
- */
 @Composable
 private fun SizeParamFilterRow(
     filter: HfSizeParamFilter,
     onFilterChange: (HfSizeParamFilter) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(filter.isActive) }
+    var expanded by rememberSaveable { mutableStateOf(filter.isActive) }
+    val locale = LocalConfiguration.current.locales[0]
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton(onClick = { expanded = !expanded }) {
-            Text(if (filter.isActive) "Size / params filter (active) ▾" else "Size / params filter ▾")
+            Text(if (filter.isActive) "Size / params filter (active)" else "Size / params filter")
         }
         if (!expanded) return@Column
-        var minSizeMb by remember { mutableStateOf(bytesToMbText(filter.minBytes)) }
-        var maxSizeMb by remember { mutableStateOf(bytesToMbText(filter.maxBytes)) }
-        var minParamsM by remember { mutableStateOf(paramsToMText(filter.minParams)) }
-        var maxParamsM by remember { mutableStateOf(paramsToMText(filter.maxParams)) }
+        var minSize by rememberSaveable(filter.minBytes, locale) { mutableStateOf(numericBoundText(filter.minBytes, BYTES_PER_MB, locale)) }
+        var maxSize by rememberSaveable(filter.maxBytes, locale) { mutableStateOf(numericBoundText(filter.maxBytes, BYTES_PER_MB, locale)) }
+        var minParams by rememberSaveable(filter.minParams, locale) { mutableStateOf(numericBoundText(filter.minParams, PARAMS_PER_M, locale)) }
+        var maxParams by rememberSaveable(filter.maxParams, locale) { mutableStateOf(numericBoundText(filter.maxParams, PARAMS_PER_M, locale)) }
+        val size = parseNumericBounds(minSize, maxSize, BYTES_PER_MB, locale)
+        val params = parseNumericBounds(minParams, maxParams, PARAMS_PER_M, locale)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NumberField("Min size (MB)", minSizeMb, { minSizeMb = it }, Modifier.weight(1f))
-            NumberField("Max size (MB)", maxSizeMb, { maxSizeMb = it }, Modifier.weight(1f))
+            NumberField("Min size (MB)", minSize, { minSize = it }, Modifier.weight(1f), size.error != null)
+            NumberField("Max size (MB)", maxSize, { maxSize = it }, Modifier.weight(1f), size.error != null)
         }
+        size.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NumberField("Min params (M)", minParamsM, { minParamsM = it }, Modifier.weight(1f))
-            NumberField("Max params (M)", maxParamsM, { maxParamsM = it }, Modifier.weight(1f))
+            NumberField("Min params (M)", minParams, { minParams = it }, Modifier.weight(1f), params.error != null)
+            NumberField("Max params (M)", maxParams, { maxParams = it }, Modifier.weight(1f), params.error != null)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                onFilterChange(
-                    HfSizeParamFilter(
-                        minBytes = mbTextToBytes(minSizeMb),
-                        maxBytes = mbTextToBytes(maxSizeMb),
-                        minParams = mTextToParams(minParamsM),
-                        maxParams = mTextToParams(maxParamsM),
-                    ),
-                )
-            }) { Text("Apply") }
-            OutlinedButton(onClick = {
-                minSizeMb = ""
-                maxSizeMb = ""
-                minParamsM = ""
-                maxParamsM = ""
-                onFilterChange(HfSizeParamFilter())
-            }) { Text("Clear") }
-        }
+        params.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        TextButton(
+            onClick = { onFilterChange(HfSizeParamFilter(size.minimum, size.maximum, params.minimum, params.maximum)) },
+            enabled = size.error == null && params.error == null,
+        ) { Text("Apply size and parameters") }
     }
 }
 
@@ -820,12 +792,15 @@ private fun NumberField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    invalid: Boolean = false,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label) },
         singleLine = true,
+        isError = invalid,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = modifier,
     )
 }
@@ -887,18 +862,6 @@ private fun advancedFilterKey(state: HfBrowseUiState): List<Any?> =
         state.engineFilter,
     )
 
-private fun bytesToMbText(bytes: Long?): String = bytes?.let { "%.0f".format(it / BYTES_PER_MB.toDouble()) } ?: ""
-
-private fun paramsToMText(params: Long?): String = params?.let { "%.0f".format(it / PARAMS_PER_M) } ?: ""
-
-private fun mbTextToBytes(text: String): Long? =
-    text.trim().toDoubleOrNull()?.takeIf { it > 0.0 }?.let { (it * BYTES_PER_MB).roundToLong() }
-
-private fun mTextToParams(text: String): Long? =
-    text.trim().toDoubleOrNull()?.takeIf { it > 0.0 }?.let { (it * PARAMS_PER_M).roundToLong() }
-
-/** Every retained browse/download error this session (issue #3): selectable text plus a "Copy all"
- * button so the user can paste a full report rather than only screenshotting a toast. */
 @Composable
 private fun ErrorLogDialog(
     errors: List<ErrorLogEntry>,
@@ -975,7 +938,7 @@ private fun DiagnosticsLogBody(
     canOpenDownloads: Boolean,
 ) {
     if (entries.isEmpty()) {
-        Text("No download issues recorded yet.", style = MaterialTheme.typography.bodySmall)
+        Text("No download or import events recorded.", style = MaterialTheme.typography.bodySmall)
         return
     }
     var query by rememberSaveable { mutableStateOf("") }
@@ -988,11 +951,11 @@ private fun DiagnosticsLogBody(
             singleLine = true, modifier = Modifier.fillMaxWidth(),
         )
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (visible.isEmpty()) item { SupportingText("No matching download issues") }
+            if (visible.isEmpty()) item { SupportingText("No matching download events") }
             items(visible) { entry ->
                 var showDetails by remember(entry) { mutableStateOf(false) }
                 Text(entry.modelId, style = MaterialTheme.typography.titleSmall)
-                val stage = if (entry.kind == DiagnosticsKind.FAILURE) "Download failed" else "Files downloaded · Engine required"
+                val stage = entry.statusLabel
                 SupportingText("$stage · ${formatter.format(Date(entry.atMs))}")
                 TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Details") }
                 if (showDetails) {
@@ -1015,7 +978,7 @@ private fun formatDiagnosticsLine(
     formatter: DateFormat,
 ): String {
     val time = formatter.format(Date(entry.atMs))
-    val kind = if (entry.kind == DiagnosticsKind.FAILURE) "FAILED" else "downloaded, $NO_ENGINE_YET_LABEL"
+    val kind = entry.statusLabel
     return "[$time] ${entry.modelId} - $kind: ${entry.detail}" + entry.technicalDetail?.let { "\n$it" }.orEmpty()
 }
 
@@ -1401,7 +1364,7 @@ private fun formatRealtimeMultiple(multiple: Double): String = if (multiple in 0
 
 private const val ERROR_BANNER_MAX_LINES = 3
 private const val BYTES_PER_MB = 1024L * 1024L
-private const val PARAMS_PER_M = 1_000_000.0
+private const val PARAMS_PER_M = 1_000_000L
 private const val SECONDS_PER_MINUTE = 60L
 private const val MINUTES_PER_HOUR = 60L
 private const val SECONDS_PER_HOUR = 3600L

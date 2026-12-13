@@ -59,6 +59,29 @@ class DownloadDiagnosticsLogTest {
     }
 
     @Test
+    fun retainsCompletedValidationAndTransferEventsAcrossReopen() {
+        val store = InMemoryDurableStore()
+        val log = DownloadDiagnosticsLog(DurableErrorLog(store))
+        val events =
+            listOf(
+                DiagnosticsEntry(1, "legacy", DiagnosticsKind.FAILURE, "old event"),
+                DiagnosticsEntry(2, "network", DiagnosticsKind.FAILURE, "socket error", stage = DownloadStage.TRANSFER),
+                DiagnosticsEntry(
+                    3,
+                    "partial",
+                    DiagnosticsKind.NO_ENGINE_YET,
+                    "missing",
+                    stage = DownloadStage.VALIDATION,
+                ),
+                DiagnosticsEntry(4, "complete", DiagnosticsKind.COMPLETED, "imported", stage = DownloadStage.COMPLETED),
+            )
+        events.forEach(log::record)
+        val reloaded = DownloadDiagnosticsLog(DurableErrorLog(store)).entries()
+        assertEquals(events.reversed(), reloaded)
+        assertEquals("Download or import issue", reloaded.last().statusLabel)
+    }
+
+    @Test
     fun migratesLegacyFileAndLeavesOtherErrorsIntactWhenCleared() {
         val file = tempLogFile()
         val store = DurableErrorLog(InMemoryDurableStore())

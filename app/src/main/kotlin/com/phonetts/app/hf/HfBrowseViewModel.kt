@@ -11,6 +11,7 @@ import com.phonetts.core.download.builtin.BuiltInModel
 import com.phonetts.core.download.builtin.PiperVoicesIndex
 import com.phonetts.core.download.hf.DiagnosticsEntry
 import com.phonetts.core.download.hf.DiagnosticsKind
+import com.phonetts.core.download.hf.DownloadStage
 import com.phonetts.core.download.hf.HfBrowseFilters
 import com.phonetts.core.download.hf.HfCatalog
 import com.phonetts.core.download.hf.HfCompatibility
@@ -932,10 +933,12 @@ class HfBrowseViewModel(
             viewModelScope.launch {
                 downloadSemaphore.withPermit {
                     markRunning(modelId)
+                    var installing = false
                     runCatching {
                         downloader.downloadAndImport(
                             modelId = modelId,
                             items = items,
+                            onInstalling = { installing = true },
                             onProgress = { done, total ->
                                 updateProgress(modelId) { it.copy(filesDone = done, filesTotal = total) }
                             },
@@ -947,7 +950,7 @@ class HfBrowseViewModel(
                             },
                         )
                     }.onSuccess { completeDownload(modelId, displayName) }
-                        .onFailure { e -> failDownload(modelId, displayName, e) }
+                        .onFailure { e -> failDownload(modelId, displayName, e, installing) }
                 }
             }
     }
@@ -996,10 +999,13 @@ class HfBrowseViewModel(
     // added it before returning), so isInstalled()'s live modelCatalog.isKnown() check already
     // reflects it - nothing to update here beyond ending the progress tracking (and the notification
     // - issue: download progress notification).
-    private fun completeDownload(
+    private suspend fun completeDownload(
         modelId: String,
         displayName: String,
     ) {
+        recordDiagnostics(DiagnosticsEntry(
+            clock(), modelId, DiagnosticsKind.COMPLETED, "Model files imported into the catalog.", stage = DownloadStage.COMPLETED,
+        ))
         downloadJobs.remove(modelId)
         retryActions.remove(modelId)
         mutableState.update {
@@ -1032,6 +1038,7 @@ class HfBrowseViewModel(
                 modelId = modelId,
                 kind = DiagnosticsKind.NO_ENGINE_YET,
                 detail = e.explanation,
+                stage = if (e.problem.incomplete) DownloadStage.VALIDATION else DownloadStage.RECOGNITION,
             ),
         )
         mutableState.update {
@@ -1053,6 +1060,7 @@ class HfBrowseViewModel(
         modelId: String,
         displayName: String,
         e: Throwable,
+        installing: Boolean = false,
     ) {
         if (e is CancellationException) throw e
         if (e is ModelResolutionException) {
@@ -1064,7 +1072,8 @@ class HfBrowseViewModel(
         // Required-file failures are already recorded individually by the downloader.
         if (e !is RequiredFileMissingException) {
             recordDiagnostics(
-                DiagnosticsEntry(clock(), modelId, DiagnosticsKind.FAILURE, message, e.stackTraceToString()),
+                DiagnosticsEntry(clock(), modelId, DiagnosticsKind.FAILURE, message, e.stackTraceToString(),
+                    DownloadStage.INSTALLATION.takeIf { installing }),
             )
         }
         // Mark it failed (its retry action stays registered) so the "Retry failed (N)" control can

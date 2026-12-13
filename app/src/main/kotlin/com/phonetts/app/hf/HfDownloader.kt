@@ -9,6 +9,7 @@ import com.phonetts.core.download.SafePath
 import com.phonetts.core.download.Sha256Verifier
 import com.phonetts.core.download.hf.DiagnosticsEntry
 import com.phonetts.core.download.hf.DiagnosticsKind
+import com.phonetts.core.download.hf.DownloadStage
 import com.phonetts.core.download.hf.DownloadDiagnosticsLog
 import com.phonetts.core.download.hf.HfCatalog
 import com.phonetts.core.download.hf.HfDownloadItem
@@ -109,6 +110,7 @@ class HfDownloader(
         items: List<HfDownloadItem>,
         onProgress: (completed: Int, total: Int) -> Unit = { _, _ -> },
         onBytesProgress: (bytesDone: Long, bytesTotal: Long?) -> Unit = { _, _ -> },
+        onInstalling: () -> Unit = {},
     ): ModelDescriptor =
         withContext(Dispatchers.IO) {
             val destination = ModelStorage.prepareDownload(filesDir, modelId)
@@ -135,6 +137,7 @@ class HfDownloader(
             }
             if (missingEssentialFiles.isNotEmpty()) throw RequiredFileMissingException(missingEssentialFiles)
             coroutineContext.ensureActive()
+            onInstalling()
             importer.import(destination.absolutePath)
         }
 
@@ -193,7 +196,7 @@ class HfDownloader(
             if (!staged.renameTo(target)) throw IOException("Could not save repository metadata")
         } catch (error: IOException) {
             diagnosticsLog.record(DiagnosticsEntry(clock(), destination.name, DiagnosticsKind.FAILURE,
-                error.message.orEmpty(), error.stackTraceToString()))
+                error.message.orEmpty(), error.stackTraceToString(), DownloadStage.INSTALLATION))
         }
     }
 
@@ -213,7 +216,11 @@ class HfDownloader(
         if (essential) missingEssentialFiles[item.relativePath] = failure
         val detail = if (essential) failure.message.orEmpty() else "Skipped optional file. ${failure.message}"
         diagnosticsLog.record(
-            DiagnosticsEntry(clock(), modelId, DiagnosticsKind.FAILURE, detail, failure.stackTraceToString()),
+            DiagnosticsEntry(clock(), modelId, DiagnosticsKind.FAILURE, detail, failure.stackTraceToString(), when (failure) {
+                is StorageException -> DownloadStage.INSTALLATION
+                is DownloadVerificationException -> DownloadStage.VALIDATION
+                else -> DownloadStage.TRANSFER
+            }),
         )
     }
 
