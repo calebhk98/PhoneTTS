@@ -1,12 +1,11 @@
 # Models - what to download and how
 
-PhoneTTS ships **no model weights** in the app. You add voices yourself, and the app figures out
-which engine runs them automatically. This guide says exactly **which Hugging Face models work,
-what files to grab, and what to expect** - including the gotchas we hit while verifying each one.
+PhoneTTS ships without model weights. Add a voice from Browse or import files you already have.
+Help → Model file requirements lists recognized layouts and can copy them. Benchmarks records
+measured performance on your device. Android TTS providers use Android-managed voice storage.
 
-Every model listed here was run end-to-end and produces real audio (see
-[`MODEL-VERIFICATION.md`](MODEL-VERIFICATION.md)); a random, un-curated model of any supported
-family also auto-loads and speaks with **zero code changes** (proven in `RealModelAutoLoadTest`).
+The models below include exports used in the [model verification runs](MODEL-VERIFICATION.md).
+Compatibility depends on the graph, companions, runtime, and device resources.
 
 ## Three ways to add a model
 
@@ -29,18 +28,20 @@ identify with confidence isn't guessed at - it asks you which engine to use, and
 ### Piper - the easy, broad choice
 - **Repo:** [`rhasspy/piper-voices`](https://huggingface.co/rhasspy/piper-voices) - hundreds of
   voices across 30+ languages.
-- **Needs:** the voice's `<name>.onnx` **and** its `<name>.onnx.json` sidecar (same base name).
-- **Size:** ~20-70 MB per voice. **Any** voice in that repo works.
+- **Needs:** the voice's `<name>.onnx` **and** its `<name>.onnx.json` sidecar (same base name). A compatible `config.json` also works for a single graph.
+- **Size:** ~20–70 MB per voice in the documented layout.
 - **Notes:** fast and clear; great default. Speed control is the model's own `length_scale`.
 
-### KittenTTS - smallest
+### KittenTTS
 - **Repo:** [`KittenML/kitten-tts-nano-0.1`](https://huggingface.co/KittenML/kitten-tts-nano-0.1)
   (also `-nano-0.2`) - English, 8 expressive voices.
 - **Needs:** the `<model>.onnx`, a `config.json` (its contents mention `kitten_tts`), and
-  `voices.npz`.
-- **Size:** ~24 MB. Smallest working model.
+  `voices.npz` (the marked configuration can also be `kitten_config.json`). The StyleTTS2 export
+  with `voices/<name>.bin` also works when the voice IDs match the `expr-voice-*` signature.
+  This runtime does not support the `ONNX2` graph contract found in some v0.8 exports.
+- **Size:** ~24 MB for the documented nano export.
 
-### Kokoro-82M - highest quality, multi-voice
+### Kokoro-82M - multi-voice
 - **Repo:** [`onnx-community/Kokoro-82M-v1.0-ONNX`](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX)
   - 54 voices, several languages.
 - **Needs:** `onnx/model.onnx`, `config.json`, `tokenizer.json`, and one or more `voices/<name>.bin`.
@@ -81,13 +82,12 @@ files - check the "Needs" list above; a lone `.onnx` isn't enough.
 **My MeloTTS download doesn't work.** Use `MiaoMint/MeloTTS-ONNX` (the sherpa export with
 `tokens.txt`/`lexicon.txt`), not the original `myshell-ai/MeloTTS`.
 
-**Can I use any Piper voice / a language other than English?** Yes - any voice from
-`rhasspy/piper-voices`, any language it ships. Kokoro/Kitten/Melo are English-first today.
+**Can I use a language other than English?** Check the chosen speaker’s language and use text
+in that language. Piper, Kokoro, and MeloTTS offer language-specific choices.
 
-**I downloaded a model that isn't in your list - will it work?** If it's the same family and ships
-the companion files above, yes - auto-detection handles it (we tested random, un-curated models of
-each family). If the app can't identify it, it asks you which engine to use and remembers your
-choice.
+**Will an unlisted model work?** Check the matching engine's file requirements in Help. A model
+can be recognized before it is successfully loaded or used. Use a voice preview before generating
+a long document.
 
 **The app asked me to pick an engine - why?** It couldn't identify the model with confidence
 (missing/foreign companion files). Pick the matching engine from the "per engine" section; it's

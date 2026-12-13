@@ -14,6 +14,7 @@ data class ErrorLogEntry(
     val operationId: String? = null,
     val detail: String? = null,
     val isFailure: Boolean = true,
+    val category: String? = null,
 ) {
     fun formatted(): String {
         val summary = listOfNotNull(subject, message).joinToString(": ")

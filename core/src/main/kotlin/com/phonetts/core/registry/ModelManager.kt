@@ -26,7 +26,9 @@ interface ClearableOverrideStore : OverrideStore {
 data class ModelUsage(
     val descriptor: ModelDescriptor,
     val sizeBytes: Long,
-)
+) {
+    val storageBytes: Long? get() = sizeBytes.takeUnless { descriptor.systemManaged }
+}
 
 /**
  * One row's worth of info for a downloaded-but-unidentified bundle (issue #8): its on-disk
@@ -39,6 +41,7 @@ data class UnresolvedModelUsage(
     val reason: String,
     val problem: ModelProblem = ModelProblem.UNRESOLVED,
     val source: ModelSource? = null,
+    val manualImport: Boolean = false,
 )
 
 /**
@@ -82,7 +85,7 @@ sealed class ManagedModelEntry {
         override val sizeBytes get() = usage.sizeBytes
         override val modelId get() = usage.descriptor.modelId
         override val engineId get() = usage.descriptor.engineId
-        override val origin get() = usage.descriptor.origin
+        override val origin get() = if (usage.descriptor.manualImport) Origin.SIDELOADED else usage.descriptor.origin
     }
 
     data class Unresolved(val usage: UnresolvedModelUsage) : ManagedModelEntry() {
@@ -90,7 +93,7 @@ sealed class ManagedModelEntry {
         override val sizeBytes get() = usage.sizeBytes
         override val modelId get() = usage.bundleId
         override val engineId: String? = null
-        override val origin: Origin? = null
+        override val origin: Origin? get() = Origin.SIDELOADED.takeIf { usage.manualImport }
     }
 }
 
@@ -165,7 +168,14 @@ object ManagedModelListView {
         needle: String,
         filter: ManagedModelFilter,
     ): Boolean {
-        if (needle.isNotEmpty() && !entry.name.contains(needle, ignoreCase = true)) return false
+        val repo =
+            when (entry) {
+                is ManagedModelEntry.Resolved -> entry.usage.descriptor.source?.repoId
+                is ManagedModelEntry.Unresolved -> entry.usage.source?.repoId
+            }
+        if (needle.isNotEmpty() && listOfNotNull(entry.name, entry.modelId, repo).none { it.contains(needle, true) }) {
+            return false
+        }
         if (filter.origin != null && entry.origin != filter.origin) return false
         if (!matchesEngine(entry, filter.engine)) return false
         return matchesSize(entry.sizeBytes, filter.minSizeBytes, filter.maxSizeBytes)
@@ -271,11 +281,13 @@ class ModelManager(
     private val selectableEnginesProvider: () -> List<SelectableEngine> = { emptyList() },
     private val assignEngineAction: ((bundleId: String, engineId: String) -> ModelDescriptor)? = null,
 ) {
+    fun descriptors(): List<ModelDescriptor> = catalog.list()
+
     /** Every model in the catalog, paired with its on-disk size. */
     fun usage(modelIds: Set<String>? = null): List<ModelUsage> =
         catalog.list()
             .filter { modelIds == null || it.modelId in modelIds }
-            .map { ModelUsage(it, dirSizeBytes(it.modelId)) }
+            .map { ModelUsage(it, if (it.systemManaged) 0L else dirSizeBytes(it.modelId)) }
 
     /**
      * Sum of every model's on-disk size - [usage] (identified models) AND [unresolvedUsage]
@@ -285,16 +297,25 @@ class ModelManager(
      * the two are the same root cause - a bundle isn't "not downloaded" just because it isn't
      * identified yet).
      */
-    fun totalBytes(): Long = usage().sumOf { it.sizeBytes } + unresolvedUsage().sumOf { it.sizeBytes }
+    fun totalBytes(): Long = usage().sumOf { it.storageBytes ?: 0L } + unresolvedUsage().sumOf { it.sizeBytes }
 
     /**
      * Every bundle on disk no engine could identify (issue #8), paired with its on-disk size -
      * present so a "manage models" UI can list it honestly instead of it looking like nothing was
      * ever downloaded. These are never selectable (rule 4: `inspect()` fails closed, never guessed).
      */
+    fun unresolvedIds(): Set<String> = catalog.listUnresolved().mapTo(mutableSetOf()) { it.bundleId }
+
     fun unresolvedUsage(): List<UnresolvedModelUsage> =
         catalog.listUnresolved().map {
-            UnresolvedModelUsage(it.bundleId, dirSizeBytes(it.bundleId), it.reason, it.problem, it.source)
+            UnresolvedModelUsage(
+                it.bundleId,
+                dirSizeBytes(it.bundleId),
+                it.reason,
+                it.problem,
+                it.source,
+                it.manualImport,
+            )
         }
 
     /** Delete an unresolved bundle's files and forget it - the user freeing space on a dead download. */

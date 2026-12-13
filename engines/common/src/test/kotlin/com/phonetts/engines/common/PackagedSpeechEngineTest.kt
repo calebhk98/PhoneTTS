@@ -52,12 +52,14 @@ class PackagedSpeechEngineTest {
                 val runtime = FixtureRuntime()
                 val engine = engine(runtime)
                 val descriptor = checkNotNull(engine.inspect(bundle)).descriptor
+                    .copy(installedAssetFingerprint = "verified-content")
                 engine.load(descriptor)
                 val delegate = descriptor.parameters.single()
                 val params = SynthesisParams(mapOf(delegate.id to 1f))
                 val chunks = engine.synthesize("First sentence. Second sentence.", VOICE.id, params).toList()
 
                 assertEquals(listOf(SpeechDelegate.CPU, SpeechDelegate.GPU), runtime.delegates)
+                assertEquals(listOf<String?>("verified-content", "verified-content"), runtime.fingerprints)
                 assertEquals(listOf("First sentence.", "Second sentence."), runtime.requests.map { it.first })
                 assertTrue(runtime.requests.all { it.second == VOICE.id && it.third == null })
                 assertEquals(2, chunks.size)
@@ -114,6 +116,7 @@ class PackagedSpeechEngineTest {
     private class FixtureRuntime(private val samples: FloatArray = floatArrayOf(0.5f)) : SpeechTaskRuntime {
         override val id = SpeechTaskRuntime.MEDIAPIPE_ID
         val delegates = mutableListOf<SpeechDelegate>()
+        val fingerprints = mutableListOf<String?>()
         val requests = mutableListOf<Triple<String, String, String?>>()
         var closes = 0
 
@@ -122,7 +125,14 @@ class PackagedSpeechEngineTest {
         override fun open(
             modelPath: String,
             delegate: SpeechDelegate,
+        ): SpeechTaskSession = open(modelPath, delegate, contentFingerprint = null)
+
+        override fun open(
+            modelPath: String,
+            delegate: SpeechDelegate,
+            contentFingerprint: String?,
         ): SpeechTaskSession {
+            fingerprints += contentFingerprint
             delegates += delegate
             return object : SpeechTaskSession {
                 override val voiceIds = setOf(VOICE.id)

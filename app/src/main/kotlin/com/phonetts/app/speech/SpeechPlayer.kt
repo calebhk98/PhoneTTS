@@ -34,7 +34,8 @@ class SpeechPlayer(
 ) {
     // Whichever SpeechSession is currently attached to [hardwareSink] - the ONE thing that may be
     // audible right now. Null before anything has ever played, or once [stop] tears it down.
-    private var current: SpeechSession? = null
+    @Volatile private var current: SpeechSession? = null
+    @Volatile private var formattedOperation = 0L
     private val lane = PlaybackLane()
     private val sequence = AtomicLong()
 
@@ -60,11 +61,20 @@ class SpeechPlayer(
         if (previous != null && previous !== session) previous.stop()
         current = session
         val id = sequence.incrementAndGet()
-        session.play(outputSink, fromIndex, lane, hardwareSink::stop) { phase, error ->
+        val trackedSink = object : AudioSink by outputSink {
+            override fun onFormat(sampleRate: Int) {
+                outputSink.onFormat(sampleRate)
+                formattedOperation = id
+            }
+        }
+        session.play(trackedSink, fromIndex, lane, hardwareSink::stop) { phase, error ->
             traceSpeech("playback ${phase.name} operation=$id subject=$subject")
             onPlayback(phase, error)
         }
     }
+
+    fun playbackHead(session: SpeechSession): AudioTrackSink.PlaybackHead? =
+        hardwareSink.playbackHead().takeIf { current === session && formattedOperation == sequence.get() }
 
     /** Pause whichever session currently owns playback. A no-op if nothing is attached. */
     fun pause(session: SpeechSession? = null) {

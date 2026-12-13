@@ -35,6 +35,7 @@ internal fun StorageLocationControls(description: String, busy: Boolean, select:
         }
     }
     SelectionContainer { SupportingText(description) }
+    SupportingText("Changing location moves model folders. Files that can’t be moved stay in the old location.")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { picker.launch(null) }, enabled = !busy) { Text("Choose folder…") }
         TextButton(onClick = { select { null } }, enabled = !busy) { Text("Use app storage") }

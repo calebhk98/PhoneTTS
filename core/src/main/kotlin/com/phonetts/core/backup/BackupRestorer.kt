@@ -108,7 +108,11 @@ object BackupRestorer {
                 emptySet()
             }
         removedIds.forEach(library::delete)
-        entries.forEach { library.add(it.id, it.text, it.savedAtMillis, it.title.ifBlank { null }) }
+        entries.forEach {
+            val localLastRead = library.metaFor(it.id)?.lastReadAtMillis.takeIf { mode == RestoreMode.MERGE }
+            val lastRead = listOfNotNull(localLastRead, it.lastReadAtMillis).maxOrNull()
+            library.add(it.id, it.text, it.savedAtMillis, it.title.ifBlank { null }, it.modifiedAtMillis, lastRead)
+        }
         return LibraryRestoreResult(entries.size, removedIds)
     }
 
@@ -253,7 +257,7 @@ object BackupRestorer {
                 applyBenchmarkKey(history, engineId, device, importGroup, mode)
             }
         }
-        backup.benchmarkFailures.forEach { history.recordFailure(it.seriesKey, it.device, it.timestampMillis) }
+        backup.benchmarkFailures.forEach { history.recordFailure(it.seriesKey, it.device, it.timestampMillis, it.test) }
         return backup.benchmarkRecords.size
     }
 

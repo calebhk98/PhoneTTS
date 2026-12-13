@@ -28,7 +28,7 @@ object CappedCopy {
         fileLabel: String,
         freeBytes: () -> Long,
         marginBytes: Long = DownloadStorageCap.DEFAULT_MARGIN_BYTES,
-    ) {
+    ): Long {
         val knownLength = advertisedLength?.takeIf { it > 0L }
         if (DownloadStorageCap.exceedsFreeStorage(knownLength, freeBytes(), marginBytes)) {
             throw IOException(
@@ -45,5 +45,6 @@ object CappedCopy {
             output.write(buffer, 0, read)
             read = input.read(buffer)
         }
+        return total
     }
 }

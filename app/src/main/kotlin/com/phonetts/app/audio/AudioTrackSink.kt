@@ -33,7 +33,15 @@ class AudioTrackSink : AudioSink {
     // short/partial write (see writeAllFloat/writeAllShort) is never over-counted. This is the
     // target [awaitPlaybackDrained] polls the hardware playback head against before onEnd() is
     // allowed to release() the track, so the tail of a clip can never be torn off mid-flight.
-    private var framesWritten = 0L
+    @Volatile private var framesWritten = 0L
+
+    data class PlaybackHead(val playedFrames: Long, val writtenFrames: Long)
+
+    fun playbackHead(): PlaybackHead? {
+        val active = track ?: return null
+        val played = runCatching { headPositionFrames(active) }.getOrNull() ?: return null
+        return PlaybackHead(played, framesWritten).takeIf { track === active }
+    }
 
     override fun onFormat(sampleRate: Int) {
         // Every real call site routes through stop() first, but release defensively so a missed

@@ -25,6 +25,7 @@ data class ReaderSession(
     val deEss: Boolean = false,
     val tempoBoost: Boolean = false,
     val tempoFactor: Float = 1f,
+    val libraryDocumentId: String? = null,
 )
 
 /** A list screen's sort + filter choices (Browse, Downloaded models, Benchmarks). */

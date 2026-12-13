@@ -5,6 +5,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CancellationException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.io.path.createTempDirectory
@@ -31,6 +32,41 @@ class ModelArchiveTest {
             assertEquals(listOf("model"), restored.map { it.name })
             assertEquals("weights", stage.resolve("model/model.onnx").readText())
             assertEquals("{}", stage.resolve("model/runtime/config.json").readText())
+        }
+
+    @Test
+    fun reportsExportTotalsAndStreamingRestoreWithoutInventingTotals() =
+        withStorage { root, stage ->
+            val model = root.resolve("model").apply { mkdir() }
+            model.resolve("weights").writeBytes(ByteArray(30_000))
+            model.resolve("config").writeText("{}")
+            val export = mutableListOf<ModelArchive.Progress>()
+            val restore = mutableListOf<ModelArchive.Progress>()
+            val bytes = ByteArrayOutputStream()
+            ModelArchive.write(root, bytes, onProgress = export::add)
+            ModelArchive.extract(bytes.toByteArray().inputStream(), stage, { AMPLE_BYTES }, onProgress = restore::add)
+            assertEquals(ModelArchive.Progress(totalFiles = 2, totalBytes = 30_002), export.first())
+            assertEquals(ModelArchive.Progress(2, 2, 30_002, 30_002), export.last())
+            assertEquals(ModelArchive.Progress(), restore.first())
+            assertEquals(ModelArchive.Progress(filesCompleted = 2, bytesTransferred = 30_002), restore.last())
+        }
+
+    @Test
+    fun cancelledExportCannotBeRestoredAsACompleteArchive() =
+        withStorage { root, stage ->
+            root.resolve("model").apply { mkdir() }.resolve("weights").writeBytes(ByteArray(30_000))
+            val bytes = ByteArrayOutputStream()
+            var copying = false
+            var activeChecks = 0
+            assertFailsWith<CancellationException> {
+                ModelArchive.write(root, bytes, onProgress = { copying = it.currentFile != null }) {
+                    if (copying && ++activeChecks > 2) throw CancellationException()
+                }
+            }
+            assertFailsWith<IllegalStateException> {
+                ModelArchive.extract(bytes.toByteArray().inputStream(), stage, { AMPLE_BYTES })
+            }
+            assertEquals(30_000L, root.resolve("model/weights").length())
         }
 
     @Test

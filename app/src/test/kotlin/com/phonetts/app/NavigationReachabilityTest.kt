@@ -4,6 +4,8 @@ import com.phonetts.app.ui.nav.BottomDestination
 import com.phonetts.app.ui.nav.SettingsRow
 import com.phonetts.app.ui.nav.VoicesTab
 import com.phonetts.app.ui.nav.parentBottomDestination
+import com.phonetts.app.ui.nav.navigationTrail
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,6 +47,16 @@ class NavigationReachabilityTest {
 
     private fun allNavigableScreens(): Set<Screen> =
         bottomNavScreens() + voicesTabScreens() + settingsRowScreens() + nonNavEntryPoints.keys
+
+    @Test
+    fun utilitiesReturnToTheOpeningScreenAndDoNotCreateCycles() {
+        val fromVoices = navigationTrail(arrayListOf(), Screen.VOICES, Screen.STATS)
+        assertEquals(listOf(Screen.VOICES), fromVoices)
+        val fromStats = navigationTrail(fromVoices, Screen.STATS, Screen.HELP)
+        assertEquals(listOf(Screen.VOICES, Screen.STATS), fromStats)
+        assertEquals(listOf(Screen.VOICES), navigationTrail(fromStats, Screen.HELP, Screen.STATS))
+        assertTrue(navigationTrail(fromStats, Screen.HELP, Screen.LIBRARY).isEmpty())
+    }
 
     @Test
     fun `every Screen is reachable from the bottom nav, a Voices tab, a Settings row, or a documented entry point`() {

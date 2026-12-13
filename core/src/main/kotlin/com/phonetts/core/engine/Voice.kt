@@ -5,4 +5,5 @@ data class Voice(
     val id: String,
     val name: String,
     val language: String,
+    val languageKnown: Boolean = true,
 )

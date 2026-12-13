@@ -75,6 +75,9 @@ data class ModelDescriptor(
     val source: ModelSource? = null,
     /** Filesystem identity collected by the importer off the UI thread. */
     val installedAssetFingerprint: String? = null,
+    val installationRoot: String? = null,
+    val systemManaged: Boolean = false,
+    val manualImport: Boolean = false,
 ) {
     /** The speed knob if this model has one, else null (e.g. CosyVoice3 exposes no speed parameter). */
     val speedParameter: ModelParameter?

@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -30,6 +32,7 @@ import com.phonetts.core.model.ModelDescriptor
 private const val SUPPORT_EMAIL = "calebhk98@gmail.com"
 private val publicRepoId = Regex("[A-Za-z0-9_.-]{1,96}/[A-Za-z0-9_.-]{1,96}")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AboutSupport(
     version: String,
@@ -40,15 +43,17 @@ internal fun AboutSupport(
     val context = LocalContext.current
     var dialog by remember { mutableStateOf<AboutDialog?>(null) }
     Text("PhoneTTS $version")
-    TextButton(onClick = { dialog = AboutDialog.CHANGES }) { Text("What's New") }
-    TextButton(onClick = { dialog = AboutDialog.BUG }) { Text("Report a bug") }
-    SupportLink("Request a feature", issueDraft(repoUrl, "Feature request", "What would help?\n\nHow would you use it?"))
-    SupportLink("Report a model", issueDraft(repoUrl, "Model report", "Public model repository URL\n\nWhat should we review?"))
-    SupportLink("Contact developer", "mailto:$SUPPORT_EMAIL")
-    SupportLink("Privacy policy", "https://${AppGraph.REPO_OWNER}.github.io/${AppGraph.REPO_NAME}/privacy/")
-    TextButton(onClick = { dialog = AboutDialog.LICENSES }) { Text("Open-source licenses") }
-    SupportLink("Source code", repoUrl)
-    SupportLink("Documentation", "$repoUrl#readme")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextButton(onClick = { dialog = AboutDialog.CHANGES }) { Text("What's New") }
+        TextButton(onClick = { dialog = AboutDialog.BUG }) { Text("Report a bug") }
+        SupportLink("Request a feature", issueDraft(repoUrl, "Feature request", "What would help?\n\nHow would you use it?"))
+        SupportLink("Report a model", issueDraft(repoUrl, "Model report", "Public model repository URL\n\nWhat should we review?"))
+        SupportLink("Contact developer", "mailto:$SUPPORT_EMAIL")
+        SupportLink("Privacy policy", "https://${AppGraph.REPO_OWNER}.github.io/${AppGraph.REPO_NAME}/privacy/")
+        TextButton(onClick = { dialog = AboutDialog.LICENSES }) { Text("Open-source licenses") }
+        SupportLink("Source code", repoUrl)
+        SupportLink("Documentation", "$repoUrl#readme")
+    }
 
     when (dialog) {
         AboutDialog.BUG -> BugReportDialog(

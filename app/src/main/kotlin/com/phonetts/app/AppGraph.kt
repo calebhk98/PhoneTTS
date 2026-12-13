@@ -1,11 +1,11 @@
 package com.phonetts.app
 
-import com.phonetts.core.model.ModelResolutionException
-import com.phonetts.app.diagnostics.OperationJournal
-import com.phonetts.app.diagnostics.traceSpeech
 import android.content.Context
+import android.system.Os
 import com.phonetts.app.audio.export.ExportFormats
 import com.phonetts.app.device.DeviceInfo
+import com.phonetts.app.diagnostics.OperationJournal
+import com.phonetts.app.diagnostics.traceSpeech
 import com.phonetts.app.hf.HfDownloader
 import com.phonetts.app.hf.HttpUrlConnectionClient
 import com.phonetts.app.runtime.ExecuTorchRuntime
@@ -23,13 +23,16 @@ import com.phonetts.core.download.hf.HfCatalog
 import com.phonetts.core.engine.EngineContext
 import com.phonetts.core.engine.PlatformServices
 import com.phonetts.core.metrics.BenchmarkHistory
+import com.phonetts.core.metrics.SynthesisHistory
 import com.phonetts.core.metrics.UsageStatsStore
+import com.phonetts.core.model.ModelDescriptor
+import com.phonetts.core.model.ModelResolutionException
 import com.phonetts.core.prefs.AppThemePreference
 import com.phonetts.core.prefs.BlendedVoiceStore
-import com.phonetts.core.prefs.DocumentLibrary
-import com.phonetts.core.prefs.DocumentBookmarksStore
-import com.phonetts.core.prefs.DocumentLibraryMigration
 import com.phonetts.core.prefs.DefaultVoicePreference
+import com.phonetts.core.prefs.DocumentBookmarksStore
+import com.phonetts.core.prefs.DocumentLibrary
+import com.phonetts.core.prefs.DocumentLibraryMigration
 import com.phonetts.core.prefs.DocumentMemory
 import com.phonetts.core.prefs.LastUsedSelectionStore
 import com.phonetts.core.prefs.LongDocumentPreferences
@@ -37,24 +40,29 @@ import com.phonetts.core.prefs.OnboardingState
 import com.phonetts.core.prefs.ReadingTextPreferences
 import com.phonetts.core.prefs.ResourceUsageStore
 import com.phonetts.core.prefs.StorageLocationPreference
-import com.phonetts.core.resolver.DetectionFailureExplainer
-import com.phonetts.core.session.SessionStateStore
 import com.phonetts.core.registry.EngineLoader
 import com.phonetts.core.registry.EngineManager
 import com.phonetts.core.registry.EngineRegistry
 import com.phonetts.core.registry.ModelCatalog
 import com.phonetts.core.registry.ModelManager
 import com.phonetts.core.registry.RuntimeRegistry
+import com.phonetts.core.resolver.DetectionFailureExplainer
 import com.phonetts.core.resolver.Resolver
+import com.phonetts.core.session.SessionStateStore
 import com.phonetts.core.sideload.DirectoryBundleReader
-import com.phonetts.core.store.DurableErrorLog
-import com.phonetts.core.store.FavoritesStore
+import com.phonetts.core.sideload.InstalledContent
 import com.phonetts.core.sideload.ModelImporter
 import com.phonetts.core.storage.ModelStorageMigrator
+import com.phonetts.core.store.DurableErrorLog
+import com.phonetts.core.store.FavoritesStore
+import java.io.FileNotFoundException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * :app's [PlatformServices] implementation: the one Android-shaped fact ([appContext]) that a
@@ -123,7 +131,10 @@ class AppGraph(context: Context) {
 
     val engineRegistry =
         EngineRegistry().also { registry -> EngineLoader.seed(registry, engineContext, discoveredProviders) }
-    val engineManager = EngineManager(engineRegistry, ::traceSpeech)
+    private val preferenceStore = PrefsPreferenceStore(appContext)
+    val benchmarkHistory = BenchmarkHistory(preferenceStore)
+    val synthesisHistory = SynthesisHistory(preferenceStore, benchmarkHistory::notifyObservationsChanged)
+    val engineManager = EngineManager(engineRegistry, ::traceSpeech, ::prepareInstallation, synthesisHistory::record)
     val catalog = ModelCatalog()
 
     // A small dedicated scope for the one-shot system-TTS discovery [hydrate] kicks off below.
@@ -149,7 +160,6 @@ class AppGraph(context: Context) {
 
     // Backs every preferences-derived feature below, including where models are stored (issue
     // #4/#5) - declared early because [modelsBaseDir] (and anything built from it) needs it ready.
-    private val preferenceStore = PrefsPreferenceStore(appContext)
 
     fun externalAutomationEnabled(): Boolean =
         preferenceStore.getString(AUTOMATION_ENABLED)?.toBooleanStrictOrNull() ?: BuildConfig.GITHUB_DISTRIBUTION
@@ -168,10 +178,31 @@ class AppGraph(context: Context) {
     fun modelsBaseDir(): java.io.File =
         storageLocationPreference.customBasePath()?.let { java.io.File(it) } ?: appContext.filesDir
 
-    val importer = ModelImporter(DirectoryBundleReader(), resolver, catalog) { descriptor ->
+    private val installedContent = InstalledContent(preferenceStore) { file ->
+        runCatching { Os.stat(file.absolutePath) }.getOrNull()?.let {
+            "${it.st_dev}:${it.st_ino}:${it.st_ctime}"
+        }.orEmpty()
+    }
+    val importer = ModelImporter(DirectoryBundleReader(), resolver, catalog, installedContent) { descriptor ->
         engineRegistry.get(descriptor.engineId)?.runtimeUnavailableReason()
     }
     val fileTextImporter = FileTextImporter(appContext)
+    private suspend fun prepareInstallation(descriptor: ModelDescriptor, force: Boolean): ModelDescriptor {
+        if (descriptor.installationRoot == null) return descriptor
+        val current = catalog.get(descriptor.modelId)
+            ?: throw FileNotFoundException("The selected model installation is unavailable")
+        check(current.installationRoot == descriptor.installationRoot &&
+            current.engineId == descriptor.engineId && current.source == descriptor.source &&
+            current.assetPaths == descriptor.assetPaths
+        ) { "The model changed. Select it again to use the current installation." }
+        val effective = descriptor.copy(installedAssetFingerprint = current.installedAssetFingerprint)
+        if (!force && effective.installedAssetFingerprint != null) return effective
+        return withContext(Dispatchers.IO) {
+            val context = currentCoroutineContext()
+            importer.verify(effective, context::ensureActive)
+        }
+    }
+
     val sideloadCoordinator = SideloadCoordinator(appContext, importer, ::modelsBaseDir)
     internal val modelBackup = ModelBackup(appContext, ::modelsBaseDir, ::hydrate)
     val hfCatalog = HfCatalog(HttpUrlConnectionClient())
@@ -285,7 +316,6 @@ class AppGraph(context: Context) {
     // estimate; this store refines it from peak RAM previous loads actually cost. Persisted benchmark
     // history (issue #39, off-by-default power-user view) rides the same preference store.
     val resourceUsageStore = ResourceUsageStore(preferenceStore)
-    val benchmarkHistory = BenchmarkHistory(preferenceStore)
 
     // Durable JSON-document storage foundation (issue #114): one filesDir-backed home shared by
     // every "must survive a restart" store below, mirroring how DownloadDiagnosticsLog persists but
@@ -375,7 +405,7 @@ class AppGraph(context: Context) {
         CatalogHydrator(
             scope = appScope,
             folders = { modelsBaseDir().resolve(ModelStorage.MODELS_DIR).listFiles()?.filter { it.isDirectory } ?: emptyList() },
-            importFolder = { path -> importer.import(path) },
+            importFolder = { path -> importer.import(path, verify = false) },
         )
 
     /**

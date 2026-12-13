@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -32,12 +35,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.pickers.UnifiedVoicePicker
 import com.phonetts.app.ui.pickers.VoicePickerSheet
+import com.phonetts.app.ui.pickers.voiceLanguage
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.SectionHeading
@@ -125,14 +131,15 @@ fun CompareScreen(
                 .padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.gap),
             verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
         ) {
-            ModeSelector(mode) {
+            if (!state.tournament.running) ModeSelector(mode) {
+                viewModel.pickerPreview.stop()
                 viewModel.stopPlayback()
                 viewModel.tournamentController.stopAudition()
                 mode = it
             }
             ComparisonSample(state.text, editable = !state.busy && !state.tournament.running, viewModel::setText)
 
-            when (mode) {
+            when (if (state.tournament.running) CompareMode.TOURNAMENT else mode) {
                 CompareMode.AB ->
                     AbCompareSection(
                         viewModel = viewModel,
@@ -143,7 +150,7 @@ fun CompareScreen(
                 CompareMode.TOURNAMENT -> TournamentSection(viewModel, state, onSaveEntry, onUseVoice, onOpenBenchmarks)
             }
         }
-        if (mode == CompareMode.AB) ComparisonActions(viewModel, state)
+        if (mode == CompareMode.AB && !state.tournament.running) ComparisonActions(viewModel, state)
         else if (!state.tournament.running && !state.tournament.complete) {
             TournamentStart(state, viewModel::startTournament)
         }
@@ -254,8 +261,14 @@ private fun AbCompareSection(
     onSaveA: () -> Unit,
     onSaveB: () -> Unit,
 ) {
+    val abPickerState = rememberSaveableStateHolder()
     var pickerSlot by rememberSaveable { mutableStateOf<CompareViewModel.Slot?>(null) }
     val locked = state.busy || state.tournament.running
+    val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
+    val preview by viewModel.pickerPreview.state.collectAsState()
+    DisposableEffect(pickerSlot, locked) {
+        onDispose { viewModel.pickerPreview.stop() }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
         SlotCard(
             label = "A",
@@ -263,11 +276,14 @@ private fun AbCompareSection(
             selection = state.a,
             onChoose = { pickerSlot = CompareViewModel.Slot.A },
             playing = state.playing == CompareViewModel.Slot.A,
+            paused = state.pausedClip == CompareViewModel.Slot.A,
+            position = state.clipPositions[CompareViewModel.Slot.A] ?: 0.0,
+            onSeek = { viewModel.seekClip(CompareViewModel.Slot.A, it) },
+            onToggle = { viewModel.toggleClip(CompareViewModel.Slot.A) },
             operation = clipStatus(state.generation[CompareViewModel.Slot.A], state.playback[CompareViewModel.Slot.A]),
             result = state.resultA,
             locked = locked,
             onReplay = viewModel::replayA,
-            onStop = viewModel::stopPlayback,
             onSave = onSaveA,
         )
         SlotCard(
@@ -276,11 +292,14 @@ private fun AbCompareSection(
             selection = state.b,
             onChoose = { pickerSlot = CompareViewModel.Slot.B },
             playing = state.playing == CompareViewModel.Slot.B,
+            paused = state.pausedClip == CompareViewModel.Slot.B,
+            position = state.clipPositions[CompareViewModel.Slot.B] ?: 0.0,
+            onSeek = { viewModel.seekClip(CompareViewModel.Slot.B, it) },
+            onToggle = { viewModel.toggleClip(CompareViewModel.Slot.B) },
             operation = clipStatus(state.generation[CompareViewModel.Slot.B], state.playback[CompareViewModel.Slot.B]),
             result = state.resultB,
             locked = locked,
             onReplay = viewModel::replayB,
-            onStop = viewModel::stopPlayback,
             onSave = onSaveB,
         )
 
@@ -289,14 +308,24 @@ private fun AbCompareSection(
         }
         if (state.text.isNotBlank() && state.a.descriptor != null && state.b.descriptor != null) {
             val listening = remember(state.text) { ListeningTimeEstimator.estimateSeconds(WordCounter.count(state.text), 1f) * 2 }
-            SupportingText("Two clips · about ${BenchmarkEta.formatClock(listening)} to hear both")
+            val actualListening = if (state.resultA != null && state.resultB != null) state.resultA.audioSeconds + state.resultB.audioSeconds else null
+            val generation = remember(state.a, state.b, state.text, state.resultA, state.resultB, benchmarkRevision) {
+                viewModel.comparisonWorkload(state)
+            }
+            SupportingText(if (actualListening == null) "Listening · ~${BenchmarkEta.formatClock(listening)} for both"
+                else "Listening · ${BenchmarkEta.formatClock(actualListening)} for both")
+            SupportingText(when {
+                generation == null -> "Generation estimate unavailable"
+                generation == 0.0 -> "Generation · clips ready"
+                else -> "Generation · ~${BenchmarkEta.formatClock(generation)}"
+            })
         }
         state.status?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
     pickerSlot?.takeUnless { locked }?.let { slot ->
         val selection = if (slot == CompareViewModel.Slot.A) state.a else state.b
         val revision by viewModel.benchmarkRevision.collectAsState()
-        VoicePickerSheet(
+        abPickerState.SaveableStateProvider("compare-voice-$slot") { VoicePickerSheet(
             models = state.models,
             selectedModelId = selection.descriptor?.modelId,
             selectedVoiceId = selection.voiceId,
@@ -304,7 +333,10 @@ private fun AbCompareSection(
             performance = remember(state.models, revision) { viewModel.pickerPerformance(state.models) },
             onDismiss = { pickerSlot = null },
             onPick = { modelId, voiceId -> viewModel.selectComparisonVoice(slot, modelId, voiceId) },
-        )
+            previewVoice = preview.voice,
+            previewError = preview.error,
+            onPreview = viewModel::togglePickerPreview,
+        ) }
     }
 }
 
@@ -316,11 +348,14 @@ private fun SlotCard(
     selection: CompareViewModel.Selection,
     onChoose: () -> Unit,
     playing: Boolean,
+    paused: Boolean,
+    position: Double,
+    onSeek: (Double) -> Unit,
+    onToggle: () -> Unit,
     operation: String?,
     result: CompareViewModel.ResultMetrics?,
     locked: Boolean,
     onReplay: () -> Unit,
-    onStop: () -> Unit,
     onSave: () -> Unit,
 ) {
     Panel {
@@ -349,12 +384,29 @@ private fun SlotCard(
                 "%.2f s generation (incl. load) · %.2f s audio".format(result.synthesisSeconds, result.audioSeconds) +
                     (speed?.let { " · %.2f× real time".format(it) } ?: ""),
             )
+            ClipSeek(label, position, result.audioSeconds, onSeek)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
-                TextButton(onClick = if (playing) onStop else onReplay) { Text(if (playing) "Stop $label" else "Play $label") }
+                TextButton(onClick = onToggle) { Text(if (playing && !paused) "Pause $label" else "Play $label") }
+                TextButton(onClick = onReplay) { Text("Restart $label") }
                 TextButton(onClick = onSave) { Text("Export $label") }
             }
         }
     }
+}
+
+@Composable
+private fun ClipSeek(label: String, position: Double, duration: Double, onSeek: (Double) -> Unit) {
+    if (duration <= 0) return
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val shown = drag ?: position.toFloat().coerceIn(0f, duration.toFloat())
+    Slider(
+        value = shown,
+        onValueChange = { drag = it },
+        onValueChangeFinished = { drag?.let { onSeek(it.toDouble()) }; drag = null },
+        valueRange = 0f..duration.toFloat(),
+        modifier = Modifier.semantics { contentDescription = "Seek clip $label" },
+    )
+    SupportingText("${BenchmarkEta.formatClock(shown.toDouble())} / ${BenchmarkEta.formatClock(duration)}")
 }
 
 // ---- Tournament / bracket mode (issue #11) -----------------------------------------------------
@@ -370,11 +422,16 @@ private fun TournamentSection(
     val t = state.tournament
     val controller = viewModel.tournamentController
     val log by controller.errors.collectAsState()
+    val preview by viewModel.pickerPreview.state.collectAsState()
     val errors = remember(log, t.operationId, t.complete) {
         if (t.complete) log.filter { it.source == "tournament" && it.operationId == t.operationId } else emptyList()
     }
+    val rosterPickerState = rememberSaveableStateHolder()
     var showRosterPicker by rememberSaveable { mutableStateOf(false) }
     var showErrorLog by remember(t.operationId) { mutableStateOf(false) }
+    DisposableEffect(showRosterPicker, t.running) {
+        onDispose { viewModel.pickerPreview.stop() }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap)) {
         when {
@@ -394,8 +451,10 @@ private fun TournamentSection(
                     t.disqualified.forEach { Text(it) }
                 }
                 if (t.flaggedReview.isNotEmpty()) {
+                    SupportingText("Flagged entries were saved as model flags.")
                     FlaggedReviewSection(t.flaggedReview, onDelete = controller::deleteFlaggedModel)
                 }
+                t.originalEstimate?.let { WorkloadEstimate(it, original = true) }
                 Button(onClick = controller::stop) { Text("New tournament") }
             }
             t.running -> {
@@ -408,10 +467,10 @@ private fun TournamentSection(
                     onFlag = controller::flagSlot,
                 )
                 TournamentProgress(t)
-                t.originalEstimate?.let { WorkloadEstimate(it, original = true) }
                 OutlinedButton(onClick = controller::stop) { Text("Cancel tournament") }
             }
             else -> {
+                TournamentSampleLanguage(state, viewModel::selectSampleLanguage)
                 RosterBuilder(
                     models = state.models,
                     roster = t.roster,
@@ -442,13 +501,17 @@ private fun TournamentSection(
     if (showRosterPicker && !t.running && !t.complete) {
         val modelsById = remember(state.models) { state.models.associateBy { it.modelId } }
         val benchmarkRevision by viewModel.benchmarkRevision.collectAsState()
-        VoicePickerSheet(
+        rosterPickerState.SaveableStateProvider("tournament-roster") { VoicePickerSheet(
             models = state.models,
             selectedModelId = null,
             selectedVoiceId = null,
             favoritePairs = remember { viewModel.pickerFavorites() },
             performance = remember(state.models, benchmarkRevision) { viewModel.pickerPerformance(state.models) },
             hasLegacyBenchmarks = remember(state.models, benchmarkRevision) { viewModel.hasOlderBenchmarks(state.models) },
+            preferredLanguage = state.sampleLanguage,
+            previewVoice = preview.voice,
+            previewError = preview.error,
+            onPreview = viewModel::togglePickerPreview,
             onOpenBenchmarks = onOpenBenchmarks,
             onDismiss = { showRosterPicker = false },
             onPick = { _, _ -> },
@@ -457,7 +520,7 @@ private fun TournamentSection(
             onAddMatching = { pairs ->
                 controller.addEntries(pairs.mapNotNull { (modelId, voiceId) -> modelsById[modelId]?.let { it to voiceId } })
             },
-        )
+        ) }
     }
 
     if (showErrorLog) {
@@ -466,13 +529,43 @@ private fun TournamentSection(
 }
 
 @Composable
+private fun TournamentSampleLanguage(state: CompareViewModel.UiState, onPick: (String?) -> Unit) {
+    val languages = remember(state.models) {
+        state.models.flatMap { model -> model.voices.mapNotNull { voiceLanguage(model, it.id) } }.distinct().sorted()
+    }
+    if (languages.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }) { Text("Sample language · ${state.sampleLanguage ?: "Unspecified"}") }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text("Unspecified") }, onClick = { onPick(null); expanded = false })
+            languages.forEach { code ->
+                DropdownMenuItem(text = { Text(code) }, onClick = { onPick(code); expanded = false })
+            }
+        }
+    }
+}
+
+@Composable
 private fun TournamentStart(state: CompareViewModel.UiState, onStart: () -> Unit) {
     val count = state.tournament.roster.size
     val blocked = state.tournamentStartBlock
+    val mismatches = state.tournament.roster.count {
+        val language = voiceLanguage(it.descriptor, it.voiceId)
+        state.sampleLanguage != null && language != null && language != state.sampleLanguage
+    }
+    var confirm by remember(state.sampleLanguage, state.tournament.roster) { mutableStateOf(false) }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text("Sample language differs") },
+        text = { Text("$mismatches selected voices declare a different test language. They may produce poor audio for this sample.") },
+        confirmButton = { TextButton(onClick = { confirm = false; onStart() }) { Text("Start anyway") } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Keep editing") } },
+    )
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin, vertical = PhoneTtsLayout.tight)) {
             blocked?.let { SupportingText(it) }
-            Button(onClick = onStart, enabled = blocked == null) { Text("Start blind tournament ($count entries)") }
+            Button(onClick = { if (mismatches > 0) confirm = true else onStart() }, enabled = blocked == null) { Text("Start blind tournament ($count entries)") }
         }
     }
 }
@@ -661,7 +754,7 @@ private fun BlindSlot(
         }
         TextButton(onClick = { onReplay(id) }, enabled = ready) { Text("Restart $slot") }
         Button(onClick = { onPick(slot) }, enabled = t.canPick) { Text("Choose $slot") }
-        TextButton(onClick = { onFlag(slot) }, enabled = ready) { Text(if (flagged) "Undo flag" else "Flag model") }
+        TextButton(onClick = { onFlag(slot) }, enabled = ready) { Text(if (flagged) "Undo entry flag" else "Flag entry") }
     }
 }
 

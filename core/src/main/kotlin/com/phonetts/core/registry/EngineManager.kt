@@ -1,5 +1,10 @@
 package com.phonetts.core.registry
 
+import com.phonetts.core.audio.requireSpeechPcm
+import com.phonetts.core.audio.requirePositionedSpeechPcm
+import com.phonetts.core.metrics.SynthesisContext
+import com.phonetts.core.metrics.SynthesisFailure
+import com.phonetts.core.metrics.SynthesisOperation
 import com.phonetts.core.engine.SynthesisChunk
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.VoiceEngine
@@ -8,6 +13,7 @@ import com.phonetts.core.model.ModelDescriptor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
@@ -21,6 +27,8 @@ enum class InferencePhase { QUEUED, LOADING, GENERATING, READY, CANCELLED, FAILE
 class EngineManager(
     private val registry: EngineRegistry,
     private val trace: (String) -> Unit = {},
+    private val prepare: suspend (ModelDescriptor, Boolean) -> ModelDescriptor = { model, _ -> model },
+    private val observe: (ModelDescriptor, SynthesisContext, SynthesisFailure?) -> Unit = { _, _, _ -> },
 ) {
     private val mutex = Mutex()
     private val sequence = AtomicLong()
@@ -35,7 +43,11 @@ class EngineManager(
         engineId: String,
         descriptor: ModelDescriptor,
     ) {
-        mutex.withLock { load(engineId, descriptor) }
+        mutex.withLock {
+            val exact = prepare(descriptor, false)
+            currentCoroutineContext().ensureActive()
+            load(engineId, exact)
+        }
     }
 
     fun synthesize(
@@ -44,34 +56,95 @@ class EngineManager(
         text: String,
         params: SynthesisParams,
         onPhase: (InferencePhase) -> Unit = {},
-        onLoaded: suspend (VoiceEngine) -> Unit = {},
+        operation: SynthesisOperation = SynthesisOperation.OTHER,
     ): Flow<FloatArray> =
-        flow {
-            withInference(descriptor, voiceId, onPhase) { engine ->
-                onLoaded(engine)
-                emitAll(engine.synthesize(text, voiceId, params))
-            }
+        synthesisFlow(descriptor, SynthesisContext.of(descriptor, voiceId, operation, params), onPhase, {}) {
+            it.synthesize(text, voiceId, params).requireSpeechPcm()
         }
 
+    @Suppress("LongParameterList") // Loading and lifecycle callbacks serve separate reader UI updates.
     fun synthesizeWithPositions(
         descriptor: ModelDescriptor,
         voiceId: String,
         text: String,
         params: SynthesisParams,
         onPhase: (InferencePhase) -> Unit = {},
+        operation: SynthesisOperation = SynthesisOperation.OTHER,
         onLoaded: suspend (VoiceEngine) -> Unit = {},
     ): Flow<SynthesisChunk> =
-        flow {
-            withInference(descriptor, voiceId, onPhase) { engine ->
-                onLoaded(engine)
-                emitAll(engine.synthesizeWithPositions(text, voiceId, params))
-            }
+        synthesisFlow(descriptor, SynthesisContext.of(descriptor, voiceId, operation, params), onPhase, onLoaded) {
+            it.synthesizeWithPositions(text, voiceId, params).requirePositionedSpeechPcm()
         }
+
+    private fun <T> synthesisFlow(
+        descriptor: ModelDescriptor,
+        context: SynthesisContext,
+        onPhase: (InferencePhase) -> Unit,
+        onLoaded: suspend (VoiceEngine) -> Unit,
+        source: (VoiceEngine) -> Flow<T>,
+    ): Flow<T> = flow {
+        var engineFailed = false
+        observeSynthesis(descriptor, context, onPhase, {}, generationFailed = { engineFailed }) { engine ->
+            onLoaded(engine)
+            val chunks = flow { emitAll(source(engine)) }.catch { error ->
+                engineFailed = true
+                throw error
+            }
+            emitAll(chunks)
+        }
+    }
+
+    suspend fun <T> withSynthesis(
+        descriptor: ModelDescriptor,
+        context: SynthesisContext,
+        onPhase: (InferencePhase) -> Unit = {},
+        onPrepared: (ModelDescriptor) -> Unit = {},
+        block: suspend (VoiceEngine) -> T,
+    ): T = observeSynthesis(descriptor, context, onPhase, onPrepared, generationFailed = { true }, block)
+
+    private suspend fun <T> observeSynthesis(
+        descriptor: ModelDescriptor,
+        context: SynthesisContext,
+        onPhase: (InferencePhase) -> Unit,
+        onPrepared: (ModelDescriptor) -> Unit,
+        generationFailed: () -> Boolean,
+        block: suspend (VoiceEngine) -> T,
+    ): T {
+        var generating = false
+        var exact = descriptor
+        val result = runCatching {
+            infer(descriptor, context.speaker, { phase ->
+                if (phase == InferencePhase.GENERATING) generating = true
+                onPhase(phase)
+            }, isolated = context.operation == SynthesisOperation.BENCHMARK, onPrepared = {
+                exact = it
+                onPrepared(it)
+            }, block = block)
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            currentCoroutineContext().ensureActive()
+            if (!generating || generationFailed()) {
+                observe(exact, context, SynthesisFailure.classify(error, !generating))
+            }
+            throw error
+        }
+        observe(exact, context, null)
+        return result
+    }
 
     suspend fun <T> withInference(
         descriptor: ModelDescriptor,
         subject: String,
         onPhase: (InferencePhase) -> Unit = {},
+        block: suspend (VoiceEngine) -> T,
+    ): T = infer(descriptor, subject, onPhase, isolated = false, onPrepared = {}, block)
+
+    private suspend fun <T> infer(
+        descriptor: ModelDescriptor,
+        subject: String,
+        onPhase: (InferencePhase) -> Unit,
+        isolated: Boolean,
+        onPrepared: (ModelDescriptor) -> Unit,
         block: suspend (VoiceEngine) -> T,
     ): T {
         val id = sequence.incrementAndGet()
@@ -87,12 +160,19 @@ class EngineManager(
                 entered = true
                 runCatching {
                     if (currentDescriptor != descriptor) phase(InferencePhase.LOADING)
-                    val engine = load(descriptor.engineId, descriptor)
-                    phase(InferencePhase.GENERATING)
-                    val result = block(engine)
+                    val exact = prepare(descriptor, isolated)
                     currentCoroutineContext().ensureActive()
-                    phase(InferencePhase.READY)
-                    result
+                    onPrepared(exact)
+                    val engine = load(exact.engineId, exact)
+                    try {
+                        phase(InferencePhase.GENERATING)
+                        val result = block(engine)
+                        currentCoroutineContext().ensureActive()
+                        phase(InferencePhase.READY)
+                        result
+                    } finally {
+                        if (isolated) unload()
+                    }
                 }.onFailure {
                     phase(if (it is CancellationException) InferencePhase.CANCELLED else InferencePhase.FAILED)
                 }.getOrThrow()

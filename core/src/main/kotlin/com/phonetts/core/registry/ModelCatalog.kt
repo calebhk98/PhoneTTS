@@ -20,6 +20,7 @@ data class UnresolvedModel(
     val reason: String,
     val problem: ModelProblem = ModelProblem.UNRESOLVED,
     val source: ModelSource? = null,
+    val manualImport: Boolean = false,
 )
 
 /**
@@ -63,6 +64,14 @@ class ModelCatalog {
     }
 
     @Synchronized
+    fun replaceIfCurrent(previous: ModelDescriptor, updated: ModelDescriptor) {
+        val current = models[previous.modelId] ?: return
+        if (current.installedAssetFingerprint == updated.installedAssetFingerprint) return
+        if (current.copy(voices = previous.voices, displayName = previous.displayName) != previous) return
+        add(current.copy(installedAssetFingerprint = updated.installedAssetFingerprint))
+    }
+
+    @Synchronized
     fun remove(modelId: String) {
         models.remove(modelId)
         bumpRevision()
@@ -82,10 +91,14 @@ class ModelCatalog {
         reason: String,
         problem: ModelProblem = ModelProblem.UNRESOLVED,
         source: ModelSource? = null,
+        replacing: ModelDescriptor? = null,
+        manualImport: Boolean = false,
     ) {
-        // Already identified (e.g. this call is a stale retry) - an honest identified entry wins.
-        if (models.containsKey(bundleId)) return
-        unresolved[bundleId] = UnresolvedModel(bundleId, reason, problem, source)
+        // An explicit failed replacement may invalidate its previous snapshot.
+        val current = models[bundleId]
+        if (current != null && current != replacing) return
+        models.remove(bundleId)
+        unresolved[bundleId] = UnresolvedModel(bundleId, reason, problem, source, manualImport)
         bumpRevision()
     }
 

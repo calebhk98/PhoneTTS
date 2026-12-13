@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
@@ -47,13 +50,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import com.phonetts.app.ui.InventorySearch
+import com.phonetts.app.ui.InventorySheet
+import com.phonetts.app.ui.ModelFileReferenceAction
+import com.phonetts.app.ui.troubleshooting
+import com.phonetts.app.ui.SearchableOptions
+import com.phonetts.app.ui.numericBoundText
+import com.phonetts.app.ui.parseNumericBounds
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import com.phonetts.app.ui.pickers.ModelPerformance
+import com.phonetts.app.ui.pickers.VoiceTestFilter
 import com.phonetts.app.ui.theme.Panel
 import com.phonetts.app.ui.theme.PhoneTtsLayout
 import com.phonetts.app.ui.theme.OptionsSheet
@@ -62,11 +76,13 @@ import com.phonetts.app.ui.theme.SupportingText
 import com.phonetts.core.download.hf.HfEndpoints
 import com.phonetts.core.format.ByteFormat
 import com.phonetts.core.format.CountFormat
+import com.phonetts.core.metrics.SynthesisObservation
+import java.text.DateFormat
+import java.util.Date
 import com.phonetts.core.model.DeviceRamFit
 import com.phonetts.core.model.ExportableModel
 import com.phonetts.core.model.ManageModelFacts
 import com.phonetts.core.model.ModelListExport
-import com.phonetts.core.model.ModelProblem
 import com.phonetts.core.model.Origin
 import com.phonetts.core.registry.ManagedEngineFilter
 import com.phonetts.core.registry.ManagedModelEntry
@@ -101,6 +117,9 @@ fun ModelManagementScreen(
     onBrowseHuggingFace: () -> Unit = {},
     onImportFolder: (Uri) -> Unit = {},
     onImportFiles: (List<Uri>) -> Unit = {},
+    onOpenBenchmarks: (() -> Unit)? = null,
+    importStatus: String? = null,
+    importing: Boolean = false,
 ) {
     val state by viewModel.state.collectAsState()
 
@@ -115,10 +134,21 @@ fun ModelManagementScreen(
     var showStorageError by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var confirmBulk by rememberSaveable { mutableStateOf(false) }
-    val hasModels = state.usage.isNotEmpty() || state.unresolved.isNotEmpty()
+    val canChangeFiles = !state.storageBusy && !importing
+    val hasLocalModels = state.usage.any { !it.descriptor.systemManaged } || state.unresolved.isNotEmpty()
+    val hasModels = state.usage.isNotEmpty() || hasLocalModels
     val visibleEntries = remember(state.usage, state.unresolved, state.sort, state.query,
         state.originFilter, state.engineFilter, state.minSizeBytes, state.maxSizeBytes, statusFilter, state.benchmarkStatusByModelId) {
         ModelManagementViewModel.visibleEntries(state).filter { statusFilter.matches(it, state.benchmarkStatusByModelId) }
+    }
+    val systemProviders = remember(visibleEntries, state.minSizeBytes, state.maxSizeBytes) {
+        visibleEntries.filterIsInstance<ManagedModelEntry.Resolved>()
+            .filter { it.usage.descriptor.systemManaged }
+            .sortedBy { it.name.lowercase() }
+            .takeIf { state.minSizeBytes == null && state.maxSizeBytes == null }.orEmpty()
+    }
+    val localEntries = remember(visibleEntries) {
+        visibleEntries.filterNot { it is ManagedModelEntry.Resolved && it.usage.descriptor.systemManaged }
     }
     val duplicateNames = remember(visibleEntries) {
         visibleEntries.filterIsInstance<ManagedModelEntry.Resolved>()
@@ -128,11 +158,17 @@ fun ModelManagementScreen(
     val activeSelection = selectedIds.toSet().intersect(allUnresolvedIds) - state.deletingUnresolvedIds
     val visibleUnresolved = visibleEntries.filterIsInstance<ManagedModelEntry.Unresolved>().map { it.usage.bundleId }.toSet()
     if (confirmBulk && activeSelection.isNotEmpty()) {
-        val bytes = state.unresolved.filter { it.bundleId in activeSelection }.sumOf { it.sizeBytes }
+        val selected = state.unresolved.filter { it.bundleId in activeSelection }
+        val bytes = selected.sumOf { it.sizeBytes }
         AlertDialog(
             onDismissRequest = { confirmBulk = false },
-            title = { Text("Delete ${activeSelection.size} downloads?") },
-            text = { Text("This removes their local files and frees up to ${ByteFormat.format(bytes)}.") },
+            title = { Text("Delete ${activeSelection.size} model folders?") },
+            text = {
+                Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+                    Text("Selected files, including selections hidden by filters · ${ByteFormat.format(bytes)}")
+                    selected.forEach { Text(it.bundleId) }
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmBulk = false
@@ -144,11 +180,12 @@ fun ModelManagementScreen(
         )
     }
     if (storageExpanded) OptionsSheet("Model storage and files", onDismiss = { storageExpanded = false }) {
-        SupportingText("${ByteFormat.format(state.totalBytes)} on disk")
+        SupportingText("${ByteFormat.format(state.totalBytes)} managed model files")
         SupportingText("${ByteFormat.format(state.availableRamBytes)} available RAM · ${ByteFormat.format(state.totalRamBytes)} total RAM")
-        StorageLocationControls(state.storageDescription, state.storageBusy, viewModel::chooseStorage)
-        ModelBackupControls(state.storageBusy, hasModels, viewModel::backupModels)
-        TextButton(onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) }, enabled = hasModels) { Text("Copy model list") }
+        Text("Active model location", style = MaterialTheme.typography.titleSmall)
+        StorageLocationControls(state.storageDescription, state.storageBusy || importing, viewModel::chooseStorage)
+        ModelBackupControls(state.storageBusy || importing, hasLocalModels, state.backup, viewModel::backupModels, viewModel::cancelBackup)
+        TextButton(onClick = { clipboard.setText(AnnotatedString(buildModelListText(state))) }, enabled = hasLocalModels) { Text("Copy model list") }
     }
     val listState = rememberLazyListState()
     LazyColumn(
@@ -159,13 +196,19 @@ fun ModelManagementScreen(
     ) {
         item(key = "storage-toolbar") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap), verticalArrangement = Arrangement.Center) {
-                AddModelMenu(onBrowseHuggingFace, onImportFolder, onImportFiles, enabled = !state.storageBusy)
+                AddModelMenu(onBrowseHuggingFace, onImportFolder, onImportFiles, enabled = !state.storageBusy && !importing)
                 TextButton(onClick = { storageExpanded = !storageExpanded }) {
                     Text("Manage storage")
                 }
             }
-            SupportingText("${ByteFormat.format(state.totalBytes)} on disk")
+            if (state.loadingInventory) SupportingText("Reading model inventory…")
+            else SupportingText("${ByteFormat.format(state.totalBytes)} managed model files")
             state.storageMessage?.let { SupportingText(it) }
+            if (importing) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            importStatus?.let { SupportingText(it) }
+            if (state.backup != null && !storageExpanded) {
+                TextButton(onClick = { storageExpanded = true }) { Text("View model transfer") }
+            }
             state.error?.let {
                 TextButton(onClick = { showStorageError = !showStorageError }) {
                     Text(if (showStorageError) "Hide error details" else "Model operation failed · Details", color = MaterialTheme.colorScheme.error)
@@ -180,6 +223,15 @@ fun ModelManagementScreen(
                     InventoryFilter.entries.forEach { option ->
                         FilterChip(selected = statusFilter == option, onClick = { statusFilter = option }, label = { Text(option.label) })
                     }
+                }
+                if (state.query.isNotBlank() || statusFilter != InventoryFilter.ALL || state.originFilter != null ||
+                    state.engineFilter != ManagedEngineFilter.All || state.minSizeBytes != null || state.maxSizeBytes != null
+                ) {
+                    TextButton(onClick = {
+                        statusFilter = InventoryFilter.ALL
+                        viewModel.setQuery("")
+                        viewModel.clearAdvancedFilters()
+                    }) { Text("Reset filters") }
                 }
                 ManageControls(
                     sort = state.sort,
@@ -211,22 +263,22 @@ fun ModelManagementScreen(
                 FlowRow {
                     if (visibleUnresolved.isNotEmpty()) {
                         TextButton(onClick = { selectedIds = (activeSelection + visibleUnresolved).toList() }) {
-                            Text("Select downloads needing an engine")
+                            Text("Select visible unresolved files")
                         }
                     }
                     if (activeSelection.isNotEmpty()) {
                         TextButton(onClick = { selectedIds = emptyList() }) { Text("Clear selection") }
-                        TextButton(onClick = { confirmBulk = true }) { Text("Delete selected (${activeSelection.size})") }
+                        TextButton(onClick = { confirmBulk = true }, enabled = canChangeFiles) { Text("Delete selected (${activeSelection.size})") }
                     }
                 }
             }
         }
-        if (visibleEntries.isEmpty()) {
+        if (!state.loadingInventory && localEntries.isEmpty() && (systemProviders.isEmpty() || !hasLocalModels)) {
             item(key = "empty-models") {
-                SupportingText(if (hasModels) "No downloaded models match your filters." else "No models downloaded yet.")
+                SupportingText(if (hasLocalModels) "No managed model files match your filters." else "No managed model files yet.")
             }
         }
-        items(visibleEntries, key = { it.entryKey() }) { entry ->
+        items(localEntries, key = { it.entryKey() }) { entry ->
             when (entry) {
                 is ManagedModelEntry.Resolved ->
                     ModelUsageRow(
@@ -237,6 +289,7 @@ fun ModelManagementScreen(
                         performance = state.benchmarkStatusByModelId[entry.usage.descriptor.modelId],
                         disambiguate = entry.usage.descriptor.displayName in duplicateNames,
                         isDeleting = entry.usage.descriptor.modelId in state.deletingIds,
+                        canChangeFiles = canChangeFiles,
                         onDelete = { viewModel.delete(entry.usage.descriptor.modelId) },
                     )
                 is ManagedModelEntry.Unresolved ->
@@ -250,9 +303,21 @@ fun ModelManagementScreen(
                         selectableEngines = state.selectableEngines,
                         isDeleting = entry.usage.bundleId in state.deletingUnresolvedIds,
                         isAssigning = entry.usage.bundleId in state.assigningUnresolvedIds,
+                        canChangeFiles = canChangeFiles,
                         onDelete = { viewModel.deleteUnresolved(entry.usage.bundleId) },
                         onAssignEngine = { engineId -> viewModel.assignEngine(entry.usage.bundleId, engineId) },
                     )
+            }
+        }
+        if (systemProviders.isNotEmpty()) {
+            item(key = "system-providers") {
+                FlowRow {
+                    Text("Android TTS providers", style = MaterialTheme.typography.titleMedium)
+                    if (onOpenBenchmarks != null) TextButton(onClick = onOpenBenchmarks) { Text("Benchmarks") }
+                }
+            }
+            items(systemProviders, key = { it.entryKey() }) { entry ->
+                SystemProviderRow(entry.usage, state.benchmarkStatusByModelId[entry.modelId])
             }
         }
     }
@@ -351,13 +416,7 @@ private fun ManageControls(
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQuery,
-            label = { Text("Filter by name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        InventorySearch(query, onQuery, "Filter by name")
         // Both the sort key and the direction use the same outlined-button style (issue #123: they
         // were mismatched - an outlined button next to bare text).
         FlowRow(horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.tight)) {
@@ -453,26 +512,13 @@ private fun EngineFilterMenu(
         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
             Text("Engine: ${engineFilterLabel(engine)}")
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text("All engines") },
-                onClick = { expanded = false; onSelect(ManagedEngineFilter.All) },
-            )
-            availableEngineIds.forEach { engineId ->
-                DropdownMenuItem(
-                    text = { Text(engineId) },
-                    onClick = {
-                        expanded = false
-                        onSelect(ManagedEngineFilter.Specific(engineId))
-                    },
-                )
+        if (expanded) {
+            val options = buildList {
+                add(ManagedEngineFilter.All)
+                availableEngineIds.mapTo(this) { ManagedEngineFilter.Specific(it) }
+                if (hasUnresolved) add(ManagedEngineFilter.NoEngine)
             }
-            if (hasUnresolved) {
-                DropdownMenuItem(
-                    text = { Text("No engine") },
-                    onClick = { expanded = false; onSelect(ManagedEngineFilter.NoEngine) },
-                )
-            }
+            SearchableOptions("Engine", options, engine, ::engineFilterLabel, onDismiss = { expanded = false }, onSelect = onSelect)
         }
     }
 }
@@ -484,42 +530,33 @@ private fun engineFilterLabel(engine: ManagedEngineFilter): String =
         is ManagedEngineFilter.Specific -> engine.engineId
     }
 
-/** Min/max on-disk size filter, entered in MB (mirrors HfBrowseScreen's `SizeParamFilterRow`, issue
- * #107) and converted to raw bytes only on Apply, so a blank field means "no bound" rather than a
- * fabricated zero. Collapsed by default; starts open if a bound from a previous visit is active. */
 @Composable
-private fun SizeRangeFilterRow(
+internal fun SizeRangeFilterRow(
     minSizeBytes: Long?,
     maxSizeBytes: Long?,
     onApply: (min: Long?, max: Long?) -> Unit,
 ) {
-    var minMb by remember(minSizeBytes) { mutableStateOf(bytesToMbText(minSizeBytes)) }
-    var maxMb by remember(maxSizeBytes) { mutableStateOf(bytesToMbText(maxSizeBytes)) }
+    val locale = LocalConfiguration.current.locales[0]
+    var minMb by rememberSaveable(minSizeBytes, locale) { mutableStateOf(numericBoundText(minSizeBytes, BYTES_PER_MB, locale)) }
+    var maxMb by rememberSaveable(maxSizeBytes, locale) { mutableStateOf(numericBoundText(maxSizeBytes, BYTES_PER_MB, locale)) }
+    val bounds = remember(minMb, maxMb, locale) { parseNumericBounds(minMb, maxMb, BYTES_PER_MB, locale) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
-                value = minMb,
-                onValueChange = { minMb = it },
-                label = { Text("Min size (MB)") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
+                value = minMb, onValueChange = { minMb = it }, label = { Text("Min size (MB)") },
+                singleLine = true, modifier = Modifier.weight(1f), isError = bounds.error != null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             )
             OutlinedTextField(
-                value = maxMb,
-                onValueChange = { maxMb = it },
-                label = { Text("Max size (MB)") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
+                value = maxMb, onValueChange = { maxMb = it }, label = { Text("Max size (MB)") },
+                singleLine = true, modifier = Modifier.weight(1f), isError = bounds.error != null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             )
         }
-        Button(onClick = { onApply(mbTextToBytes(minMb), mbTextToBytes(maxMb)) }) { Text("Apply size filter") }
+        bounds.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        TextButton(onClick = { onApply(bounds.minimum, bounds.maximum) }, enabled = bounds.error == null) { Text("Apply size filter") }
     }
 }
-
-private fun bytesToMbText(bytes: Long?): String = bytes?.let { "%.0f".format(it / BYTES_PER_MB.toDouble()) } ?: ""
-
-private fun mbTextToBytes(text: String): Long? =
-    text.trim().toDoubleOrNull()?.takeIf { it > 0.0 }?.let { (it * BYTES_PER_MB).toLong() }
 
 @Composable
 private fun ManageSortKeyMenu(
@@ -552,26 +589,91 @@ private fun ManageSortKeyMenu(
  * confirmation dialog rather than as a same-colored button that is the easiest thing to hit.
  */
 private enum class InventoryFilter(val label: String) {
-    ALL("All downloads"), TESTED("Working"), FAST("RTF < 1"), FAILED("Failed"), UNTESTED("Untested"),
-    UNRESOLVED("Needs attention"), UNSUPPORTED("Unsupported");
+    ALL("All downloads"), TESTED("Working"), FAST("RTF < 1"), FAILED("Latest attempt failed"), UNTESTED("Untested"),
+    NOT_BENCHMARKED("Not benchmarked"), INCOMPLETE("Incomplete"), UNRESOLVED("Needs attention"), UNSUPPORTED("Unsupported");
 
     fun matches(entry: ManagedModelEntry, performance: Map<String, ModelPerformance>): Boolean {
         if (this == ALL) return true
         if (entry is ManagedModelEntry.Unresolved) {
-            return this == UNRESOLVED || (this == UNSUPPORTED && entry.usage.problem in setOf(
-                ModelProblem.UNSUPPORTED_ARCHITECTURE,
-                ModelProblem.UNSUPPORTED_FORMAT,
-                ModelProblem.INCOMPATIBLE_QUANTIZATION,
-                ModelProblem.RUNTIME_UNAVAILABLE,
-            ))
+            return when (this) {
+                UNRESOLVED -> true
+                UNSUPPORTED -> entry.usage.problem.unsupported
+                INCOMPLETE -> entry.usage.problem.incomplete
+                else -> false
+            }
         }
         val result = performance[(entry as ManagedModelEntry.Resolved).usage.descriptor.modelId]
         return when (this) {
-            TESTED -> result?.rtf != null && !result.failed
+            TESTED -> VoiceTestFilter.WORKING.matches(result)
             FAST -> result?.fasterThanRealtime == true
-            FAILED -> result?.failed == true
-            UNTESTED -> result?.rtf == null && result?.failed != true
+            FAILED -> VoiceTestFilter.FAILED.matches(result)
+            UNTESTED -> VoiceTestFilter.UNTESTED.matches(result)
+            NOT_BENCHMARKED -> VoiceTestFilter.NOT_BENCHMARKED.matches(result)
             else -> false
+        }
+    }
+}
+
+@Composable
+private fun SynthesisDetails(usage: ModelUsage, performance: ModelPerformance) {
+    val date = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
+    usage.descriptor.voices.forEach { voice ->
+        val evidence = performance.evidence[voice.id] ?: return@forEach
+        if (evidence.latestSuccess != null || evidence.latestFailure != null) {
+            Text(voice.name, style = MaterialTheme.typography.labelMedium)
+            listOfNotNull(evidence.latestSuccess, evidence.latestFailure).forEach {
+                SupportingText(observationLabel(it, date))
+            }
+        }
+    }
+}
+
+private fun observationLabel(observation: SynthesisObservation, date: DateFormat): String {
+    val settings = observation.parameters.entries.joinToString(", ") { (name, value) -> "$name=$value" }
+    return listOfNotNull(
+        observation.failure?.label ?: "Generated successfully",
+        observation.operation.lowercase().replaceFirstChar { it.titlecase() },
+        date.format(Date(observation.timestampMillis)),
+        observation.language,
+        settings.takeIf(String::isNotBlank),
+    ).joinToString(" · ")
+}
+
+@Composable
+private fun ManagedModelIdentity(name: String, metadata: String, status: String, modifier: Modifier = Modifier) {
+    Column(modifier.semantics(mergeDescendants = true) {}) {
+        Text(name, style = MaterialTheme.typography.titleSmall.copy(lineBreak = LineBreak.Paragraph))
+        SupportingText(metadata)
+        SupportingText(status)
+    }
+}
+
+@Composable
+private fun SystemProviderRow(usage: ModelUsage, performance: ModelPerformance?) {
+    val descriptor = usage.descriptor
+    var showVoices by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        ManagedModelIdentity(descriptor.displayName, "Android-managed storage", performance?.label() ?: "Untested")
+        TextButton(onClick = { showVoices = true }) { Text("View ${descriptor.voices.size} voices") }
+    }
+    if (showVoices) InventorySheet(descriptor.displayName, { showVoices = false }) {
+        var query by rememberSaveable { mutableStateOf("") }
+        val voices = remember(query, descriptor.voices) {
+            descriptor.voices.filter { it.name.contains(query, true) || it.id.contains(query, true) || it.language.contains(query, true) }
+        }
+        InventorySearch(query, { query = it }, "Search voices")
+        LazyColumn(Modifier.weight(1f, fill = false)) {
+            if (voices.isEmpty()) item { Text("No voices match your search.") }
+            items(voices, key = { it.id }) { voice ->
+                androidx.compose.material3.ListItem(
+                    headlineContent = { Text(voice.name) },
+                    supportingContent = {
+                        Text(listOf(performance?.label(voice.id) ?: "Untested", voice.language.takeIf { voice.languageKnown } ?: "Language unknown")
+                            .joinToString(" · "))
+                    },
+                    modifier = Modifier.semantics(mergeDescendants = true) {},
+                )
+            }
         }
     }
 }
@@ -585,9 +687,10 @@ private fun ModelUsageRow(
     performance: ModelPerformance?,
     disambiguate: Boolean,
     isDeleting: Boolean,
+    canChangeFiles: Boolean,
     onDelete: () -> Unit,
 ) {
-    var showDetails by remember { mutableStateOf(false) }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
 
@@ -597,27 +700,23 @@ private fun ModelUsageRow(
             // nodes announce as ONE TalkBack stop instead of up to three, while the trailing "More
             // actions" IconButton (or the delete spinner) stays a separate, individually reachable node.
             Column(modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(usage.descriptor.displayName, style = MaterialTheme.typography.titleSmall)
-                Text(
+                ManagedModelIdentity(
+                    usage.descriptor.displayName,
                     metadataLine(usage, peakRamBytes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    performance?.label() ?: "Untested",
                 )
                 val fileFormats = remember(usage.descriptor.assetPaths) {
                     usage.descriptor.assetPaths.values.map { it.substringAfterLast('.', missingDelimiterValue = "").uppercase() }
                         .filter { it in MODEL_EXTENSIONS }.distinct().map { if (it == "LITERTLM") "LiteRT-LM" else it }
                 }
                 SupportingText(listOf("Engine ${usage.descriptor.engineId}").plus(fileFormats).joinToString(" · "))
-                SupportingText(performance?.label() ?: "Untested")
                 // Only shown for a name that collides with another row: the unique folder id tells them apart.
                 facts?.hfRepoId?.let { SupportingText(it) }
                 if (disambiguate) {
                     Text(
                         usage.descriptor.modelId,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Paragraph),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -627,6 +726,7 @@ private fun ModelUsageRow(
                 ModelRowOverflow(
                     repoId = facts?.hfRepoId,
                     detailsShown = showDetails,
+                    canChangeFiles = canChangeFiles,
                     onToggleDetails = { showDetails = !showDetails },
                     onOpenHf = { facts?.hfRepoId?.let { uriHandler.openUri(HfEndpoints.modelPageUrl(it)) } },
                     onDelete = { confirmDelete = true },
@@ -637,11 +737,13 @@ private fun ModelUsageRow(
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         if (showDetails) {
+            SupportingText(usage.descriptor.modelId)
             usage.descriptor.source?.let { source ->
                 SupportingText("Revision ${source.revision}")
                 source.variant?.let { SupportingText("Variant $it") }
             }
             ModelFactsBlock(facts)
+            if (performance != null) SynthesisDetails(usage, performance)
         }
     }
 
@@ -664,7 +766,7 @@ private fun metadataLine(
     peakRamBytes: Long?,
 ): String =
     listOfNotNull(
-        originLabel(usage.descriptor.origin),
+        modelOrigin(usage.descriptor.manualImport, usage.descriptor.source?.repoId, usage.descriptor.origin),
         ByteFormat.format(usage.sizeBytes),
         // Always an estimate now (the a-priori per-engine figure), so it says so - the previous number
         // was silently a whole-process measurement for benchmarked models (issue #123).
@@ -676,6 +778,7 @@ private fun metadataLine(
 private fun ModelRowOverflow(
     repoId: String?,
     detailsShown: Boolean,
+    canChangeFiles: Boolean,
     onToggleDetails: () -> Unit,
     onOpenHf: () -> Unit,
     onDelete: () -> Unit,
@@ -703,7 +806,8 @@ private fun ModelRowOverflow(
                 )
             }
             DropdownMenuItem(
-                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                text = { Text("Delete", color = if (canChangeFiles) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) },
+                enabled = canChangeFiles,
                 onClick = {
                     expanded = false
                     onDelete()
@@ -723,7 +827,7 @@ private fun DeleteConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete model?") },
-        text = { Text("Remove \"$name\" and its files from this device? You can download it again later.") },
+        text = { Text("Remove \"$name\" and its files from this device?") },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Delete", color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
@@ -753,7 +857,7 @@ private fun paramCountLine(facts: ManageModelFacts): String? {
 
 private fun realtimeLine(facts: ManageModelFacts): String? {
     val multiple = facts.realtimeMultiple?.takeIf { it.isFinite() && it > 0.0 } ?: return null
-    val label = if (facts.realtimeIsMeasured) "engine benchmark average" else "estimate"
+    val label = if (facts.realtimeIsMeasured) "default-voice benchmark" else "estimate"
     val speed = if (multiple < 0.05) "<0.1" else "%.1f".format(multiple)
     return "${speed}× real time ($label)"
 }
@@ -779,10 +883,11 @@ private fun UnresolvedUsageRow(
     selectableEngines: List<SelectableEngine>,
     isDeleting: Boolean,
     isAssigning: Boolean,
+    canChangeFiles: Boolean,
     onDelete: () -> Unit,
     onAssignEngine: (engineId: String) -> Unit,
 ) {
-    var showDetails by remember { mutableStateOf(false) }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     Panel {
         Row(
@@ -797,26 +902,29 @@ private fun UnresolvedUsageRow(
                     contentDescription = "Select ${unresolved.source?.repoId ?: unresolved.bundleId}"
                 },
             )
-            // Same mergeDescendants reasoning as ModelUsageRow above: one announced block for the
-            // bundle's own three lines, Delete stays its own reachable node.
-            Column(modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(unresolved.source?.repoId ?: unresolved.bundleId, style = MaterialTheme.typography.titleSmall)
-                SupportingText("${ByteFormat.format(unresolved.sizeBytes)} stored locally")
-                SupportingText(unresolved.problem.label)
-            }
-            DeleteControl(isDeleting) { confirmDelete = true }
+            ManagedModelIdentity(
+                unresolved.source?.repoId ?: unresolved.bundleId,
+                "${modelOrigin(unresolved.manualImport, unresolved.source?.repoId)} · ${ByteFormat.format(unresolved.sizeBytes)}",
+                unresolved.problem.label,
+                Modifier.weight(1f),
+            )
+            DeleteControl(isDeleting, canChangeFiles) { confirmDelete = true }
         }
         FlowRow {
-            EngineAssignmentControl(selectableEngines, isAssigning, onAssignEngine)
+            EngineAssignmentControl(selectableEngines, isAssigning, canChangeFiles, onAssignEngine)
             TextButton(onClick = { showDetails = !showDetails }) { Text(if (showDetails) "Hide details" else "Details") }
         }
-        if (showDetails) SelectionContainer {
-            Column {
-                unresolved.source?.let { source ->
-                    SupportingText("Revision ${source.revision}")
-                    source.variant?.let { SupportingText("Variant $it") }
+        if (showDetails) {
+            SupportingText(unresolved.problem.troubleshooting())
+            ModelFileReferenceAction()
+            SelectionContainer {
+                Column {
+                    unresolved.source?.let { source ->
+                        SupportingText("Revision ${source.revision}")
+                        source.variant?.let { SupportingText("Variant $it") }
+                    }
+                    SupportingText(unresolved.reason)
                 }
-                SupportingText(unresolved.reason)
             }
         }
     }
@@ -838,6 +946,7 @@ private fun UnresolvedUsageRow(
 private fun EngineAssignmentControl(
     selectableEngines: List<SelectableEngine>,
     isAssigning: Boolean,
+    canChangeFiles: Boolean,
     onAssignEngine: (engineId: String) -> Unit,
 ) {
     if (selectableEngines.isEmpty()) return
@@ -849,21 +958,17 @@ private fun EngineAssignmentControl(
         return
     }
 
-    var menuExpanded by remember { mutableStateOf(false) }
-    Row {
-        TextButton(onClick = { menuExpanded = true }) { Text("Configure engine") }
-        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-            selectableEngines.forEach { engine ->
-                DropdownMenuItem(
-                    text = { Text(engine.displayName) },
-                    onClick = {
-                        menuExpanded = false
-                        onAssignEngine(engine.id)
-                    },
-                )
-            }
-        }
-    }
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { menuExpanded = true }, enabled = canChangeFiles) { Text("Configure engine") }
+    if (menuExpanded && canChangeFiles) SearchableOptions<SelectableEngine?>(
+        title = "Choose engine",
+        options = selectableEngines,
+        selected = null,
+        label = { it?.displayName.orEmpty() },
+        searchText = { "${it?.id.orEmpty()} ${it?.displayName.orEmpty()}" },
+        onDismiss = { menuExpanded = false },
+        onSelect = { engine -> engine?.let { onAssignEngine(it.id) } },
+    )
 }
 
 // A warning shown ONLY when the model genuinely can't physically fit this device - its estimated peak
@@ -878,19 +983,22 @@ private fun wontFitWarning(peakRamBytes: Long?, totalRamBytes: Long): String? {
 }
 
 @Composable
-private fun DeleteControl(isDeleting: Boolean, onDelete: () -> Unit) {
+private fun DeleteControl(isDeleting: Boolean, enabled: Boolean, onDelete: () -> Unit) {
     if (isDeleting) {
         CircularProgressIndicator(modifier = Modifier.size(24.dp))
         return
     }
-    OutlinedButton(onClick = onDelete) { Text("Delete") }
+    OutlinedButton(onClick = onDelete, enabled = enabled) { Text("Delete") }
 }
 
-private fun originLabel(origin: Origin): String =
-    when (origin) {
-        Origin.BUILT_IN -> "Built-in"
-        Origin.SIDELOADED -> "Sideloaded"
-    }
+private fun originLabel(origin: Origin): String = origin.label
+
+private fun modelOrigin(manualImport: Boolean, repo: String?, origin: Origin? = null): String = when {
+    manualImport -> "Manual import"
+    repo != null -> "Hugging Face"
+    origin == Origin.SIDELOADED -> "Manually assigned engine"
+    else -> "Local files · Origin unknown"
+}
 
 /**
  * A plain-text listing of the downloaded models for the "Copy list" button (issue #98, extending
@@ -903,7 +1011,7 @@ private fun originLabel(origin: Origin): String =
  * state into that call - no model fact is re-hardcoded here (CLAUDE.md rule 1).
  */
 private fun buildModelListText(state: ModelManagementViewModel.UiState): String {
-    val resolved = state.usage.map { ExportableModel.from(it, state.factsByModelId[it.descriptor.modelId]) }
+    val resolved = state.usage.filterNot { it.descriptor.systemManaged }.map { ExportableModel.from(it, state.factsByModelId[it.descriptor.modelId]) }
     return ModelListExport.build(resolved, state.unresolved)
 }
 

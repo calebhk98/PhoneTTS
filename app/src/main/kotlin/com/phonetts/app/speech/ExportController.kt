@@ -1,5 +1,9 @@
 package com.phonetts.app.speech
 
+import com.phonetts.core.audio.InvalidSpeechException
+import com.phonetts.core.metrics.BenchmarkProfile
+import com.phonetts.core.metrics.SynthesisContext
+import com.phonetts.core.metrics.SynthesisOperation
 import com.phonetts.app.diagnostics.persistFailure
 import com.phonetts.app.AppGraph
 import com.phonetts.core.audio.export.AudioEncoder
@@ -50,6 +54,7 @@ class ExportController(
         transforms: TransformChain,
         documentId: String,
         output: OutputStream,
+        onSentence: (Int) -> Unit = {},
         onResult: (ExportResult) -> Unit,
     ) {
         if (descriptor == null || text.isBlank()) {
@@ -64,9 +69,11 @@ class ExportController(
                 // including a switchTo()/engine-load failure before any audio is even generated.
                 output.use {
                     val tracked =
-                        graph.engineManager.synthesizeWithPositions(descriptor, voiceId, text, params)
+                        graph.engineManager.synthesizeWithPositions(descriptor, voiceId, text, params, operation = SynthesisOperation.EXPORT)
                             .requirePositionedSpeechPcm().map { chunk ->
-                                chunksDone = chunk.sentenceIndex + 1
+                                val next = chunk.sentenceIndex + 1
+                                if (next != chunksDone) onSentence(next)
+                                chunksDone = next
                                 chunk.samples
                             }
                     withContext(Dispatchers.IO) { format.encode(tracked, descriptor.sampleRate, it, transforms) }
@@ -95,9 +102,13 @@ class ExportController(
     ): Result<RtfResult> =
         runCatching {
             withContext(Dispatchers.IO) {
-                graph.engineManager.withInference(descriptor, voiceId) { engine ->
-                    RtfEstimator.estimate(engine, voiceId, params, VOICE_SAMPLE_PHRASE, descriptor.sampleRate).also {
-                        check(it.isPlausibleSpeech) { "The voice generated only ${it.audioSecondsProduced} seconds of audio" }
+                val profile = BenchmarkProfile.forVoice(descriptor, voiceId, params)
+                val context = SynthesisContext.of(descriptor, voiceId, SynthesisOperation.PREVIEW, params)
+                graph.engineManager.withSynthesis(descriptor, context) { engine ->
+                    RtfEstimator.estimate(engine, voiceId, params, profile.text, descriptor.sampleRate).also {
+                        if (!it.isPlausibleSpeech || it.audioSecondsProduced < profile.minimumAudioSeconds) {
+                            throw InvalidSpeechException("The voice generated only ${it.audioSecondsProduced} seconds of audio")
+                        }
                     }
                 }
             }
@@ -135,7 +146,7 @@ class ExportController(
             val output = sink.create(sampleBaseName(descriptor)) ?: error("could not create file")
             output.use {
                 withContext(Dispatchers.IO) {
-                    val audio = graph.engineManager.synthesize(descriptor, voiceId, VOICE_SAMPLE_PHRASE, params).requireSpeechPcm()
+                    val audio = graph.engineManager.synthesize(descriptor, voiceId, VOICE_SAMPLE_PHRASE, params, operation = SynthesisOperation.PREVIEW).requireSpeechPcm()
                     format.encode(audio, descriptor.sampleRate, it)
                 }
             }

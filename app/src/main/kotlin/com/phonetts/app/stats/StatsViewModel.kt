@@ -1,5 +1,11 @@
 package com.phonetts.app.stats
 
+import com.phonetts.app.ui.pickers.ModelPerformance
+import com.phonetts.core.model.ModelProblem
+import com.phonetts.app.ui.pickers.modelPerformance
+import com.phonetts.core.metrics.SynthesisHistory
+import com.phonetts.core.metrics.BenchmarkTestContext
+import kotlinx.coroutines.Job
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.phonetts.core.download.hf.DiagnosticsEntry
@@ -21,6 +27,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class InventoryMark(val label: String, val removalLabel: String) {
+    FAVORITE_VOICES("Favorite voices", "Remove favorite"),
+    FAVORITE_MODELS("Favorite models", "Remove favorite"),
+    FLAGGED_MODELS("Flagged models", "Clear flag"),
+}
+
+data class MarkedItem(val modelId: String, val name: String, val voiceId: String? = null, val detail: String? = null)
+
 /** One row of the "most-played models" list - a model id paired with the best display name we have
  * for it right now, and how many times it has been played back. [displayName] falls back to the raw
  * [modelId] when the model is no longer installed (never fabricated - it is exactly what the catalog
@@ -37,8 +51,10 @@ data class ModelPlayRow(
 data class ModelStorageRow(
     val modelId: String,
     val displayName: String,
-    val sizeBytes: Long,
+    val sizeBytes: Long?,
     val observedPeakRamBytes: Long?,
+    val performance: ModelPerformance? = null,
+    val problem: ModelProblem? = null,
 )
 
 /** One engine's persisted real-time-factor history on this device (issue #39) - oldest and newest
@@ -49,10 +65,11 @@ data class BenchmarkTrendRow(
     val engineId: String,
     val displayName: String,
     val sampleCount: Int,
-    val firstRealTimeFactor: Double,
-    val latestRealTimeFactor: Double,
+    val firstRealTimeFactor: Double?,
+    val latestRealTimeFactor: Double?,
     val latestAttemptFailed: Boolean = false,
     val latestSuccessMillis: Long = 0L,
+    val test: BenchmarkTestContext? = null,
 )
 
 /** A compact summary of the persisted download-diagnostics log (issue: "download health") - counts
@@ -61,6 +78,7 @@ data class DownloadHealthState(
     val failureCount: Int,
     val noEngineYetCount: Int,
     val recent: List<DiagnosticsEntry>,
+    val counts: Map<String, Int> = emptyMap(),
 )
 
 /**
@@ -86,6 +104,7 @@ class StatsViewModel(
     private val favoritesStore: FavoritesStore,
     private val downloadDiagnosticsLog: DownloadDiagnosticsLog,
     private val deviceName: String,
+    private val synthesisHistory: SynthesisHistory? = null,
 ) : ViewModel() {
     data class UiState(
         val loading: Boolean = true,
@@ -94,11 +113,13 @@ class StatsViewModel(
         val topPlayedModels: List<ModelPlayRow> = emptyList(),
         // --- Models & storage ------------------------------------------------------------------
         val modelCount: Int = 0,
+        val systemProviderCount: Int = 0,
         val totalStorageBytes: Long = 0L,
         val modelStorageRows: List<ModelStorageRow> = emptyList(),
         val favoriteVoiceCount: Int = 0,
         val favoriteModelCount: Int = 0,
         val flaggedModelCount: Int = 0,
+        val marks: Map<InventoryMark, List<MarkedItem>> = emptyMap(),
         // --- Benchmarks --------------------------------------------------------------------------
         val benchmarkTrends: List<BenchmarkTrendRow> = emptyList(),
         // --- Downloads ---------------------------------------------------------------------------
@@ -113,17 +134,33 @@ class StatsViewModel(
     private val mutableState = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = mutableState.asStateFlow()
 
+    private var refreshJob: Job? = null
+
     init {
-        refresh()
+        viewModelScope.launch { benchmarkHistory.revision.collect { refresh() } }
     }
 
     /** Re-reads every backing seam. Call when the screen is shown - stats can change from other
      * screens (a generation, a playback, a new download) while this one isn't visible. */
     fun refresh() {
         mutableState.update { it.copy(loading = true) }
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             val next = withContext(Dispatchers.IO) { load() }
             mutableState.value = next.copy(loading = false)
+        }
+    }
+
+    fun removeMark(kind: InventoryMark, item: MarkedItem) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                when (kind) {
+                    InventoryMark.FAVORITE_VOICES -> favoritesStore.setFavoriteVoice(item.modelId, requireNotNull(item.voiceId), false)
+                    InventoryMark.FAVORITE_MODELS -> favoritesStore.setFavoriteModel(item.modelId, false)
+                    InventoryMark.FLAGGED_MODELS -> favoritesStore.unflagModel(item.modelId)
+                }
+            }
+            refresh()
         }
     }
 
@@ -131,20 +168,26 @@ class StatsViewModel(
         val usage = usageStats.snapshot()
         val modelUsage = modelManager.usage()
         val nameForModelId = modelUsage.associate { it.descriptor.modelId to it.descriptor.displayName }
+        val descriptors = modelUsage.associate { it.descriptor.modelId to it.descriptor }
+        val unresolved = modelManager.unresolvedUsage().filterNot { it.bundleId in nameForModelId }
 
         val topPlayed =
             usage.playCountsDescending.take(MAX_TOP_PLAYED_ROWS).map { (modelId, count) ->
                 ModelPlayRow(modelId, nameForModelId[modelId] ?: modelId, count)
             }
 
+        val performance = benchmarkHistory.modelPerformance(modelUsage.map { it.descriptor }, deviceName, synthesisHistory)
         val storageRows =
             modelUsage.map { row ->
                 ModelStorageRow(
                     modelId = row.descriptor.modelId,
                     displayName = row.descriptor.displayName,
-                    sizeBytes = row.sizeBytes,
+                    sizeBytes = row.storageBytes,
                     observedPeakRamBytes = resourceUsageStore.observedPeakRam(row.descriptor.modelId),
+                    performance = performance[row.descriptor.modelId],
                 )
+            } + unresolved.map {
+                ModelStorageRow(it.bundleId, it.source?.repoId ?: it.bundleId, it.sizeBytes, null, problem = it.problem)
             }
 
         val attributed = modelUsage.mapNotNull { usage ->
@@ -154,7 +197,12 @@ class StatsViewModel(
         val currentKeys = modelUsage.map { ModelBenchmark.key(it.descriptor) }.toSet()
         val legacy = benchmarkHistory.allKeys().mapNotNull { (key, device) ->
             if (device != deviceName || key in currentKeys) return@mapNotNull null
-            val label = if (ModelBenchmark.isModelSeries(key)) "Older installation · ${key.takeLast(8)}" else "$key · Legacy engine history"
+            val test = benchmarkHistory.history(key, device).lastOrNull()?.test ?: benchmarkHistory.failureTest(key, device)
+            val label = when {
+                test != null -> "${test.modelId} · ${test.profile} · ${key.takeLast(8)}"
+                ModelBenchmark.isModelSeries(key) -> "Older benchmark series · ${key.takeLast(8)}"
+                else -> "$key · Legacy engine history"
+            }
             trendRowFor(key, label)
         }
         val trends = attributed + legacy
@@ -165,18 +213,34 @@ class StatsViewModel(
                 failureCount = diagnostics.count { it.kind == DiagnosticsKind.FAILURE },
                 noEngineYetCount = diagnostics.count { it.kind == DiagnosticsKind.NO_ENGINE_YET },
                 recent = diagnostics.take(MAX_RECENT_DOWNLOAD_ISSUES),
+                counts = diagnostics.groupingBy { it.statusLabel }.eachCount(),
             )
+
+        val marks = mapOf(
+            InventoryMark.FAVORITE_VOICES to favoritesStore.favoriteVoices().map { ref ->
+                val name = descriptors[ref.modelId]?.voices?.firstOrNull { it.id == ref.voiceId }?.name ?: ref.voiceId
+                MarkedItem(ref.modelId, name, ref.voiceId, nameForModelId[ref.modelId] ?: ref.modelId)
+            },
+            InventoryMark.FAVORITE_MODELS to favoritesStore.favoriteModels().map {
+                MarkedItem(it, nameForModelId[it] ?: it)
+            },
+            InventoryMark.FLAGGED_MODELS to favoritesStore.flaggedModels().map {
+                MarkedItem(it.modelId, nameForModelId[it.modelId] ?: it.modelId, detail = it.reason)
+            },
+        )
 
         return UiState(
             loading = false,
             usage = usage,
             topPlayedModels = topPlayed,
-            modelCount = modelUsage.size,
-            totalStorageBytes = modelManager.totalBytes(),
+            modelCount = storageRows.count { it.sizeBytes != null },
+            systemProviderCount = storageRows.count { it.sizeBytes == null },
+            totalStorageBytes = storageRows.sumOf { it.sizeBytes ?: 0L },
             modelStorageRows = storageRows,
-            favoriteVoiceCount = favoritesStore.favoriteVoices().size,
-            favoriteModelCount = favoritesStore.favoriteModels().size,
-            flaggedModelCount = favoritesStore.flaggedModels().size,
+            favoriteVoiceCount = marks.getValue(InventoryMark.FAVORITE_VOICES).size,
+            favoriteModelCount = marks.getValue(InventoryMark.FAVORITE_MODELS).size,
+            flaggedModelCount = marks.getValue(InventoryMark.FLAGGED_MODELS).size,
+            marks = marks,
             benchmarkTrends = trends,
             downloadHealth = downloadHealth,
         )
@@ -191,15 +255,18 @@ class StatsViewModel(
     ): BenchmarkTrendRow? {
         if (deviceName.isBlank()) return null
         val history: List<BenchmarkRecord> = benchmarkHistory.history(engineId, deviceName)
-        if (history.isEmpty()) return null
+        val outcome = benchmarkHistory.outcome(engineId, deviceName)
+        if (history.isEmpty() && !outcome.failed) return null
+        val latest = history.lastOrNull()
         return BenchmarkTrendRow(
             engineId = engineId,
             displayName = displayName,
             sampleCount = history.size,
-            firstRealTimeFactor = history.first().realTimeFactor,
-            latestRealTimeFactor = history.last().realTimeFactor,
-            latestAttemptFailed = benchmarkHistory.latestAttemptFailed(engineId, deviceName),
-            latestSuccessMillis = history.last().timestampMillis,
+            firstRealTimeFactor = history.firstOrNull()?.realTimeFactor,
+            latestRealTimeFactor = latest?.realTimeFactor,
+            latestAttemptFailed = outcome.failed,
+            latestSuccessMillis = latest?.timestampMillis ?: 0L,
+            test = latest?.test ?: benchmarkHistory.failureTest(engineId, deviceName),
         )
     }
 

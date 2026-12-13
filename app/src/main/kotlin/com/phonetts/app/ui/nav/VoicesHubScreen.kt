@@ -79,7 +79,7 @@ fun VoicesHubScreen(
                 tabState.SaveableStateProvider(selectedTab.name) {
                     when (selectedTab) {
                         VoicesTab.BROWSE -> BrowseTabContent(graph, ttsViewModel) { onSelectTab(VoicesTab.DOWNLOADED) }
-                        VoicesTab.DOWNLOADED -> DownloadedTabContent(graph, ttsViewModel, onSelectTab)
+                        VoicesTab.DOWNLOADED -> DownloadedTabContent(graph, ttsViewModel, onSelectTab, onOpenBenchmarks)
                         VoicesTab.MIX -> MixTabContent(graph, ttsViewModel)
                         VoicesTab.COMPARE -> CompareTabContent(graph, ttsViewModel, onOpenBenchmarks)
                     }
@@ -185,6 +185,7 @@ private fun DownloadedTabContent(
     graph: AppGraph,
     ttsViewModel: TtsViewModel,
     onSelectTab: (VoicesTab) -> Unit,
+    onOpenBenchmarks: (() -> Unit)?,
 ) {
     val manageViewModel: ModelManagementViewModel = viewModel(
         factory = viewModelFactory {
@@ -197,19 +198,25 @@ private fun DownloadedTabContent(
                     benchmarkHistory = graph.benchmarkHistory,
                     deviceName = graph.deviceName,
                     catalogRevision = graph.catalog.revision,
-                    transferModelBackup = { uri, restore ->
-                        if (restore) graph.modelBackup.restore(uri) else graph.modelBackup.export(uri)
+                    synthesisHistory = graph.synthesisHistory,
+                    sessionState = graph.sessionState,
+                    transferModelBackup = { uri, restore, control, progress ->
+                        if (restore) graph.modelBackup.restore(uri, control, progress) else graph.modelBackup.export(uri, control, progress)
                     },
                 )
             }
         },
     )
     DisposableEffect(manageViewModel) { onDispose { ttsViewModel.refreshModels() } }
+    val ttsState by ttsViewModel.state.collectAsState()
     ModelManagementScreen(
         viewModel = manageViewModel,
         onBrowseHuggingFace = { onSelectTab(VoicesTab.BROWSE) },
         onImportFolder = ttsViewModel::sideloadFolder,
         onImportFiles = ttsViewModel::sideloadFiles,
+        onOpenBenchmarks = onOpenBenchmarks,
+        importStatus = ttsState.modelImportStatus,
+        importing = ttsState.importingModel,
     )
 }
 

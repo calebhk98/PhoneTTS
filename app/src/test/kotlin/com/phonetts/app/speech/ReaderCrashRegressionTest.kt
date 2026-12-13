@@ -11,10 +11,13 @@ import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.VoiceEngine
 import com.phonetts.core.testing.FakeEngine
 import com.phonetts.core.testing.testDescriptor
+import com.phonetts.core.audio.AudioSink
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -83,6 +86,55 @@ class ReaderCrashRegressionTest {
             owner.cancel()
             graph.engineManager.unloadCurrent()
             graph.engineRegistry.unregister(engine.id)
+        }
+    }
+
+    @Test
+    fun partialEstimateBecomesExactAndUsesTheAppliedTempo() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<PhoneTtsApplication>()
+        val graph = app.graph
+        val model = testDescriptor("timed-reader", "timed-reader", sampleRate = 1000)
+        graph.documentLibrary.add("timed-reader-doc", "First paragraph. Second paragraph.", 1)
+        val gate = CompletableDeferred<Unit>()
+        val engine = object : VoiceEngine by FakeEngine(model.engineId) {
+            override fun synthesize(text: String, voiceId: String, params: SynthesisParams) = flow {
+                emit(FloatArray(1000) { 0.2f })
+                gate.await()
+                emit(FloatArray(1000) { 0.2f })
+            }
+        }
+        val sink = object : AudioSink {
+            override fun onFormat(sampleRate: Int) = Unit
+            override fun onChunk(samples: FloatArray) = Unit
+            override fun onEnd() = Unit
+        }
+        graph.engineRegistry.register(engine)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = ReaderPlaybackController(graph, SpeechPlayer(), scope, GenerationNotifier(app))
+        try {
+            controller.playFrom(
+                ReaderPlaybackController.Selection(model, "v0", "First paragraph. Second paragraph.", emptyMap(), false),
+                0, "timed-reader-doc", sink, onEngineLoaded = {}, onModelLoaded = {}, tempoFactor = 2f,
+            )
+            val partial = withTimeout(10_000) { controller.state.first { it.bufferedMillis > 0 } }
+            assertTrue(partial.generating)
+            assertTrue(!partial.playbackTotalExact)
+            assertEquals(500L, partial.bufferedMillis)
+            gate.complete(Unit)
+            val complete = withTimeout(10_000) { controller.state.first { it.playbackTotalExact && it.playbackCompleted } }
+            assertEquals(1000L, complete.playbackTotalMillis)
+            assertEquals(1000L, complete.playbackElapsedMillis)
+            withTimeout(10_000) {
+                while (graph.documentLibrary.metaFor("timed-reader-doc")?.lastReadAtMillis == null) delay(25)
+            }
+            val position = graph.documentMemory.resume("timed-reader-doc")
+            assertEquals(0, position?.sentenceIndex)
+            assertEquals("v0", position?.voiceId)
+        } finally {
+            gate.complete(Unit)
+            controller.abandon(null, null, 1f, null)
+            scope.cancel()
+            graph.engineManager.unloadCurrent()
         }
     }
 

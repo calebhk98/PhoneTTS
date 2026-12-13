@@ -25,7 +25,8 @@ class DirectoryBundleReader(
             allFiles.any {
                 it.name.endsWith(DOWNLOAD_SUFFIX) && it.name != ModelSource.FILE_NAME + DOWNLOAD_SUFFIX
             }
-        val files = allFiles.filter { it != sourceFile && !it.name.endsWith(DOWNLOAD_SUFFIX) }
+        val importMarker = root.resolve(MANUAL_IMPORT_MARKER)
+        val files = allFiles.filter { it != sourceFile && it != importMarker && !it.name.endsWith(DOWNLOAD_SUFFIX) }
         val names = files.map { it.relativeName(root) }.toSet()
         val sideFiles =
             files
@@ -38,6 +39,7 @@ class DirectoryBundleReader(
             sideFiles = sideFiles,
             rootPath = root.absolutePath,
             source = source,
+            manualImport = importMarker.isFile,
             hasPendingDownload = staged || (source != null && files.isEmpty()),
         )
     }
@@ -53,6 +55,7 @@ class DirectoryBundleReader(
     private fun File.relativeName(root: File): String = relativeTo(root).path.replace(File.separatorChar, '/')
 
     companion object {
+        const val MANUAL_IMPORT_MARKER = ".phonetts-manual-import"
         const val DOWNLOAD_SUFFIX = ".phonetts-download"
         const val DEFAULT_MAX_SIDE_FILE_BYTES = 1_000_000L
         private val WEIGHT_EXTENSIONS = setOf("onnx", "bin", "npz", "pt", "pth", "safetensors", "litertlm")

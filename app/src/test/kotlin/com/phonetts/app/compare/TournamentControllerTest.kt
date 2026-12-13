@@ -236,6 +236,33 @@ class TournamentControllerTest {
         run.controller.stop()
     }
 
+    @Test
+    fun priorModelFlagsStayHiddenAndEntryFlagsCommitAfterReveal() = runTest {
+        val run = Fixture(backgroundScope, StandardTestDispatcher(testScheduler), 2) { validAudio() }
+        val favorites = run.favorites
+        favorites.flagModel("a", "Existing private reason", 1)
+        run.controller.start()
+        runCurrent()
+
+        assertTrue(run.state.canPick)
+        assertFalse(run.state.slot1Flagged)
+        assertFalse(run.state.slot2Flagged)
+        val slot = if (run.state.slot1Id == run.state.roster.first { it.descriptor.modelId == "b" }.id) 1 else 2
+        run.controller.flagSlot(slot)
+        assertFalse(FavoritesStore(run.store).isFlagged("b"))
+        assertTrue(if (slot == 1) run.state.slot1Flagged else run.state.slot2Flagged)
+        run.controller.flagSlot(slot)
+        assertFalse(if (slot == 1) run.state.slot1Flagged else run.state.slot2Flagged)
+        run.controller.flagSlot(slot)
+        run.controller.pickWinner(1)
+        runCurrent()
+
+        assertTrue(run.state.complete)
+        assertEquals(listOf("b"), run.state.flaggedReview.map { it.modelId })
+        assertTrue(FavoritesStore(run.store).isFlagged("a"))
+        assertTrue(FavoritesStore(run.store).isFlagged("b"))
+    }
+
     private class Fixture(
         scope: CoroutineScope,
         ioDispatcher: CoroutineDispatcher,
@@ -245,6 +272,7 @@ class TournamentControllerTest {
         audio: (String) -> Flow<FloatArray>,
     ) {
         val store = InMemoryDurableStore()
+        val favorites = FavoritesStore(store)
         val played = mutableListOf<GeneratedAudio>()
         val playbackStarts = mutableListOf<Int>()
         val pauses = mutableListOf<Boolean>()
@@ -274,7 +302,7 @@ class TournamentControllerTest {
             currentState = { state },
             update = { state = it(state) },
             errorLog = DurableErrorLog(store),
-            favorites = FavoritesStore(store),
+            favorites = favorites,
             modelLabel = { it },
             deleteModel = { error("unexpected delete") },
             random = Random(0),

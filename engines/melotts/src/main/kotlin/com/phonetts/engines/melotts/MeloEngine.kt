@@ -93,7 +93,7 @@ internal class MeloEngine(
         val metadata = bundle.sideFile(METADATA_FILE)?.let(MeloMetadata::parse)
         val voices =
             metadata?.let(::buildVoices)?.takeIf { it.isNotEmpty() }
-                ?: listOf(Voice(DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, DEFAULT_LANGUAGE))
+                ?: listOf(Voice(DEFAULT_VOICE_ID, DEFAULT_VOICE_NAME, DEFAULT_LANGUAGE, languageKnown = false))
 
         val paths = assetPaths(rootPath, modelFile)
         val descriptor = buildDescriptor(bundle.id, voices, Origin.SIDELOADED, paths, metadata)
@@ -218,7 +218,10 @@ internal class MeloEngine(
         val language = metadata.languageCode ?: DEFAULT_LANGUAGE
         val count = metadata.nSpeakers?.takeIf { it > 0 } ?: 1
         return (0 until count).map { index ->
-            Voice(id = index.toString(), name = "Speaker ${index + 1}", language = language)
+            Voice(
+                id = index.toString(), name = "Speaker ${index + 1}", language = language,
+                languageKnown = metadata.languageCode != null,
+            )
         }
     }
 

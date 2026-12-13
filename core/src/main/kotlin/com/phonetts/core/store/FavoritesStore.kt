@@ -60,6 +60,8 @@ class FavoritesStore(
     private val maxPerList: Int = DEFAULT_MAX_PER_LIST,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+
+    @Volatile
     private var state: FavoritesState = load()
 
     // --- Favorite voices (modelId + voiceId), issue #119 -----------------------------------------
@@ -74,6 +76,7 @@ class FavoritesStore(
     fun favoriteVoices(): List<FavoriteVoiceRef> = state.voices
 
     /** Adds or removes the `(modelId, voiceId)` voice favorite. Idempotent. */
+    @Synchronized
     fun setFavoriteVoice(
         modelId: String,
         voiceId: String,
@@ -85,6 +88,7 @@ class FavoritesStore(
     }
 
     /** Flips the voice favorite and returns the new state (true = now favorited). */
+    @Synchronized
     fun toggleFavoriteVoice(
         modelId: String,
         voiceId: String,
@@ -103,6 +107,7 @@ class FavoritesStore(
     fun favoriteModels(): List<String> = state.models
 
     /** Adds or removes [modelId] as a favorite model. Idempotent. */
+    @Synchronized
     fun setFavoriteModel(
         modelId: String,
         favorite: Boolean,
@@ -112,6 +117,7 @@ class FavoritesStore(
     }
 
     /** Flips the model favorite and returns the new state (true = now favorited). */
+    @Synchronized
     fun toggleFavoriteModel(modelId: String): Boolean {
         val now = !isFavoriteModel(modelId)
         setFavoriteModel(modelId, now)
@@ -130,6 +136,7 @@ class FavoritesStore(
      * Flags/downvotes [modelId] with an optional [reason] and caller-supplied [atMs] timestamp.
      * Re-flagging the same model replaces its previous entry (and moves it to newest).
      */
+    @Synchronized
     fun flagModel(
         modelId: String,
         reason: String? = null,
@@ -140,6 +147,7 @@ class FavoritesStore(
     }
 
     /** Removes [modelId] from the flagged set. A no-op if it wasn't flagged. */
+    @Synchronized
     fun unflagModel(modelId: String) {
         persist(state.copy(flagged = state.flagged.filterNot { it.modelId == modelId }))
     }

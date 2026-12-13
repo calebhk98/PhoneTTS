@@ -7,6 +7,8 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
+import com.phonetts.app.ui.nav.isUtility
+import com.phonetts.app.ui.nav.navigationTrail
 import com.phonetts.app.ui.nav.AppDrawer
 import com.phonetts.app.diagnostics.OperationJournal
 import android.util.Log
@@ -82,7 +84,6 @@ import com.phonetts.app.ui.nav.voicesTabFor
 import com.phonetts.app.ui.theme.PhoneTtsTheme
 import com.phonetts.core.model.ModelParameter
 import com.phonetts.core.prefs.AppTheme
-import com.phonetts.core.text.DocumentId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -316,25 +317,24 @@ private fun AppNav(
     // Every navigation request goes through here. A request for one of the Voices hub's own
     // screens (Browse/Manage/Mix/Compare) opens the hub on that tab instead of treating it as a
     // standalone destination - "which voice do I use" is one place, not four.
-    var benchmarkReturnScreen by rememberSaveable { mutableStateOf(Screen.SETTINGS) }
+    var utilityTrail by rememberSaveable { mutableStateOf(arrayListOf<Screen>()) }
     val navigateTo: (Screen) -> Unit = { target ->
-        if (target == Screen.BENCHMARK && screen != Screen.BENCHMARK) benchmarkReturnScreen = screen
         val tab = voicesTabFor(target)
-        if (tab != null) {
-            voicesTab = tab
-            screen = Screen.VOICES
+        if (tab != null) voicesTab = tab
+        val destination = if (tab == null) target else Screen.VOICES
+        utilityTrail = navigationTrail(utilityTrail, screen, destination)
+        screen = destination
+    }
+    val navigateBack: () -> Unit = {
+        if (screen.isUtility()) {
+            screen = utilityTrail.lastOrNull() ?: Screen.SETTINGS
+            utilityTrail = ArrayList(utilityTrail.dropLast(1))
         } else {
-            screen = target
+            navigateTo(Screen.MAIN)
         }
     }
-
-    val backDestination = when (screen) {
-        Screen.BENCHMARK -> benchmarkReturnScreen
-        Screen.STATS, Screen.HELP -> Screen.SETTINGS
-        else -> Screen.MAIN
-    }
     val drawer = rememberDrawerState(DrawerValue.Closed)
-    BackHandler(enabled = screen != Screen.MAIN && !drawer.isOpen) { navigateTo(backDestination) }
+    BackHandler(enabled = screen != Screen.MAIN && !drawer.isOpen, onBack = navigateBack)
     val notices = remember { SnackbarHostState() }
     val interruptions by graph.operationJournal.interruptions.collectAsState()
     LaunchedEffect(interruptions) {
@@ -368,7 +368,7 @@ private fun AppNav(
                         onThemeSelected = onThemeSelected,
                         onNavigate = navigateTo,
                         onSelectVoicesTab = { voicesTab = it },
-                        onBackFromTool = { navigateTo(backDestination) },
+                        onBackFromTool = navigateBack,
                     )
                 }
             }
@@ -436,23 +436,22 @@ private fun LibraryDestination(
     val ttsState by ttsViewModel.state.collectAsState()
     val libraryViewModel: ReadingLibraryViewModel =
         viewModel(factory = viewModelFactory { initializer { ReadingLibraryViewModel(graph, ttsState.text) } })
+    LaunchedEffect(libraryViewModel, ttsState.libraryDocumentId, ttsState.documentModified) { libraryViewModel.refresh() }
     SimpleScaffold(title = "Library") {
         ReadingLibraryScreen(
             viewModel = libraryViewModel,
             currentText = ttsState.text,
+            currentDocumentId = ttsState.libraryDocumentId,
+            onSaveCurrent = { ttsViewModel.saveToLibrary() },
             onOpen = { document, resume ->
-                // Loads the saved text into the SAME main-screen TtsViewModel the reader already
-                // uses; setText() itself looks up any saved DocumentMemory position for this
-                // content-derived id, so "resume" just reuses resumeFromSaved() - no second resume
-                // mechanism.
-                ttsViewModel.setText(document.text, restorePosition = resume)
-                restorePerDocumentVoice(graph, ttsViewModel, document.text)
+                ttsViewModel.openDocument(document, restorePosition = resume)
+                restorePerDocumentVoice(graph, ttsViewModel, document.id)
                 if (resume) ttsViewModel.resumeFromSaved()
                 onNavigateHome()
             },
             onJumpToBookmark = { document, bookmark ->
-                ttsViewModel.setText(document.text)
-                restorePerDocumentVoice(graph, ttsViewModel, document.text)
+                ttsViewModel.openDocument(document)
+                restorePerDocumentVoice(graph, ttsViewModel, document.id)
                 ttsViewModel.seekToSentence(bookmark.sentenceIndex)
                 onNavigateHome()
             },
@@ -472,10 +471,10 @@ private fun LibraryDestination(
 private fun restorePerDocumentVoice(
     graph: AppGraph,
     ttsViewModel: TtsViewModel,
-    text: String,
+    documentId: String,
 ) {
     val preferred =
-        graph.documentMemory.preferredSelection(DocumentId.of(text), ttsViewModel.state.value.models) ?: return
+        graph.documentMemory.preferredSelection(documentId, ttsViewModel.state.value.models) ?: return
     ttsViewModel.selectFavoriteVoice(preferred.descriptor.modelId, preferred.voiceId)
     ttsViewModel.setParam(ModelParameter.SPEED_ID, preferred.speed)
 }
@@ -528,6 +527,7 @@ private fun StatsDestination(graph: AppGraph, onBack: () -> Unit) {
                             favoritesStore = graph.favoritesStore,
                             downloadDiagnosticsLog = graph.hfDownloader.diagnosticsLog,
                             deviceName = graph.deviceName,
+                            synthesisHistory = graph.synthesisHistory,
                         )
                     }
                 },

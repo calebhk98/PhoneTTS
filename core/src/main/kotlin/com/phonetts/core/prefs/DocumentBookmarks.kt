@@ -19,6 +19,7 @@ data class DocumentBookmark(
     val label: String,
     val sentenceIndex: Int,
     val createdAtMillis: Long,
+    val needsAdjustment: Boolean = false,
 )
 
 /**
@@ -61,6 +62,7 @@ class DocumentBookmarksStore(
      * ascending (ties broken by creation order) - the order a reader would actually encounter them
      * in, rather than the order they happened to be created in.
      */
+    @Synchronized
     fun bookmarksFor(documentId: String): List<DocumentBookmark> =
         state.entries
             .filter { it.documentId == documentId }
@@ -73,6 +75,7 @@ class DocumentBookmarksStore(
      * [documentId] already holds [maxPerDocument] bookmarks - see [BookmarkAddResult]'s kdoc for why
      * that is a returned outcome rather than a silent eviction.
      */
+    @Synchronized
     fun add(
         documentId: String,
         label: String,
@@ -89,6 +92,7 @@ class DocumentBookmarksStore(
     }
 
     /** Renames the bookmark [id] to [newLabel]. A no-op if [id] isn't found. */
+    @Synchronized
     fun rename(
         id: String,
         newLabel: String,
@@ -96,13 +100,26 @@ class DocumentBookmarksStore(
         persist(state.copy(entries = state.entries.map { if (it.id == id) it.copy(label = newLabel) else it }))
     }
 
+    /** Retains bookmarks whose position is uncertain so they can still be reviewed. */
+    @Synchronized
+    fun remap(documentId: String, mapIndex: (Int) -> Int?) {
+        val next = state.entries.map { bookmark ->
+            if (bookmark.documentId != documentId || bookmark.needsAdjustment) bookmark
+            else mapIndex(bookmark.sentenceIndex)?.let { bookmark.copy(sentenceIndex = it) }
+                ?: bookmark.copy(needsAdjustment = true)
+        }
+        if (next != state.entries) persist(state.copy(entries = next))
+    }
+
     /** Deletes the bookmark [id]. A no-op if it wasn't there. */
+    @Synchronized
     fun delete(id: String) {
         persist(state.copy(entries = state.entries.filterNot { it.id == id }))
     }
 
     /** Forgets every bookmark saved for [documentId] - call when the document itself is deleted
      * from the library, mirroring [DocumentMemory.forget]'s cleanup. A no-op if it had none. */
+    @Synchronized
     fun forgetDocument(documentId: String) {
         persist(state.copy(entries = state.entries.filterNot { it.documentId == documentId }))
     }

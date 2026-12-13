@@ -20,6 +20,8 @@ data class DocumentMeta(
     val savedAtMillis: Long,
     val length: Int,
     val readingDetails: DocumentReadingDetails? = null,
+    val modifiedAtMillis: Long? = null,
+    val lastReadAtMillis: Long? = null,
 )
 
 @Serializable
@@ -41,6 +43,8 @@ data class LibraryDocument(
     val title: String,
     val text: String,
     val savedAtMillis: Long,
+    val modifiedAtMillis: Long? = null,
+    val lastReadAtMillis: Long? = null,
 )
 
 /** How [DocumentLibrary.list] / [DocumentLibrary.search] order their results (issue #139). */
@@ -50,6 +54,8 @@ enum class LibrarySort {
 
     /** Least recently saved first. */
     OLDEST,
+
+    LAST_READ,
 
     /** Title, A-Z, case-insensitive. */
     TITLE,
@@ -118,7 +124,9 @@ class DocumentLibrary(
     fun get(id: String): LibraryDocument? {
         val meta = metaFor(id) ?: return null
         val text = textFor(id) ?: return null
-        return LibraryDocument(meta.id, meta.title, text, meta.savedAtMillis)
+        return LibraryDocument(
+            meta.id, meta.title, text, meta.savedAtMillis, meta.modifiedAtMillis, meta.lastReadAtMillis,
+        )
     }
 
     /**
@@ -128,20 +136,27 @@ class DocumentLibrary(
      * caller doesn't supply one (blank/null). Past [maxEntries] saved documents, the oldest is
      * evicted (metadata AND text).
      */
+    @Synchronized
     fun add(
         id: String,
         text: String,
         savedAtMillis: Long,
         title: String? = null,
+        modifiedAtMillis: Long? = null,
+        lastReadAtMillis: Long? = null,
     ): LibraryDocument {
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: deriveTitle(text)
-        val meta = DocumentMeta(id, resolvedTitle, savedAtMillis, text.length, DocumentReadingDetails.from(text))
-        persistIndex(listOf(meta) + index.all().filterNot { it.id == id })
+        val meta = DocumentMeta(
+            id, resolvedTitle, savedAtMillis, text.length, DocumentReadingDetails.from(text),
+            modifiedAtMillis, lastReadAtMillis,
+        )
         store.write(textDocumentName(id), text)
-        return LibraryDocument(id, resolvedTitle, text, savedAtMillis)
+        persistIndex(listOf(meta) + index.all().filterNot { it.id == id })
+        return LibraryDocument(id, resolvedTitle, text, savedAtMillis, modifiedAtMillis, lastReadAtMillis)
     }
 
     /** Rename a saved document. Returns its updated metadata, or null if [id] isn't saved or [newTitle] is blank. */
+    @Synchronized
     fun rename(
         id: String,
         newTitle: String,
@@ -155,9 +170,18 @@ class DocumentLibrary(
     }
 
     /** Removes the document with [id] (metadata AND text), if present. A no-op if it was never saved. */
+    @Synchronized
     fun delete(id: String) {
         index.replaceAll(index.all().filterNot { it.id == id })
         store.delete(textDocumentName(id))
+    }
+
+    @Synchronized
+    fun markRead(id: String, atMillis: Long) {
+        val entries = index.all()
+        val current = entries.firstOrNull { it.id == id } ?: return
+        if (atMillis <= (current.lastReadAtMillis ?: -1)) return
+        index.replaceAll(entries.map { if (it.id == id) it.copy(lastReadAtMillis = atMillis) else it })
     }
 
     // Bounds the index to maxEntries, deleting the text document for anything the cap evicts so a
@@ -177,6 +201,9 @@ class DocumentLibrary(
     ): List<DocumentMeta> =
         when (sort) {
             LibrarySort.RECENT -> metas.sortedByDescending { it.savedAtMillis }
+            LibrarySort.LAST_READ -> metas.sortedWith(
+                compareByDescending<DocumentMeta> { it.lastReadAtMillis }.thenByDescending { it.savedAtMillis },
+            )
             LibrarySort.OLDEST -> metas.sortedBy { it.savedAtMillis }
             LibrarySort.TITLE -> metas.sortedBy { it.title.lowercase() }
             LibrarySort.LONGEST -> metas.sortedByDescending { it.length }
