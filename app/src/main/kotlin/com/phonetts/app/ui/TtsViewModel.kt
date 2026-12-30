@@ -85,8 +85,12 @@ import java.io.OutputStream
 class TtsViewModel(
     private val graph: AppGraph,
     private val player: SpeechPlayer = SpeechPlayer.shared,
+    private val readerSink: AudioSink = player.sink,
 ) : ViewModel() {
+    data class NextText(val text: String, val ready: Boolean = false, val failure: String? = null)
+
     data class UiState(
+        val nextText: NextText? = null,
         val models: List<ModelDescriptor> = emptyList(),
         val selected: ModelDescriptor? = null,
         val voiceId: String? = null,
@@ -101,6 +105,8 @@ class TtsViewModel(
         val libraryDocumentId: String? = null,
         val libraryDocumentTitle: String? = null,
         val documentModified: Boolean = false,
+        val savingDocument: Boolean = false,
+        val documentSaveMessage: String? = null,
         val text: String = "",
         val busy: Boolean = false,
         // Derived from ReaderPlaybackController.state - see this class's kdoc. Never written by hand.
@@ -175,6 +181,7 @@ class TtsViewModel(
         // for karaoke-style highlighting and per-sentence skip (issue #19-3). Non-null only while a
         // play session is active - derived from ReaderPlaybackController.state.
         val currentSentenceIndex: Int? = null,
+        val sentenceFraction: Double? = null,
         // The DetectionFailureExplainer narration of why a sideloaded folder's model couldn't be
         // auto-detected (issue #19-2), or null when there's nothing to show. Cleared on the next
         // sideload attempt (success or failure) or explicit dismissal.
@@ -298,8 +305,10 @@ class TtsViewModel(
     // AppGraph needs (not made here - AppGraph.kt is outside this session's owned files).
     private val generationNotifier = GenerationNotifier(graph.appContext)
 
-    private val readerController =
-        ReaderPlaybackController(graph = graph, player = player, scope = viewModelScope, notifier = generationNotifier)
+    private fun newReader() = ReaderPlaybackController(graph, player, viewModelScope, generationNotifier)
+    private var readerController = newReader()
+    private var nextReader: ReaderPlaybackController? = null
+    private var readerObserver: Job? = null
     private val exportController = ExportController(graph, player)
     private val sideloadController = SideloadController(graph)
     internal val benchmarkRevision = graph.benchmarkHistory.revision
@@ -326,38 +335,7 @@ class TtsViewModel(
                 refreshModels()
             }
         }
-        // The one collector for every transport-derived field (mission: never write playing/paused/
-        // currentSentenceIndex by hand - see ReaderPlaybackController's kdoc).
-        viewModelScope.launch {
-            var previousResume: Pair<String?, Int?>? = null
-            readerController.state.collect { r ->
-                val resume = r.resumeDocumentId to r.resumeSentenceIndex
-                val resumeChanged = previousResume != resume && r.resumeDocumentId != null &&
-                    r.resumeDocumentId == documentIdFor(state.value.text)
-                previousResume = resume
-                mutableState.update {
-                    it.copy(
-                        // UI/service "playing" means an attached run, including a paused one.
-                        playing = r.playing || r.paused,
-                        paused = r.paused,
-                        generating = r.generating,
-                        sentencesReady = r.sentencesReady,
-                        currentSentenceIndex = r.currentSentenceIndex,
-                        playbackElapsedMillis = r.playbackElapsedMillis,
-                        playbackTotalMillis = r.playbackTotalMillis,
-                        playbackTotalExact = r.playbackTotalExact,
-                        playbackPositionKnown = r.playbackPositionKnown,
-                        buffering = r.buffering,
-                        bufferedMillis = r.bufferedMillis,
-                        playbackCompleted = r.playbackCompleted,
-                        playbackFailure = r.playbackFailure,
-                        stats = r.stats,
-                        status = r.playbackFailure ?: r.status,
-                        resumeSentenceIndex = if (resumeChanged) r.resumeSentenceIndex else it.resumeSentenceIndex,
-                    )
-                }
-            }
-        }
+        observeReader()
         viewModelScope.launch {
             updateController?.state?.collect { u ->
                 mutableState.update {
@@ -373,6 +351,90 @@ class TtsViewModel(
         }
         restoreSession()
         updateController?.checkForUpdate(announce = false)
+    }
+
+    private fun observeReader() {
+        // The one collector for every transport-derived field (mission: never write playing/paused/
+        // currentSentenceIndex by hand - see ReaderPlaybackController's kdoc).
+        readerObserver?.cancel()
+        readerObserver = viewModelScope.launch {
+            var previousResume: Pair<String?, Int?>? = null
+            readerController.state.collect { r ->
+                val resume = r.resumeDocumentId to r.resumeSentenceIndex
+                val resumeChanged = previousResume != resume && r.resumeDocumentId != null &&
+                    r.resumeDocumentId == documentIdFor(state.value.text)
+                previousResume = resume
+                mutableState.update {
+                    it.copy(
+                        // UI/service "playing" means an attached run, including a paused one.
+                        playing = r.playing || r.paused,
+                        paused = r.paused,
+                        generating = r.generating,
+                        sentencesReady = r.sentencesReady,
+                        currentSentenceIndex = r.audiblePosition?.index ?: r.currentSentenceIndex,
+                        sentenceFraction = r.audiblePosition?.fraction,
+                        playbackElapsedMillis = r.playbackElapsedMillis,
+                        playbackTotalMillis = r.playbackTotalMillis,
+                        playbackTotalExact = r.playbackTotalExact,
+                        playbackPositionKnown = r.playbackPositionKnown,
+                        buffering = r.buffering,
+                        bufferedMillis = r.bufferedMillis,
+                        playbackCompleted = r.playbackCompleted,
+                        playbackFailure = r.playbackFailure,
+                        stats = r.stats,
+                        status = r.playbackFailure ?: r.status,
+                        resumeSentenceIndex = if (resumeChanged) r.resumeSentenceIndex else it.resumeSentenceIndex,
+                    )
+                }
+            }
+        }
+    }
+
+    // The next producer has its own spill-backed session. Only the active reader owns playback.
+    fun generateNext(text: String) {
+        val s = state.value
+        val model = s.selected ?: return
+        if (!s.playbackTotalExact || s.generating || s.busy || s.nextText != null ||
+            text.isBlank() || text == s.text
+        ) return
+        val next = newReader()
+        nextReader = next
+        mutableState.update { it.copy(nextText = NextText(text)) }
+        next.generateOnly(
+            ReaderPlaybackController.Selection(
+                model, s.voiceId ?: model.defaultVoiceId, text, s.paramValues, longDocumentMode = true,
+            ),
+            DocumentId.of(text),
+            onEngineLoaded = ::refreshBlendedVoices,
+            onModelLoaded = { loaded ->
+                if (nextReader === next) {
+                    val result = if (loaded != null) NextText(text, ready = true)
+                    else NextText(text, failure = next.state.value.status ?: "Could not generate next text")
+                    mutableState.update { it.copy(nextText = result) }
+                }
+            },
+        )
+    }
+
+    fun cancelNext() {
+        val next = nextReader ?: return
+        nextReader = null
+        next.abandon(null, null, 1f, null)
+        mutableState.update { it.copy(nextText = null) }
+    }
+
+    fun playNext() {
+        val s = state.value
+        val queued = s.nextText ?: return
+        val next = nextReader ?: return
+        if (!queued.ready || s.savingDocument || s.busy) return
+        // Detach before setText tears down the old reader. Play reuses the completed session.
+        nextReader = null
+        mutableState.update { it.copy(nextText = null) }
+        setText(queued.text, restorePosition = false)
+        readerController = next
+        observeReader()
+        startPlaybackFrom(0)
     }
 
     private fun migrateLegacyFavorites() = favoritesController.migrateLegacyFavorites(graph.catalog.list())
@@ -581,6 +643,7 @@ class TtsViewModel(
         id: String,
         value: Float,
     ) {
+        if (state.value.paramValues[id] != value) cancelNext()
         mutableState.update { it.copy(paramValues = it.paramValues + (id to value)) }
         // Only the speed knob is part of the globally-remembered selection (issue #19-1); other
         // parameters (e.g. a future emotion selector) aren't in LastUsedSelection's scope.
@@ -645,7 +708,9 @@ class TtsViewModel(
                 libraryDocumentId = libraryId,
                 libraryDocumentTitle = title,
                 documentModified = modified,
+                documentSaveMessage = null,
                 resumeSentenceIndex = resume,
+                sentenceFraction = if (changedDocument) null else it.sentenceFraction,
                 currentSentenceIndex = if (changedDocument || !restorePosition) null else it.currentSentenceIndex,
             )
         }
@@ -917,7 +982,7 @@ class TtsViewModel(
     // beyond-native tempo transform when enabled. PLAYBACK ONLY - export/generation never call this
     // (issue #43).
     private fun playbackSink(s: UiState): AudioSink {
-        val raw = if (s.tempoBoost) TransformingSink(player.sink, TempoStretch(s.tempoFactor)) else player.sink
+        val raw = if (s.tempoBoost) TransformingSink(readerSink, TempoStretch(s.tempoFactor)) else readerSink
         return raw
     }
 
@@ -966,6 +1031,7 @@ class TtsViewModel(
     // The stronger teardown for a model/voice switch (issue #45) - fully cancels generation too, so
     // the about-to-be-unloaded engine's synthesis coroutine can't race EngineManager.switchTo().
     private fun abandonPlayback() {
+        cancelNext()
         val s = mutableState.value
         readerController.abandon(s.selected, s.voiceId, s.params.speed, s.text.takeIf { it.isNotBlank() }?.let(::documentIdFor))
     }
@@ -1167,13 +1233,13 @@ class TtsViewModel(
      * Save the current text into the reading library (issue #19-5), reachable right from the main
      * screen. A no-op on blank text.
      */
-    private var saveDocumentJob: Job? = null
 
     fun saveToLibrary(asNew: Boolean = false) {
         val draft = state.value
-        if (draft.text.isBlank() || saveDocumentJob?.isActive == true) return
+        if (draft.text.isBlank() || draft.savingDocument) return
         val openRevision = openDocumentRevision
-        saveDocumentJob = viewModelScope.launch {
+        mutableState.update { it.copy(savingDocument = true, documentSaveMessage = null) }
+        viewModelScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) { saveDraft(draft, asNew) }
             }
@@ -1183,14 +1249,22 @@ class TtsViewModel(
                     savedDocumentText = saved.text
                     mutableState.update {
                         it.copy(libraryDocumentId = saved.id, libraryDocumentTitle = saved.title, documentModified = it.text != saved.text,
-                            status = if (asNew) "Saved as new document" else "Saved to library")
+                            documentSaveMessage = when {
+                                it.text != saved.text -> null
+                                asNew -> "Saved as new document"
+                                else -> "Saved to library"
+                            },
+                        )
                     }
                     scheduleTextPersist(current.text, saved.id)
                 }
             }.onFailure {
                 if (it is CancellationException) throw it
-                mutableState.update { current -> current.copy(status = "Could not save document") }
+                if (openDocumentRevision == openRevision) {
+                    mutableState.update { current -> current.copy(documentSaveMessage = "Could not save document") }
+                }
             }
+            mutableState.update { it.copy(savingDocument = false) }
         }
     }
 

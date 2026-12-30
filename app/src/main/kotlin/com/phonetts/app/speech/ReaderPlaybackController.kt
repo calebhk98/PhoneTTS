@@ -16,6 +16,7 @@ import com.phonetts.core.audio.buffer.ChunkSpill
 import com.phonetts.core.audio.buffer.GeneratedAudio
 import com.phonetts.core.audio.requirePositionedSpeechPcm
 import com.phonetts.core.diagnostics.FailureContext
+import com.phonetts.core.engine.PositionedVoiceEngine
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.metrics.GenerationStats
 import com.phonetts.core.metrics.ListeningTimeEstimator
@@ -98,6 +99,7 @@ class ReaderPlaybackController(
         /** Sentences generated so far, for the "still generating" readout. */
         val sentencesReady: Int = 0,
         val currentSentenceIndex: Int? = null,
+        val audiblePosition: SentencePosition? = null,
         val playbackElapsedMillis: Long = 0,
         val playbackTotalMillis: Long = 0,
         val playbackTotalExact: Boolean = false,
@@ -132,6 +134,7 @@ class ReaderPlaybackController(
         val documentId: String,
         val libraryDocumentId: String?,
     ) {
+        @Volatile var streamsSentences = false
         var lastRecordedSamples = 0L
         var timeline: ListeningTimeline? = null
         var readRecorded = false
@@ -164,7 +167,7 @@ class ReaderPlaybackController(
         val remainingSegments: Int,
     ) {
         var countedChunks = firstChunk
-        var bufferedFrames = 0L
+        val frameIndex = SentenceFrameIndex()
         var playedFrames: Long? = null
         @Volatile var finished = false
     }
@@ -275,7 +278,7 @@ class ReaderPlaybackController(
         attempt?.timeline = null
         mutableState.update {
             it.copy(playbackElapsedMillis = 0, playbackTotalMillis = 0, currentSentenceIndex = null,
-                playbackTotalExact = false, playbackPositionKnown = false, buffering = false, playbackCompleted = false,
+                audiblePosition = null, playbackTotalExact = false, playbackPositionKnown = false, buffering = false, playbackCompleted = false,
                 bufferedMillis = 0)
         }
     }
@@ -392,7 +395,8 @@ class ReaderPlaybackController(
                 }
                 if (label != null && this.attempt === attempt) mutableState.update { it.copy(status = label) }
             },
-            onLoaded = {
+            onLoaded = { engine ->
+                attempt.streamsSentences = engine is PositionedVoiceEngine
                 withContext(scope.coroutineContext.minusKey(Job)) {
                     if (this@ReaderPlaybackController.attempt === attempt) {
                         onEngineLoaded(descriptor)
@@ -492,7 +496,7 @@ class ReaderPlaybackController(
                 launch {
                     while (isActive) {
                         updateListeningTimeline(attempt)
-                        delay(POSITION_POLL_MILLIS)
+                        delay(if (attempt.session.state.value.isPlaying) POSITION_POLL_MILLIS else IDLE_POLL_MILLIS)
                     }
                 }
                 var wasActive = false
@@ -505,6 +509,7 @@ class ReaderPlaybackController(
                     wasActive = active
                     mutableState.update {
                         it.copy(
+                            audiblePosition = it.audiblePosition.takeIf { active },
                             playing = s.isPlaying,
                             paused = s.isPaused,
                             generating = s.isGenerating,
@@ -527,11 +532,15 @@ class ReaderPlaybackController(
         while (timeline.countedChunks < count) {
             val index = timeline.countedChunks++
             val samples = (audio.sampleCountUpTo(index + 1) - audio.sampleCountUpTo(index)).toInt()
-            timeline.bufferedFrames += timeline.tempo?.outputSampleCount(samples, attempt.sampleRate)?.toLong() ?: samples.toLong()
+            val outputFrames = timeline.tempo?.outputSampleCount(samples, attempt.sampleRate) ?: samples
+            timeline.frameIndex.append(attempt.documentSentence(index, count), outputFrames.toLong())
         }
-        val bufferedMillis = timeline.bufferedFrames * MILLIS_PER_SECOND / attempt.sampleRate
-        val frames = if (timeline.finished) timeline.bufferedFrames else head?.playedFrames ?: timeline.playedFrames
+        val bufferedMillis = timeline.frameIndex.frames * MILLIS_PER_SECOND / attempt.sampleRate
+        val frames = if (timeline.finished) timeline.frameIndex.frames else head?.playedFrames ?: timeline.playedFrames
         timeline.playedFrames = frames
+        val audible = if (frames != null && (session.isPlaying || session.isPaused)) {
+            timeline.frameIndex.position(frames, session.isComplete || !attempt.streamsSentences)
+        } else null
         val elapsed = frames?.let { it * MILLIS_PER_SECOND / attempt.sampleRate } ?: 0
         val waiting = session.isPlaying && !session.isComplete &&
             session.currentSentence >= session.sentencesReady && (head == null || head.playedFrames >= head.writtenFrames)
@@ -540,6 +549,7 @@ class ReaderPlaybackController(
         val estimatedTotal = bufferedMillis + (timeline.originalEstimateMillis * remainingFraction).toLong()
         mutableState.update {
             it.copy(
+                audiblePosition = audible,
                 playbackElapsedMillis = elapsed,
                 playbackPositionKnown = frames != null,
                 playbackTotalMillis = if (session.isComplete) bufferedMillis else estimatedTotal,
@@ -594,7 +604,7 @@ class ReaderPlaybackController(
         mutableState.update {
             it.copy(
                 playbackTotalMillis = estimatedMillis, playbackElapsedMillis = 0,
-                playbackTotalExact = false, playbackPositionKnown = false,
+                audiblePosition = null, playbackTotalExact = false, playbackPositionKnown = false,
                 buffering = false, playbackCompleted = false, bufferedMillis = 0,
             )
         }
@@ -613,7 +623,8 @@ class ReaderPlaybackController(
 
     private companion object {
         const val MILLIS_PER_SECOND = 1000L
-        const val POSITION_POLL_MILLIS = 200L
+        const val POSITION_POLL_MILLIS = 75L
+        const val IDLE_POLL_MILLIS = 200L
         const val BREADCRUMB_SENTENCE_INTERVAL = 8
 
         // Seconds of audio kept resident in RAM before long-document mode spills older chunks to
