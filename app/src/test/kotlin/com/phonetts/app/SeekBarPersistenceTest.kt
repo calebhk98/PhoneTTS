@@ -43,15 +43,15 @@ class SeekBarPersistenceTest {
         try {
             compose.setContent { MaterialTheme { BottomTransportBar(state.value, vm) } }
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).assertIsDisplayed()
-            compose.onNodeWithText("Sentence 1 of 3").assertIsDisplayed()
+            compose.onNodeWithText("Text segment 1 of 3").assertIsDisplayed()
 
             compose.runOnIdle {
                 state.value = state.value.copy(playing = true, currentSentenceIndex = 1)
             }
-            compose.onNodeWithText("Sentence 2 of 3").assertIsDisplayed()
+            compose.onNodeWithText("Text segment 2 of 3").assertIsDisplayed()
             compose.runOnIdle { state.value = state.value.copy(paused = true) }
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).assertIsDisplayed()
-            compose.onNodeWithText("Sentence 2 of 3").assertIsDisplayed()
+            compose.onNodeWithText("Text segment 2 of 3").assertIsDisplayed()
 
             compose.runOnIdle {
                 state.value =
@@ -63,7 +63,7 @@ class SeekBarPersistenceTest {
                     )
             }
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).assertIsDisplayed()
-            compose.onNodeWithText("Sentence 2 of 3").assertIsDisplayed()
+            compose.onNodeWithText("Text segment 2 of 3").assertIsDisplayed()
         } finally {
             store.clear()
         }
