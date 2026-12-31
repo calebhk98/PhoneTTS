@@ -102,12 +102,19 @@ class DocumentBookmarksStore(
 
     /** Retains bookmarks whose position is uncertain so they can still be reviewed. */
     @Synchronized
-    fun remap(documentId: String, mapIndex: (Int) -> Int?) {
-        val next = state.entries.map { bookmark ->
-            if (bookmark.documentId != documentId || bookmark.needsAdjustment) bookmark
-            else mapIndex(bookmark.sentenceIndex)?.let { bookmark.copy(sentenceIndex = it) }
-                ?: bookmark.copy(needsAdjustment = true)
-        }
+    fun remap(
+        documentId: String,
+        mapIndex: (Int) -> Int?,
+    ) {
+        val next =
+            state.entries.map { bookmark ->
+                if (bookmark.documentId != documentId || bookmark.needsAdjustment) {
+                    bookmark
+                } else {
+                    mapIndex(bookmark.sentenceIndex)?.let { bookmark.copy(sentenceIndex = it) }
+                        ?: bookmark.copy(needsAdjustment = true)
+                }
+            }
         if (next != state.entries) persist(state.copy(entries = next))
     }
 

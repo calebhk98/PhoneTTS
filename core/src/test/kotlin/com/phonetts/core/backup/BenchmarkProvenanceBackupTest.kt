@@ -5,8 +5,8 @@ import com.phonetts.core.metrics.BenchmarkTestContext
 import com.phonetts.core.metrics.SynthesisFailure
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 
 class BenchmarkProvenanceBackupTest {
     @Test

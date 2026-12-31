@@ -7,11 +7,14 @@ enum class ModelProblem(val label: String) {
     MISSING_COMPANIONS("Missing companion files"),
     INCOMPATIBLE_QUANTIZATION("Incompatible quantization"),
     DOWNLOAD_INCOMPLETE("Download incomplete"),
-    UNRESOLVED("Unresolved configuration");
+    UNRESOLVED("Unresolved configuration"),
+    ;
 
-    val unsupported: Boolean get() = this in setOf(
-        UNSUPPORTED_ARCHITECTURE, UNSUPPORTED_FORMAT, INCOMPATIBLE_QUANTIZATION, RUNTIME_UNAVAILABLE,
-    )
+    val unsupported: Boolean get() =
+        this in
+            setOf(
+                UNSUPPORTED_ARCHITECTURE, UNSUPPORTED_FORMAT, INCOMPATIBLE_QUANTIZATION, RUNTIME_UNAVAILABLE,
+            )
     val incomplete: Boolean get() = this == MISSING_COMPANIONS || this == DOWNLOAD_INCOMPLETE
 }
 

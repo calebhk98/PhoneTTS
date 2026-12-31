@@ -51,8 +51,9 @@ class PackagedSpeechEngineTest {
             withBundle { bundle ->
                 val runtime = FixtureRuntime()
                 val engine = engine(runtime)
-                val descriptor = checkNotNull(engine.inspect(bundle)).descriptor
-                    .copy(installedAssetFingerprint = "verified-content")
+                val descriptor =
+                    checkNotNull(engine.inspect(bundle)).descriptor
+                        .copy(installedAssetFingerprint = "verified-content")
                 engine.load(descriptor)
                 val delegate = descriptor.parameters.single()
                 val params = SynthesisParams(mapOf(delegate.id to 1f))

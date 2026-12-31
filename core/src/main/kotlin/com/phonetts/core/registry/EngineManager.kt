@@ -1,14 +1,14 @@
 package com.phonetts.core.registry
 
-import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.audio.requirePositionedSpeechPcm
-import com.phonetts.core.metrics.SynthesisContext
-import com.phonetts.core.metrics.SynthesisFailure
-import com.phonetts.core.metrics.SynthesisOperation
+import com.phonetts.core.audio.requireSpeechPcm
 import com.phonetts.core.engine.SynthesisChunk
 import com.phonetts.core.engine.SynthesisParams
 import com.phonetts.core.engine.VoiceEngine
 import com.phonetts.core.engine.synthesizeWithPositions
+import com.phonetts.core.metrics.SynthesisContext
+import com.phonetts.core.metrics.SynthesisFailure
+import com.phonetts.core.metrics.SynthesisOperation
 import com.phonetts.core.model.ModelDescriptor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -82,17 +82,19 @@ class EngineManager(
         onPhase: (InferencePhase) -> Unit,
         onLoaded: suspend (VoiceEngine) -> Unit,
         source: (VoiceEngine) -> Flow<T>,
-    ): Flow<T> = flow {
-        var engineFailed = false
-        observeSynthesis(descriptor, context, onPhase, {}, generationFailed = { engineFailed }) { engine ->
-            onLoaded(engine)
-            val chunks = flow { emitAll(source(engine)) }.catch { error ->
-                engineFailed = true
-                throw error
+    ): Flow<T> =
+        flow {
+            var engineFailed = false
+            observeSynthesis(descriptor, context, onPhase, {}, generationFailed = { engineFailed }) { engine ->
+                onLoaded(engine)
+                val chunks =
+                    flow { emitAll(source(engine)) }.catch { error ->
+                        engineFailed = true
+                        throw error
+                    }
+                emitAll(chunks)
             }
-            emitAll(chunks)
         }
-    }
 
     suspend fun <T> withSynthesis(
         descriptor: ModelDescriptor,
@@ -112,22 +114,23 @@ class EngineManager(
     ): T {
         var generating = false
         var exact = descriptor
-        val result = runCatching {
-            infer(descriptor, context.speaker, { phase ->
-                if (phase == InferencePhase.GENERATING) generating = true
-                onPhase(phase)
-            }, isolated = context.operation == SynthesisOperation.BENCHMARK, onPrepared = {
-                exact = it
-                onPrepared(it)
-            }, block = block)
-        }.getOrElse { error ->
-            if (error is CancellationException) throw error
-            currentCoroutineContext().ensureActive()
-            if (!generating || generationFailed()) {
-                observe(exact, context, SynthesisFailure.classify(error, !generating))
+        val result =
+            runCatching {
+                infer(descriptor, context.speaker, { phase ->
+                    if (phase == InferencePhase.GENERATING) generating = true
+                    onPhase(phase)
+                }, isolated = context.operation == SynthesisOperation.BENCHMARK, onPrepared = {
+                    exact = it
+                    onPrepared(it)
+                }, block = block)
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                currentCoroutineContext().ensureActive()
+                if (!generating || generationFailed()) {
+                    observe(exact, context, SynthesisFailure.classify(error, !generating))
+                }
+                throw error
             }
-            throw error
-        }
         observe(exact, context, null)
         return result
     }

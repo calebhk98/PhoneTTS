@@ -62,7 +62,9 @@ class BenchmarkHistory(private val store: PreferenceStore) {
     private val changes = MutableStateFlow(0L)
     val revision = changes.asStateFlow()
 
-    fun notifyObservationsChanged() { changes.update { it + 1 } }
+    fun notifyObservationsChanged() {
+        changes.update { it + 1 }
+    }
 
     /** Appends [record] to the saved history for its engine+device, trimming to the most recent [MAX_SAMPLES]. */
     @Synchronized
@@ -113,7 +115,10 @@ class BenchmarkHistory(private val store: PreferenceStore) {
         store.getString(failureKey(seriesKey, device))?.substringBefore(BENCHMARK_FIELD_SEPARATOR)
             ?.toLongOrNull()?.takeIf { it >= 0L }
 
-    fun failureTest(seriesKey: String, device: String): BenchmarkTestContext? =
+    fun failureTest(
+        seriesKey: String,
+        device: String,
+    ): BenchmarkTestContext? =
         store.getString(failureKey(seriesKey, device))?.let {
             decodeTest(it.substringAfter(BENCHMARK_FIELD_SEPARATOR, ""))
         }
@@ -249,8 +254,10 @@ class BenchmarkHistory(private val store: PreferenceStore) {
 
 private const val BENCHMARK_FIELD_SEPARATOR = "|"
 
-private fun encodeAttempt(values: String, test: BenchmarkTestContext?): String =
-    if (test == null) values else values + BENCHMARK_FIELD_SEPARATOR + Json.encodeToString(test)
+private fun encodeAttempt(
+    values: String,
+    test: BenchmarkTestContext?,
+): String = if (test == null) values else values + BENCHMARK_FIELD_SEPARATOR + Json.encodeToString(test)
 
 private fun decodeTest(raw: String): BenchmarkTestContext? =
     runCatching { Json.decodeFromString<BenchmarkTestContext>(raw) }.getOrNull()

@@ -64,7 +64,10 @@ class ModelCatalog {
     }
 
     @Synchronized
-    fun replaceIfCurrent(previous: ModelDescriptor, updated: ModelDescriptor) {
+    fun replaceIfCurrent(
+        previous: ModelDescriptor,
+        updated: ModelDescriptor,
+    ) {
         val current = models[previous.modelId] ?: return
         if (current.installedAssetFingerprint == updated.installedAssetFingerprint) return
         if (current.copy(voices = previous.voices, displayName = previous.displayName) != previous) return

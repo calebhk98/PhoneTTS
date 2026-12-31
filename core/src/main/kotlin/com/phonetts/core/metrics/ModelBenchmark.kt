@@ -9,25 +9,29 @@ object ModelBenchmark {
 
     fun key(model: ModelDescriptor): String {
         val profile = BenchmarkProfile.forModel(model)
-        val fields = listOf(
-            installationKey(model), model.defaultVoiceId, model.sampleRate.toString(),
-            profile.id, profile.selectedLanguage.orEmpty(),
-        ) + model.parameters.sortedBy { it.id }.flatMap {
-            listOf(it.id, it.default.toString()) + it.choices
-        }
+        val fields =
+            listOf(
+                installationKey(model), model.defaultVoiceId, model.sampleRate.toString(),
+                profile.id, profile.selectedLanguage.orEmpty(),
+            ) +
+                model.parameters.sortedBy { it.id }.flatMap {
+                    listOf(it.id, it.default.toString()) + it.choices
+                }
         return CURRENT_PREFIX + digest(fields)
     }
 
-    fun installationKey(model: ModelDescriptor): String = digest(
-        listOf(
-            model.modelId, model.engineId, model.source?.repoId.orEmpty(),
-            model.source?.revision.orEmpty(), model.source?.variant.orEmpty(),
-            model.installedAssetFingerprint.orEmpty(),
-        ) + model.assetPaths.toSortedMap().flatMap { (name, path) -> listOf(name, path.substringAfterLast('/')) },
-    )
+    fun installationKey(model: ModelDescriptor): String =
+        digest(
+            listOf(
+                model.modelId, model.engineId, model.source?.repoId.orEmpty(),
+                model.source?.revision.orEmpty(), model.source?.variant.orEmpty(),
+                model.installedAssetFingerprint.orEmpty(),
+            ) + model.assetPaths.toSortedMap().flatMap { (name, path) -> listOf(name, path.substringAfterLast('/')) },
+        )
 
-    fun isModelSeries(key: String): Boolean = key.startsWith(CURRENT_PREFIX) ||
-        key.startsWith("model-benchmark-v1:") || key.startsWith("model-benchmark-v2:")
+    fun isModelSeries(key: String): Boolean =
+        key.startsWith(CURRENT_PREFIX) ||
+            key.startsWith("model-benchmark-v1:") || key.startsWith("model-benchmark-v2:")
 
     internal fun digest(fields: List<String>): String {
         val encoded = fields.joinToString("") { "${it.length}:$it" }
