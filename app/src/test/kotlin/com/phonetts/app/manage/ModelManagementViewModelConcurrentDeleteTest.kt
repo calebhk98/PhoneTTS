@@ -122,6 +122,9 @@ class ModelManagementViewModelConcurrentDeleteTest {
             catalog, dirSizeBytes = { 100L }, deleteModelDir = { deleted.add(it); it == "apple" },
         )
         val vm = ModelManagementViewModel(manager, ResourceUsageStore(InMemoryPreferenceStore()), { 0L })
+        // Wait for the initial inventory just as the UI does before offering these rows for deletion.
+        awaitUntil(5_000) { !vm.state.value.loadingInventory }
+        assertEquals(setOf("apple", "unresolved"), vm.state.value.unresolved.map { it.bundleId }.toSet())
         vm.deleteUnresolved(setOf("apple", "unresolved", "working"))
         awaitUntil(5_000) { vm.state.value.deletingUnresolvedIds.isEmpty() }
 
