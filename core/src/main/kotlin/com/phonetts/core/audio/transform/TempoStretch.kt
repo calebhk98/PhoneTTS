@@ -38,9 +38,15 @@ class TempoStretch(
         return segments.map { stretch(it, sampleRate) }
     }
 
-    fun outputSampleCount(inputSamples: Int, sampleRate: Int): Int =
-        if (kotlin.math.abs(factor - 1f) < NEUTRAL_EPSILON || inputSamples <= frameSize(sampleRate)) inputSamples
-        else max(1, (inputSamples / factor).roundToInt())
+    fun outputSampleCount(
+        inputSamples: Int,
+        sampleRate: Int,
+    ): Int =
+        if (kotlin.math.abs(factor - 1f) < NEUTRAL_EPSILON || inputSamples <= frameSize(sampleRate)) {
+            inputSamples
+        } else {
+            max(1, (inputSamples / factor).roundToInt())
+        }
 
     // WSOLA on one segment. Windowed frames are lifted from the input at an analysis hop scaled by
     // [factor], each nudged (within [tolerance]) to the offset that best continues the previous

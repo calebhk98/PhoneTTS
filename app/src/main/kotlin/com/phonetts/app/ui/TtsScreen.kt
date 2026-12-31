@@ -1,12 +1,13 @@
 package com.phonetts.app.ui
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,11 +39,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.AlertDialog
@@ -67,6 +70,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -78,7 +82,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -90,6 +93,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -97,6 +101,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -169,7 +174,10 @@ fun TtsScreen(
             )
         }
         val header: @Composable () -> Unit = { ScreenHeader("Home") }
-        Column(Modifier.fillMaxSize()) {
+        val editorInsets = if (keyboardVisible) {
+            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+        } else Modifier
+        Column(Modifier.fillMaxSize().then(editorInsets)) {
             if (!keyboardVisible) {
                 if (wideAndShort) {
                     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -195,6 +203,9 @@ fun TtsScreen(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+            if (state.nextText != null || (state.playbackTotalExact && !state.generating)) {
+                NextTextControls(state, viewModel, keyboardVisible)
             }
             if (!keyboardVisible) {
                 BottomTransportBar(
@@ -336,10 +347,41 @@ private fun ReaderDocument(
     LaunchedEffect(editing, state.text) {
         if (!editing || fieldValue.text != state.text) fieldValue = field
     }
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    var confirmClear by remember(state.text) { mutableStateOf(false) }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear text?") },
+            text = { Text("Unsaved text will be lost. Saved documents and your clipboard will stay intact.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    fieldValue = TextFieldValue()
+                    viewModel.setText("")
+                }) { Text("Clear text") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
+    fun paste() {
+        val text = clipboard.getText()?.text
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(context, "No text on the clipboard", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val start = field.selection.min
+        val updated = field.text.replaceRange(start, field.selection.max, text)
+        fieldValue = TextFieldValue(updated, TextRange(start + text.length))
+        if (updated != state.text) viewModel.editText(updated)
+    }
     var more by remember { mutableStateOf(false) }
     var follow by rememberSaveable { mutableStateOf(true) }
     val current = state.currentSentenceIndex ?: state.resumeSentenceIndex
     val savedTitle = state.libraryDocumentTitle
+    val saveLabel = if (savedTitle == null) "Save to library" else "Save changes"
+    val canSave = !state.savingDocument && state.text.isNotBlank() && (savedTitle == null || state.documentModified)
     val baseStyle = MaterialTheme.typography.bodyLarge
     val readingStyle = baseStyle.copy(fontSize = baseStyle.fontSize * state.readingScale, lineHeight = baseStyle.lineHeight * state.readingScale)
     Column(modifier.fillMaxWidth()) {
@@ -358,9 +400,20 @@ private fun ReaderDocument(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            TextButton(onClick = onImport) { Text("Import") }
-            if (!editing && current != null && !follow) {
-                IconButton(onClick = { follow = true }) { Icon(Icons.Filled.MyLocation, "Follow playback") }
+            if (state.text.isEmpty()) {
+                TextButton(onClick = ::paste) { Text("Paste") }
+            } else {
+                if (editing) {
+                    IconButton(onClick = ::paste) { Icon(Icons.Filled.ContentPaste, "Paste") }
+                }
+                TextButton(onClick = { confirmClear = true }) { Text("Clear") }
+            }
+            if (editing) {
+                IconButton(enabled = canSave, onClick = { viewModel.saveToLibrary() }) {
+                    Icon(Icons.Filled.Save, saveLabel)
+                }
+            } else {
+                TextButton(onClick = onImport) { Text("Import") }
             }
             IconButton(onClick = { onEdit(!editing) }) {
                 Icon(if (editing) Icons.Filled.Check else Icons.Filled.Edit, if (editing) "Return to reading" else "Edit document")
@@ -385,29 +438,34 @@ private fun ReaderDocument(
                         onClick = {
                             more = false
                             viewModel.playFromCursor(field.selection.start)
-                            follow = true
                             onEdit(false)
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text(if (savedTitle == null) "Save to library" else "Save changes") },
-                        enabled = state.text.isNotBlank() && (savedTitle == null || state.documentModified),
+                        text = { Text(saveLabel) },
+                        enabled = canSave,
                         onClick = { more = false; viewModel.saveToLibrary() },
                     )
                     if (savedTitle != null && state.text.isNotBlank()) {
-                        DropdownMenuItem(text = { Text("Save as new document") }, onClick = {
+                        DropdownMenuItem(text = { Text("Save as new document") }, enabled = !state.savingDocument, onClick = {
                             more = false
                             viewModel.saveToLibrary(asNew = true)
                         })
                     }
+                    if (editing) DropdownMenuItem(text = { Text("Import") }, onClick = {
+                        more = false
+                        onImport()
+                    })
                     DropdownMenuItem(text = { Text("Library and bookmarks") }, onClick = { more = false; onLibrary() })
                 }
             }
         }
         if (editing) {
-            state.status?.let {
+            val message = if (state.savingDocument) "Saving…" else state.documentSaveMessage ?: state.status
+            message?.let {
                 Text(
-                    it, Modifier.padding(horizontal = PhoneTtsLayout.margin),
+                    it, Modifier.fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -426,12 +484,12 @@ private fun ReaderDocument(
         } else {
             key(state.text) {
                 DocumentReader(
-                    state = state,
                     viewModel = viewModel,
+                    state = state,
                     sentences = sentences,
                     current = current,
                     follow = follow,
-                    onManualScroll = { follow = false },
+                    onFollowChange = { follow = it },
                     readingStyle = readingStyle,
                     onEdit = { onEdit(true) },
                     modifier = Modifier.weight(1f),
@@ -443,13 +501,13 @@ private fun ReaderDocument(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentReader(
-    state: TtsViewModel.UiState,
+internal fun DocumentReader(
     viewModel: TtsViewModel,
+    state: TtsViewModel.UiState,
     sentences: List<String>,
     current: Int?,
     follow: Boolean,
-    onManualScroll: () -> Unit,
+    onFollowChange: (Boolean) -> Unit,
     readingStyle: TextStyle,
     onEdit: () -> Unit,
     modifier: Modifier,
@@ -458,21 +516,40 @@ private fun DocumentReader(
     val blocks = remember(ranges, state.text) { readingBlocks(state.text, ranges) }
     val listState = rememberLazyListState()
     val activeBlock = remember(current, blocks) { blocks.indexOfFirst { current != null && current in it.sentences } }
-    val latestManualScroll by rememberUpdatedState(onManualScroll)
-    LaunchedEffect(listState) {
-        listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start) latestManualScroll()
+    val timing = remember(current, sentences) { current?.let { sentences.getOrNull(it) }?.let(::WordTiming) }
+    val word = state.sentenceFraction?.let { timing?.wordAt(it) }
+    // Scroll only when the highlighted range changes, never on every clock tick.
+    var locate by remember(current, word, follow) { mutableStateOf(follow && current != null) }
+    if (blocks.isNotEmpty()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = PhoneTtsLayout.margin),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                Modifier.toggleable(value = follow, role = Role.Switch, onValueChange = onFollowChange),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(PhoneTtsLayout.gap),
+            ) {
+                Switch(checked = follow, onCheckedChange = null)
+                Text("Follow speech", style = MaterialTheme.typography.labelLarge)
+            }
+            IconButton(enabled = activeBlock >= 0, onClick = { locate = true }) {
+                Icon(Icons.Filled.MyLocation, "Find current sentence")
+            }
         }
     }
-    val leadingItems = listOf(state.update, state.sideloadFailureExplanation, state.status).count { it != null }
-    LaunchedEffect(activeBlock, follow, leadingItems) {
-        if (follow && activeBlock >= 0) {
+    val leadingItems = listOf(state.update, state.sideloadFailureExplanation, state.documentSaveMessage, state.status).count { it != null }
+    LaunchedEffect(activeBlock, locate, leadingItems) {
+        if (locate && activeBlock >= 0) {
             val target = activeBlock + leadingItems
             if (listState.layoutInfo.visibleItemsInfo.none { it.index == target }) listState.scrollToItem(target)
         }
     }
     val highlight = MaterialTheme.colorScheme.primaryContainer
     val highlightText = MaterialTheme.colorScheme.onPrimaryContainer
+    val wordColor = MaterialTheme.colorScheme.primary
+    val wordText = MaterialTheme.colorScheme.onPrimary
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         state = listState,
@@ -485,6 +562,9 @@ private fun DocumentReader(
         }
         state.sideloadFailureExplanation?.let { explanation ->
             item(key = "sideload-result") { SideloadFailureBanner(explanation, viewModel::dismissSideloadFailureExplanation) }
+        }
+        state.documentSaveMessage?.let {
+            item(key = "document-save") { SupportingText(it) }
         }
         state.status?.let {
             item(key = "reader-status") {
@@ -500,21 +580,28 @@ private fun DocumentReader(
         items(blocks.size, key = { "text:${blocks[it].start}" }) { blockIndex ->
             val block = blocks[blockIndex]
             val active = current?.takeIf { it in block.sentences }
-            val text = remember(block, active, highlight, highlightText) {
+            val activeWord = word.takeIf { active != null }
+            val text = remember(block, active, activeWord, highlight, highlightText, wordColor, wordText) {
                 buildAnnotatedString {
                     append(state.text.substring(block.start, block.end))
                     active?.let {
                         val span = ranges[it]
-                        addStyle(SpanStyle(color = highlightText, background = highlight), span.first - block.start, span.last + 1 - block.start)
+                        val offset = span.first - block.start
+                        addStyle(SpanStyle(color = highlightText, background = highlight), offset, span.last + 1 - block.start)
+                        activeWord?.let { range ->
+                            addStyle(SpanStyle(color = wordText, background = wordColor), offset + range.first, offset + range.last + 1)
+                        }
                     }
                 }
             }
             val requester = remember { BringIntoViewRequester() }
             var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-            LaunchedEffect(active, layout, follow) {
-                if (active != null && follow) {
-                    val line = layout?.getBoundingBox(ranges[active].first - block.start)
-                    if (line != null) requester.bringIntoView(line)
+            LaunchedEffect(active, activeWord, layout, locate) {
+                if (active != null && locate) {
+                    val offset = ranges[active].first - block.start + (activeWord?.first ?: 0)
+                    val line = layout?.getBoundingBox(offset) ?: return@LaunchedEffect
+                    requester.bringIntoView(line)
+                    locate = false
                 }
             }
             SelectionContainer {
@@ -623,6 +710,88 @@ private fun PlaybackCard(
     }
 }
 
+@Composable
+private fun NextTextControls(state: TtsViewModel.UiState, viewModel: TtsViewModel, keyboardVisible: Boolean) {
+    val next = state.nextText
+    var composing by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf(false) }
+    if (!keyboardVisible) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = PhoneTtsLayout.gap),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (next == null) {
+                TextButton(onClick = { composing = true }, enabled = !state.busy) { Text("Generate next text") }
+            } else {
+                val label = next.failure ?: if (next.ready) "Ready" else "Generating"
+                Text(
+                    "$label · ${next.text.take(60)}", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(onClick = viewModel::cancelNext) { Text(if (next.ready || next.failure != null) "Remove" else "Cancel") }
+                if (next.ready) {
+                    TextButton(
+                        enabled = !state.busy && !state.savingDocument,
+                        onClick = {
+                            if (state.libraryDocumentId == null || state.documentModified) switching = true
+                            else viewModel.playNext()
+                        },
+                    ) { Text("Play next") }
+                }
+            }
+        }
+    }
+    if (composing) {
+        val clipboard = LocalClipboardManager.current
+        val context = LocalContext.current
+        var draft by remember { mutableStateOf(TextFieldValue()) }
+        AlertDialog(
+            onDismissRequest = { composing = false },
+            title = { Text("Generate next text") },
+            text = {
+                Column {
+                    SupportingText("Use the current voice and speed. Playback will continue until you choose Play next.")
+                    OutlinedTextField(
+                        value = draft, onValueChange = { draft = it }, label = { Text("Next text") },
+                        modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6,
+                    )
+                    TextButton(onClick = {
+                        val pasted = clipboard.getText()?.text
+                        if (pasted.isNullOrEmpty()) {
+                            Toast.makeText(context, "No text on the clipboard", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val start = draft.selection.min
+                            draft = TextFieldValue(
+                                draft.text.replaceRange(start, draft.selection.max, pasted), TextRange(start + pasted.length),
+                            )
+                        }
+                    }) { Text("Paste") }
+                    if (draft.text == state.text) SupportingText("Enter a different text.")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.text.isNotBlank() && draft.text != state.text && !state.busy,
+                    onClick = { viewModel.generateNext(draft.text); composing = false },
+                ) { Text("Generate") }
+            },
+            dismissButton = { TextButton(onClick = { composing = false }) { Text("Cancel") } },
+        )
+    }
+    if (switching && next?.ready == true) {
+        AlertDialog(
+            onDismissRequest = { switching = false },
+            title = { Text("Replace unsaved text?") },
+            text = { Text("Playing the next text will replace your current draft. Save it to the library first to keep it.") },
+            confirmButton = {
+                TextButton(onClick = { switching = false; viewModel.playNext() }) { Text("Replace and play") }
+            },
+            dismissButton = { TextButton(onClick = { switching = false }) { Text("Cancel") } },
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BottomTransportBar(
@@ -689,19 +858,17 @@ internal fun BottomTransportBar(
                                     style = MaterialTheme.typography.labelMedium,
                                 )
                             }
-                            SupportingText(
-                                when {
-                                    state.playing || state.playbackCompleted || state.playbackFailure != null -> playbackSummary(state)
-                                    !state.busy && !state.generating && listeningEstimate > 0 ->
-                                        formatListeningEstimate(listeningEstimate, speed)
-                                    else -> playbackSummary(state)
-                                },
-                            )
+                            SupportingText(playbackSummary(state, listeningEstimate))
                             if (state.playbackTotalMillis > 0) {
                                 val elapsed = if (state.playbackPositionKnown) formatRemaining(state.playbackElapsedMillis) else "—"
                                 val total = formatRemaining(state.playbackTotalMillis)
                                 val approximate = if (state.playbackTotalExact) "" else "~"
-                                SupportingText("$elapsed / $approximate$total · listening time")
+                                val detail = if (state.generating && state.bufferedMillis > 0) {
+                                    "${formatRemaining(state.bufferedMillis)} available"
+                                } else {
+                                    "listening time"
+                                }
+                                SupportingText("$elapsed / $approximate$total · $detail")
                             }
                         }
                     }
@@ -717,22 +884,33 @@ internal fun BottomTransportBar(
     }
 }
 
-private fun playbackSummary(state: TtsViewModel.UiState): String =
-    when {
-        state.paused -> "Paused"
-        state.playing && state.status == "Loading voice…" -> "Loading voice…"
-        state.buffering -> "Buffering · generating"
-        state.playbackCompleted -> "Playback complete"
-        state.playbackFailure != null -> "Playback failed"
-        state.playing && state.playbackTotalExact && state.playbackPositionKnown ->
-            "${formatRemaining((state.playbackTotalMillis - state.playbackElapsedMillis).coerceAtLeast(0))} left"
-        state.playing && state.generating && state.sentencesReady == 0 -> "Preparing audio"
-        state.playing && state.generating -> "Playing · ${formatRemaining(state.bufferedMillis)} available"
-        state.playing -> "Playing"
-        state.busy -> state.status ?: "Generating"
-        state.generating -> "Generating · ${state.sentencesReady} segments ready"
-        else -> formatSpeed(state.params.speed)
+internal fun playbackSummary(state: TtsViewModel.UiState, listeningEstimate: Double): String {
+    if (state.playbackCompleted) return "Playback complete"
+    if (state.playbackFailure != null) return "Playback failed"
+    if (!state.playing && !state.paused) {
+        return when {
+            state.busy -> state.status ?: "Generating"
+            state.generating -> "Generating · ${state.sentencesReady} segments ready"
+            listeningEstimate > 0 -> formatListeningEstimate(listeningEstimate, state.params.speed)
+            else -> formatSpeed(state.params.speed)
+        }
     }
+
+    val status = when {
+        state.paused -> "Paused"
+        state.status == "Loading voice…" -> "Loading voice…"
+        state.buffering -> "Buffering · generating"
+        state.generating && state.sentencesReady == 0 -> "Preparing audio"
+        else -> "Playing"
+    }
+    val total = state.playbackTotalMillis.takeIf { it > 0 } ?: (listeningEstimate * MILLIS_PER_SECOND).toLong()
+    if (total <= 0) return status
+    val exact = state.playbackTotalExact && state.playbackTotalMillis > 0 && state.playbackPositionKnown
+    val remaining = (total - state.playbackElapsedMillis).coerceAtLeast(0)
+    val time = formatRemaining(if (remaining > 0) remaining.coerceAtLeast(MILLIS_PER_SECOND) else 0L)
+    val left = if (exact) "$time left" else "~$time left"
+    return if (status == "Playing") left else "$status · $left"
+}
 
 /**
  * The "..." menu for Load model / Generate / Sample voice (issue: button-wall) - the actions almost

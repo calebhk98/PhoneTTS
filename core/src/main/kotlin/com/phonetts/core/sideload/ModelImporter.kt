@@ -33,7 +33,10 @@ class ModelImporter(
     private val content: InstalledContent = InstalledContent(),
     private val unavailableRuntime: (ModelDescriptor) -> String? = { null },
 ) {
-    fun import(location: String, verify: Boolean = true): ModelDescriptor {
+    fun import(
+        location: String,
+        verify: Boolean = true,
+    ): ModelDescriptor {
         val bundle = reader.read(location)
         val previous = catalog.get(bundle.id)?.takeIf { verify && it.installationRoot == bundle.rootPath }
         return runCatching {
@@ -75,8 +78,9 @@ class ModelImporter(
         engineId: String,
     ): ModelDescriptor {
         val bundle = reader.read(location)
-        val descriptor = validate(resolver.resolveWithChosenEngine(bundle, engineId))
-            .withInstallation(bundle, verify = true)
+        val descriptor =
+            validate(resolver.resolveWithChosenEngine(bundle, engineId))
+                .withInstallation(bundle, verify = true)
         catalog.add(descriptor)
         return descriptor
     }
@@ -86,7 +90,10 @@ class ModelImporter(
         throw ModelResolutionException(ModelProblem.RUNTIME_UNAVAILABLE, reason)
     }
 
-    fun verify(descriptor: ModelDescriptor, checkActive: () -> Unit): ModelDescriptor {
+    fun verify(
+        descriptor: ModelDescriptor,
+        checkActive: () -> Unit,
+    ): ModelDescriptor {
         val root = descriptor.installationRoot ?: return descriptor
         if (!File(root).isDirectory || descriptor.assetPaths.values.any { !File(it).exists() }) {
             throw FileNotFoundException("The model installation or a required asset is missing")
@@ -101,7 +108,10 @@ class ModelImporter(
         return updated
     }
 
-    private fun ModelDescriptor.withInstallation(bundle: ModelBundle, verify: Boolean): ModelDescriptor =
+    private fun ModelDescriptor.withInstallation(
+        bundle: ModelBundle,
+        verify: Boolean,
+    ): ModelDescriptor =
         copy(
             source = source ?: bundle.source,
             manualImport = bundle.manualImport,

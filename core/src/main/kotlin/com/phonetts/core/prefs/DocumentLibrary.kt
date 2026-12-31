@@ -125,7 +125,12 @@ class DocumentLibrary(
         val meta = metaFor(id) ?: return null
         val text = textFor(id) ?: return null
         return LibraryDocument(
-            meta.id, meta.title, text, meta.savedAtMillis, meta.modifiedAtMillis, meta.lastReadAtMillis,
+            meta.id,
+            meta.title,
+            text,
+            meta.savedAtMillis,
+            meta.modifiedAtMillis,
+            meta.lastReadAtMillis,
         )
     }
 
@@ -146,10 +151,16 @@ class DocumentLibrary(
         lastReadAtMillis: Long? = null,
     ): LibraryDocument {
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() } ?: deriveTitle(text)
-        val meta = DocumentMeta(
-            id, resolvedTitle, savedAtMillis, text.length, DocumentReadingDetails.from(text),
-            modifiedAtMillis, lastReadAtMillis,
-        )
+        val meta =
+            DocumentMeta(
+                id,
+                resolvedTitle,
+                savedAtMillis,
+                text.length,
+                DocumentReadingDetails.from(text),
+                modifiedAtMillis,
+                lastReadAtMillis,
+            )
         store.write(textDocumentName(id), text)
         persistIndex(listOf(meta) + index.all().filterNot { it.id == id })
         return LibraryDocument(id, resolvedTitle, text, savedAtMillis, modifiedAtMillis, lastReadAtMillis)
@@ -177,7 +188,10 @@ class DocumentLibrary(
     }
 
     @Synchronized
-    fun markRead(id: String, atMillis: Long) {
+    fun markRead(
+        id: String,
+        atMillis: Long,
+    ) {
         val entries = index.all()
         val current = entries.firstOrNull { it.id == id } ?: return
         if (atMillis <= (current.lastReadAtMillis ?: -1)) return
@@ -201,9 +215,10 @@ class DocumentLibrary(
     ): List<DocumentMeta> =
         when (sort) {
             LibrarySort.RECENT -> metas.sortedByDescending { it.savedAtMillis }
-            LibrarySort.LAST_READ -> metas.sortedWith(
-                compareByDescending<DocumentMeta> { it.lastReadAtMillis }.thenByDescending { it.savedAtMillis },
-            )
+            LibrarySort.LAST_READ ->
+                metas.sortedWith(
+                    compareByDescending<DocumentMeta> { it.lastReadAtMillis }.thenByDescending { it.savedAtMillis },
+                )
             LibrarySort.OLDEST -> metas.sortedBy { it.savedAtMillis }
             LibrarySort.TITLE -> metas.sortedBy { it.title.lowercase() }
             LibrarySort.LONGEST -> metas.sortedByDescending { it.length }

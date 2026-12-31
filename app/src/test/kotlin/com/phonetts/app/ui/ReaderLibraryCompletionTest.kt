@@ -2,11 +2,16 @@ package com.phonetts.app.ui
 
 import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.phonetts.app.PhoneTtsApplication
@@ -29,6 +34,70 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w480dp-h800dp-mdpi")
 class ReaderLibraryCompletionTest {
     @get:Rule val compose = createRobolectricComposeRule()
+
+    @Test
+    fun saveNewTextAndSubsequentEditsWithoutLeavingEditor() {
+        val graph = ApplicationProvider.getApplicationContext<PhoneTtsApplication>().graph
+        val reader = TtsViewModel(graph)
+        val store = ViewModelStore().apply { put("reader", reader) }
+        try {
+            compose.setContent { PhoneTtsTheme { TtsScreen(reader, {}) } }
+            compose.onNodeWithContentDescription("Edit document").performSemanticsAction(SemanticsActions.OnClick)
+            val editor = compose.onNodeWithContentDescription("Document text")
+            editor.performTextReplacement("First draft")
+            compose.onNodeWithContentDescription("Document actions").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithText("Save to library").performSemanticsAction(SemanticsActions.OnClick)
+            waitFor { reader.state.value.libraryDocumentId != null }
+            val id = requireNotNull(reader.state.value.libraryDocumentId)
+            assertEquals("First draft", graph.documentLibrary.get(id)?.text)
+            compose.onNodeWithText("Saved to library").assertExists()
+            editor.performTextReplacement("Revised draft")
+            compose.onNodeWithText("Saved to library").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Save changes").performSemanticsAction(SemanticsActions.OnClick)
+            waitFor { !reader.state.value.documentModified }
+            assertEquals("Revised draft", graph.documentLibrary.get(id)?.text)
+            assertEquals(1, graph.documentLibrary.list().size)
+            editor.assertExists()
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    fun pasteReplaceSelectionAndClearWithoutChangingClipboardOrLibrary() {
+        val graph = ApplicationProvider.getApplicationContext<PhoneTtsApplication>().graph
+        val original = graph.documentLibrary.add("book", "First bit.", 1, "Original book")
+        val reader = TtsViewModel(graph)
+        val store = ViewModelStore().apply { put("reader", reader) }
+        lateinit var clipboard: ClipboardManager
+        fun click(label: String) = compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.OnClick)
+        try {
+            reader.openDocument(original, false)
+            compose.setContent {
+                clipboard = LocalClipboardManager.current
+                PhoneTtsTheme { TtsScreen(reader, {}) }
+            }
+            compose.runOnIdle { clipboard.setText(AnnotatedString("New text")) }
+            click("Clear")
+            click("Cancel")
+            assertEquals(original.text, reader.state.value.text)
+            click("Clear")
+            click("Clear text")
+            compose.onNodeWithText("Paste").assertExists()
+            assertEquals("", reader.state.value.text)
+            assertEquals(original.text, graph.documentLibrary.get(original.id)?.text)
+            click("Paste")
+            assertEquals("New text", reader.state.value.text)
+            compose.onNodeWithContentDescription("Edit document").performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNodeWithContentDescription("Document text").performTextInputSelection(TextRange(0, 3))
+            compose.runOnIdle { clipboard.setText(AnnotatedString("Updated")) }
+            compose.onNodeWithContentDescription("Paste").performSemanticsAction(SemanticsActions.OnClick)
+            assertEquals("Updated text", reader.state.value.text)
+        } finally {
+            store.clear()
+        }
+    }
 
     @Test
     fun editSavedEntryReopenItAndSaveSeparateCopy() {

@@ -52,7 +52,12 @@ object BackupExporter {
 
     private fun toBackupDocument(doc: LibraryDocument) =
         BackupLibraryDocument(
-            doc.id, doc.title, doc.text, doc.savedAtMillis, doc.modifiedAtMillis, doc.lastReadAtMillis,
+            doc.id,
+            doc.title,
+            doc.text,
+            doc.savedAtMillis,
+            doc.modifiedAtMillis,
+            doc.lastReadAtMillis,
         )
 
     private fun toBackupPosition(position: DocumentPosition) =
@@ -84,6 +89,10 @@ object BackupExporter {
 
     private fun toBackupBenchmarkRecord(record: BenchmarkRecord) =
         BackupBenchmarkRecord(
-            record.engineId, record.device, record.timestampMillis, record.realTimeFactor, record.test,
+            record.engineId,
+            record.device,
+            record.timestampMillis,
+            record.realTimeFactor,
+            record.test,
         )
 }

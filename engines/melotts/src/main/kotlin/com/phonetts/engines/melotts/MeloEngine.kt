@@ -219,7 +219,9 @@ internal class MeloEngine(
         val count = metadata.nSpeakers?.takeIf { it > 0 } ?: 1
         return (0 until count).map { index ->
             Voice(
-                id = index.toString(), name = "Speaker ${index + 1}", language = language,
+                id = index.toString(),
+                name = "Speaker ${index + 1}",
+                language = language,
                 languageKnown = metadata.languageCode != null,
             )
         }

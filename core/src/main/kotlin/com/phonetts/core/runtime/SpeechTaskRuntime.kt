@@ -8,8 +8,11 @@ interface SpeechTaskRuntime : Runtime {
     ): SpeechTaskSession
 
     /** Cached runtimes can include the verified installation content in their cache identity. */
-    fun open(modelPath: String, delegate: SpeechDelegate, contentFingerprint: String?): SpeechTaskSession =
-        open(modelPath, delegate)
+    fun open(
+        modelPath: String,
+        delegate: SpeechDelegate,
+        contentFingerprint: String?,
+    ): SpeechTaskSession = open(modelPath, delegate)
 
     override fun createSession(
         modelPath: String,

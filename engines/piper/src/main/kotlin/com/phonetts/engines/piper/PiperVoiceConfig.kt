@@ -108,8 +108,9 @@ internal data class PiperVoiceConfig(
             val root = MiniJson.parse(json)?.asObjectOrNull() ?: return null
             val sampleRate = root[KEY_AUDIO]?.asObjectOrNull()?.get(KEY_SAMPLE_RATE)?.asIntOrNull() ?: return null
             val phonemeIdMap = parsePhonemeIdMap(root) ?: return null
-            val espeakVoice = root[KEY_ESPEAK]?.asObjectOrNull()?.get(KEY_ESPEAK_VOICE)?.asStringOrNull()
-                ?.takeIf { it.isNotBlank() }
+            val espeakVoice =
+                root[KEY_ESPEAK]?.asObjectOrNull()?.get(KEY_ESPEAK_VOICE)?.asStringOrNull()
+                    ?.takeIf { it.isNotBlank() }
             return PiperVoiceConfig(
                 sampleRate = sampleRate,
                 phonemeIdMap = phonemeIdMap,
